@@ -53,6 +53,18 @@
 - Chat 线 lazy 臂第 1 请求就命中 6016：同一账户里先前有同前缀的请求（系统提示 + 菜单相同），DeepSeek 自动缓存按账户共享，跨协议是否共享未单独核实。
 - 两线 6 个任务的靶工具都找对，本次总花费约 $0.07（峰值价上限）。
 
+### 补测 2026-11-30（二）：DeepSeek Anthropic 端口的原生延迟路径
+
+同日复跑 `l1-deferred-tools/probe.mjs deepseek` 6/6：DeepSeek 兼容端口**现在认 `defer_loading` 与 `tool_reference`**（9 月时忽略）。于是 `measure.ts` 加 `deepseek-native`（lowering-fetch Anthropic 线 + `anthropic: { deferredTools: true }`），lazy 臂跑一遍：
+
+| 线 | 臂 | 请求数 | input | cacheRead | output | 第 2 请求起均命中 | 工具表变动 | 按价目（峰值价，美元） |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Anthropic 端口 + 原生延迟 | lazy | 26 | 8,788 | 291,584 | 4,864 | 96.8% | 0（200 件恒在 tools 里，延迟的不计） | 0.0102 |
+
+- 取回后那次请求只多 0.6k～1.8k 未命中（取回的定义展开在末尾），没有任何一次掉到 90% 以下；Chat 过滤路径同样位置是 3k～10k、命中 42%～66%。
+- 首请求总输入约 6.3k，与只发菜单的过滤路径相当（eager 约 28k），即被延迟的定义不进计费前缀，与官方 Anthropic 的 P9 一致。
+- 输入侧花费比 Chat 过滤路径低约 64%，总账比 Chat lazy 低约 35%、比 eager 低约 50%。6 个任务靶工具全部找对。
+
 ## 结论
 
 1. **机制成立**：两族模型都先 `tool_find` 再动手，取回的工具下一轮即可调用，靶工具全部找对（调用清单在 `out/*.json` 的 `calls`）。
