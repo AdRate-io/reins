@@ -1329,3 +1329,26 @@ AdRate 前端按 AG-UI 帧建会话时间线。用户发了图之后：
   - 一次 `tool_find({ groups })` 可以把所有组都列出来，结果永远不被外溢（外溢后是不可信预览，等于白列）。三组各 350 件时一次约 3 万 token，模型一般只列要用的那组。
 - **验证**：机制全部假模型，`pnpm check` 全绿。真模型用 `spikes/lazy-groups/`：仿你们的世界造了 420 件工具（不分组 40、未折叠的 ads 组 30、折叠的 gmv_max 组 350，`gm_` 前缀在菜单里看不到，任务也不点名），DeepSeek `deepseek-flash` 与 `claude-sonnet-5-5` 每格 6 次。先展开再按名加载 6/6；不分组的任务不乱展开 6/6；清单被 compact 折掉后能找回 6/6（DeepSeek 都重新展开，Sonnet 有 2 次用 `recall`）；下个 run 不再展开、直接加载 6/6；无一凭空猜名，无一加载组外工具；端到端两族都走通。平铺 420 行的对照组同样 6/6，所以折叠的收益是上下文（首请求约 2.8K 对 12.1K，请求体粗估），不是选得更准。独立审查挑出的四处已修并补用例：工具名放进 `groups` 时整批被拒、`collapsed` 一致性说明不准、报错文案、`groupOf` 返回 null。
 - **请核实**：升级后把另一条业务线的 MCP 工具与自有能力分成一组折叠，用 `prompt_tokens` 差值量一次每轮固定部分，对照你们 11-30 测的 48K；再在测试服让一个只做 GMV Max 的账号提一个手动广告的需求，看模型是否先展开那组再加载。
+
+### AdRate 核对（2026-11-30，未升级）
+
+- **npm 官方源已发布 brain 0.12.0**，依赖 core 0.18.0（与 AdRate 现用一致）。`agent` 仍是 0.8.0，它不依赖 brain，所以只需升 brain 一个包。
+- **`LazyToolsOptions` 与回复一致**：`groups` / `groupOf` / `collapsed`（可以是数组，也可以是按 setup 的异步函数），`expandedLazyGroups` 已导出。
+- **折叠组里的工具能直接按名字加载**（`LazyToolMenu.byName` 含折叠组），AdRate 的 Skill 正文直接点名工具不受影响。
+- **同批发布的 lowering-fetch 0.9.0 有一条相关变化**：DeepSeek 官方 Anthropic 兼容端点（`https://api.deepseek.com/anthropic`）默认开启原生延迟加载（`defer_loading` + `tool_reference`）。
+  - 加载工具时工具表不变，缓存前缀保住。reins 实测命中率 96.8%，Chat 线是 87.8%。
+  - 后果是：在 Chat 线上，`tool_find` 的结果会把工具定义展开成文本留在历史里，加载后工具表里再带一份；Anthropic 线上只在原处展开一次。
+  - AdRate 是否改走这条线，并入 X4 方案第 0 步评估。
+- **已在 X4 分支升级 brain 0.12.0 + lowering-fetch 0.9.0**，锁文件里只有一份 core 0.18.0，typecheck 通过。
+- **DeepSeek Anthropic 端点实测（2026-11-30，deepseek-flash，57 个工具，详见 X4 方案第十一节）**：
+  - **延迟加载**：延迟的工具定义不计入 prompt。建广告 7 个延迟后，首请求从 27,966 降到 18,470，与 Chat 线把它们滤掉的数一致。
+  - **加载那次请求的未命中**：Anthropic 线 865，Chat 线 13,523。
+  - **会话中途的 system 消息**：`midConversationSystem: true` 时 DeepSeek 接受。
+  - **图片**：能收，但要显式 `images: true`。
+  - **思考过程**：带签名，下一轮会回放。
+  - **跨协议续聊**：Chat 线的会话切过来能正常续聊；停在审批上的会话切过来能正常续跑。
+  - **计价**：缓存写恒为 0，与 Chat 线同口径。
+- **已接入（2026-11-30，X4 分支，未上线）**：`lazyTools({ groups, groupOf, collapsed })` 按业务边分 `ads` / `gmv` 两组，`collapsed` 恒传按请求预先算好的数组；官方通道切到 DeepSeek Anthropic 端点（显式 `anthropic.deferredTools` 与 `midConversationSystem`，能力位与价目取官方定义）。单测确认：折叠组在菜单里一行、折叠组里的工具能按名加载、审批暂停后折叠集合翻转续跑不 409（`beforeTool` 不拦补齐的待决调用）。官方端点 eval 16 条验收夹具全过（详见 X4 方案第十三节）。
+- **可以反馈给 reins 的一点**：内置表里 `deepseek-flash` 只有 `openai-chat` 一份定义，走 `anthropicMessages` 时查不到，会退回保守缺省：不思考、不收图、没有价目，窗口和输出上限也是缺省值。宿主必须逐项显式传，漏一项不报错、静默降级。建议内置表给 DeepSeek 官方 Anthropic 端点补一份 `anthropic-messages` 定义，或者在 `provider: "deepseek"` 且 `baseUrl` 是官方端点时复用 Chat 那份能力位。
+- **中转站**：支持 Anthropic 协议，但不认 `defer_loading`（全部延迟后 token 反而变多），与 reins「中转站后面的 deepseek 默认关」的缺省一致。
+- 「请核实」两项（线上完整配置下的 `prompt_tokens` 复量、测试服只做 GMV 的账号提手动广告需求）随 X4 实施做，结果补在这里。
