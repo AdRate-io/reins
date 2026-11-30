@@ -35,6 +35,7 @@ export {
   type ChatModelOptions,
   chatCompletions,
   deepseek,
+  deepseekAnthropic,
   definitionOf,
   type ModelOptions,
   openai,

@@ -226,6 +226,8 @@ function variants(api: string, model: { provider: string; id: string }): Variant
       events: [user(), mk("core.budget_usage", { tokens: { input: 1, output: 1 }, toolCalls: 0, wallMs: 0 })],
     },
     { label: "memory_op", events: [user(), mk("core.memory_op", { op: "view", path: "/memories/a" })] },
+    // OPT-261125-9：宿主自定义投影保留 tools_bound 时也要落在声明内
+    { label: "tools_bound", events: [user(), mk("core.tools_bound", { toolNames: ["f"], configHash: "h" })] },
     { label: "tool_started", events: [user(), mk("core.tool_started", { toolCallId: "c" })] },
     { label: "run_ended", events: [user(), mk("core.run_ended", { status: "done" })] },
     {

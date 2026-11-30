@@ -92,7 +92,7 @@ export const ANTHROPIC_LOSS_MATRIX: Readonly<Record<string, readonly LandingSpec
     exact(
       "system",
       "a mid-conversation system message carrying the text; it is placed before the next assistant message, or at the very end",
-      "the model family supports mid-conversation system (Fable 5.x / Mythos 5.x / Opus 5 / Opus 4.8, or the host says so)",
+      "the model family supports mid-conversation system (Fable 5.x / Mythos 5.x / Opus 5 / Opus 5.5 / Opus 4.8 / Sonnet 5.5 / Haiku 5.5, or the host says so)",
     ),
     lossy(
       "system",
