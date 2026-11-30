@@ -205,7 +205,7 @@ describe("工厂", () => {
     expect(caps("claude-sonnet-5")).toMatchObject({ midConversationSystem: false, taskBudget: false })
   })
 
-  it("deferredTools（L1）：Anthropic 官方模型缺省真（Haiku 4.5 也支持）；第三方 Anthropic 协议上游缺省假、宿主可声明；其余线一律假", () => {
+  it("deferredTools（L1）：Anthropic 官方与 DeepSeek 官方 Anthropic 端口缺省真；其余第三方 Anthropic 协议上游缺省假、宿主可声明；其余线一律假", () => {
     expect(
       anthropic("claude-haiku-4-5-20251001", { apiKey: "k" }).lowering.capabilities({
         provider: "anthropic",
@@ -217,14 +217,35 @@ describe("工厂", () => {
       baseUrl: "https://api.deepseek.com/anthropic",
       apiKey: "k",
     })
-    expect(ds.lowering.capabilities(ds.model).deferredTools).toBe(false)
+    // 2026-11-30 复测：DeepSeek 官方兼容端口已支持 defer_loading / tool_reference
+    expect(ds.lowering.capabilities(ds.model).deferredTools).toBe(true)
+    // 同名 provider 指向没测过的地址（中转站）仍缺省关，宿主声明后才开
+    const relay = anthropicMessages("deepseek-v4-flash", {
+      provider: "deepseek",
+      baseUrl: "https://relay.example.com/anthropic",
+      apiKey: "k",
+    })
+    expect(relay.lowering.capabilities(relay.model).deferredTools).toBe(false)
+    const lookalike = anthropicMessages("deepseek-v4-flash", {
+      provider: "deepseek",
+      baseUrl: "https://api.deepseek.com.evil.example/anthropic",
+      apiKey: "k",
+    })
+    expect(lookalike.lowering.capabilities(lookalike.model).deferredTools).toBe(false)
     const forced = anthropicMessages("deepseek-v4-flash", {
       provider: "deepseek",
-      baseUrl: "https://api.deepseek.com/anthropic",
+      baseUrl: "https://relay.example.com/anthropic",
       apiKey: "k",
       anthropic: { deferredTools: true },
     })
     expect(forced.lowering.capabilities(forced.model).deferredTools).toBe(true)
+    const optedOut = anthropicMessages("deepseek-v4-flash", {
+      provider: "deepseek",
+      baseUrl: "https://api.deepseek.com/anthropic",
+      apiKey: "k",
+      anthropic: { deferredTools: false },
+    })
+    expect(optedOut.lowering.capabilities(optedOut.model).deferredTools).toBe(false)
     const gpt = openai("gpt-5-mini", { apiKey: "k" })
     expect(gpt.lowering.capabilities(gpt.model).deferredTools).toBe(false)
     const dsChat = deepseek("deepseek-v4-flash", { apiKey: "k" })

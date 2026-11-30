@@ -17,6 +17,21 @@ const ANTHROPIC_MID_SYSTEM = /^claude-(fable-5|mythos-5|opus-5|opus-4-8|sonnet-5
  */
 const ANTHROPIC_TASK_BUDGET = /^claude-(fable-5|mythos-5|opus-5|opus-4-8|opus-4-7|sonnet-5-5|haiku-5-5)(-|$)/
 
+/**
+ * 原生延迟加载（defer_loading + tool_reference，L1）缺省开的上游：只认实测过的。
+ * - Anthropic 官方：Haiku 4.5 起都支持（L1 spike 实测 Haiku 4.5 / Opus 5）；
+ * - DeepSeek 官方 Anthropic 兼容端口：2026-09-15 实测忽略 defer_loading，2026-11-30 复测已支持
+ *   （被延迟的工具不可见、引用就地展开、取回后缓存命中，见 spikes/l1-deferred-tools 与 d1-lazy-tools-cache 补测二）。
+ *   按地址认官方端口，不按 provider 名——同名 provider 指向中转站时没测过，转不转这两个字段不知道。
+ * 其余第三方 Anthropic 协议上游缺省关，由宿主实测后经 `anthropic.deferredTools` 声明。
+ */
+const DEEPSEEK_OFFICIAL_BASE = /^https:\/\/api\.deepseek\.com(\/|$)/
+
+function nativeDeferredByDefault(model: FetchModel): boolean {
+  if (model.provider === "anthropic") return true
+  return model.provider === "deepseek" && DEEPSEEK_OFFICIAL_BASE.test(model.baseUrl)
+}
+
 export function capabilitiesOf(model: FetchModel): LoweringCapabilities {
   const base = {
     api: model.api,
@@ -47,8 +62,8 @@ export function capabilitiesOf(model: FetchModel): LoweringCapabilities {
         // 带 signature 的 thinking 块可原样回放（F0 A7b 实测接受、伪造签名 400）
         thinkingReplay: model.reasoning,
         taskBudget: ANTHROPIC_TASK_BUDGET.test(model.id),
-        // 官方模型 Haiku 4.5 起都支持（L1 spike 实测 Haiku 4.5 / Opus 5）；第三方兼容上游由宿主声明
-        deferredTools: model.anthropic?.deferredTools ?? model.provider === "anthropic",
+        // 缺省只对实测过的上游开（见 nativeDeferredByDefault），宿主声明优先
+        deferredTools: model.anthropic?.deferredTools ?? nativeDeferredByDefault(model),
       }
     case "openai-responses":
       return {
