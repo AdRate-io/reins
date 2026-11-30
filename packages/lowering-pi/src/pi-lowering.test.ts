@@ -767,6 +767,41 @@ describe("PiAiLowering — 错误与矩阵", () => {
     })
   })
 
+  it("Anthropic 能力位按官方清单（2026-11-03）：5.5 一代支持中途 system 与 task budget，Opus 4.7 只有 task budget（OPT-261125-3）", () => {
+    // pi-ai 0.85.1 的内置表没有 5.5 一代，宿主经 ModelDefinition 声明（不写 midConversationSystem，走按 id 推断）
+    const def = (id: string) => ({
+      provider: "anthropic",
+      id,
+      api: "anthropic-messages",
+      baseUrl: "https://api.anthropic.com",
+      reasoning: true,
+      contextWindow: 1_000_000,
+      maxOutputTokens: 128_000,
+    })
+    const ids = [
+      "claude-fable-5-2",
+      "claude-opus-5-5",
+      "claude-sonnet-5-5",
+      "claude-haiku-5-5",
+      "claude-haiku-5-5-20261101",
+      "claude-mythos-5",
+    ]
+    const custom = new PiAiLowering({ apiKey: () => "k", models: ids.map(def) })
+    for (const id of ids) {
+      expect(custom.capabilities({ provider: "anthropic", id }), id).toMatchObject({
+        midConversationSystem: true,
+        taskBudget: true,
+      })
+    }
+    // pi-ai 内置表里的上一代：Opus 4.7 有 task budget 无中途 system；Sonnet 5 / Haiku 4.5 两样都没有；Fable 5.1 / Opus 4.8 都有
+    const caps = (id: string) => lowering.capabilities({ provider: "anthropic", id })
+    expect(caps("claude-opus-4-7")).toMatchObject({ midConversationSystem: false, taskBudget: true })
+    expect(caps("claude-sonnet-5")).toMatchObject({ midConversationSystem: false, taskBudget: false })
+    expect(caps("claude-haiku-4-5")).toMatchObject({ midConversationSystem: false, taskBudget: false })
+    expect(caps("claude-fable-5-1")).toMatchObject({ midConversationSystem: true, taskBudget: true })
+    expect(caps("claude-opus-4-8")).toMatchObject({ midConversationSystem: true, taskBudget: true })
+  })
+
   it("自定义模型可声明 midConversationSystem：第三方 Anthropic 协议上游的 system_note 走 exact 落点", () => {
     const lowering = new PiAiLowering({
       apiKey: () => "k",

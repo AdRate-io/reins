@@ -39,6 +39,12 @@ const NOT_SENT: Readonly<Record<string, readonly LandingSpec[]>> = {
       "this session ends at the handoff; the new session's first user message carries the triggerMessage",
     ),
   ],
+  "core.tools_bound": [
+    dropped(
+      "none",
+      "a snapshot of the tool table; the loop announces changes to it in a separate system_note",
+    ),
+  ],
   "core.tool_started": [
     dropped(
       "none",
@@ -127,7 +133,7 @@ export const LOSS_MATRIX: LossMatrix = {
       exact(
         "system",
         "a mid-conversation system message carrying the text",
-        "the model family supports mid-conversation system (Fable 5.x / Mythos 5.x / Opus 5 / Opus 4.8)",
+        "the model family supports mid-conversation system (Fable 5.x / Mythos 5.x / Opus 5 / Opus 5.5 / Opus 4.8 / Sonnet 5.5 / Haiku 5.5, or the host declares it in a ModelDefinition)",
       ),
       escapedSystem("system"),
       lossy(

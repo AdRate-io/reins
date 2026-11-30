@@ -526,6 +526,7 @@ export function eventsToContext(input: ToContextInput): { context: Context; land
       case "core.budget_usage":
       case "core.memory_op":
       case "core.handoff":
+      case "core.tools_bound":
       case "core.tool_started":
       case "core.run_ended":
       case "core.error":
