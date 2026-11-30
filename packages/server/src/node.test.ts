@@ -4,7 +4,10 @@
  */
 import { createServer, request, type Server } from "node:http"
 import type { AddressInfo } from "node:net"
+import { InMemoryEventLog } from "@reinsjs/core"
+import { ScriptedLowering, say } from "@reinsjs/core/testing"
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest"
+import { createAgentHandler } from "./handler.js"
 import { nodeListener } from "./node.js"
 import type { AgentHandler } from "./types.js"
 
@@ -162,10 +165,15 @@ describe("nodeListener：客户端断开", () => {
     expect(cancelled).toBe(true)
   })
 
-  it("上传请求体途中客户端断开：不调 handler、不报 console.error（客户端的正常行为不当服务端故障）", async () => {
-    let called = false
-    const base = await serve(async () => {
-      called = true
+  it("上传请求体途中客户端断开：handler 读 body 时拿到读流失败，不报 console.error（客户端的正常行为不当服务端故障）", async () => {
+    let readFailed = false
+    const base = await serve(async (request) => {
+      // body 以流交给 handler（H7）：断开表现为读流失败，而不是适配器里先读完时的 aborted
+      try {
+        await request.text()
+      } catch {
+        readFailed = true
+      }
       return new Response("ok")
     })
     await new Promise<void>((resolve) => {
@@ -177,7 +185,68 @@ describe("nodeListener：客户端断开", () => {
       setTimeout(() => req.destroy(), 50)
     })
     await new Promise((r) => setTimeout(r, 100))
-    expect(called).toBe(false)
+    expect(readFailed).toBe(true)
     expect(console.error).not.toHaveBeenCalled()
+  })
+})
+
+describe("nodeListener：请求体以流交给 handler（H7 的上限对库自带适配器也生效）", () => {
+  const limitedHandler = (maxBodyBytes: number) =>
+    createAgentHandler(
+      {
+        log: new InMemoryEventLog(),
+        lowering: new ScriptedLowering(() => ({ drafts: [say("ok")] })),
+        model: { provider: "scripted", id: "scripted" },
+      },
+      { heartbeatMs: 0, maxBodyBytes },
+    )
+
+  /** 发一个 POST：先写 head 部分，返回拿到的状态码与 handler 被调用时服务端已收到的字节数 */
+  async function postPartial(base: string, headers: Record<string, string>, head: Buffer): Promise<number> {
+    return await new Promise<number>((resolve, reject) => {
+      const req = request(`${base}/`, { method: "POST", headers })
+      req.on("response", (res) => {
+        res.resume()
+        resolve(res.statusCode ?? 0)
+        req.destroy()
+      })
+      req.on("error", (err) => {
+        if (!req.destroyed) reject(err)
+      })
+      req.write(head)
+      // 不 end：客户端"挂住"，只有流式交给 handler 时才拿得到响应
+    })
+  }
+
+  it("Content-Length 声明 1 GiB、只发了 2 KiB 就挂住：handler 立即被调用，按声明直接回 413", async () => {
+    const base = await serve(limitedHandler(1024))
+    const status = await postPartial(
+      base,
+      { "content-type": "application/json", "content-length": String(1024 ** 3) },
+      Buffer.alloc(2048, 0x20),
+    )
+    expect(status).toBe(413)
+  })
+
+  it("分块不带长度：handler 边读边数，超过上限即回 413，不等客户端发完", async () => {
+    const base = await serve(limitedHandler(1024))
+    const status = await postPartial(
+      base,
+      { "content-type": "application/json", "transfer-encoding": "chunked" },
+      Buffer.alloc(4096, 0x20),
+    )
+    expect(status).toBe(413)
+  })
+
+  it("上限以内照常读完：body 原样到达 handler", async () => {
+    let got = ""
+    const base = await serve(async (request) => {
+      got = await request.text()
+      return new Response("ok")
+    })
+    const payload = "x".repeat(200_000)
+    const res = await fetch(`${base}/`, { method: "POST", body: payload })
+    expect(res.status).toBe(200)
+    expect(got).toBe(payload)
   })
 })

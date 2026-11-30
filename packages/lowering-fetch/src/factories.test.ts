@@ -228,6 +228,20 @@ describe("工厂", () => {
       apiKey: "k",
     })
     expect(relay.lowering.capabilities(relay.model).deferredTools).toBe(false)
+    // 官方端口实测的内置条目对中转站一律不套用：其余能力位也从保守缺省起，与 0.24 相同（独立审查 2026-11-30）
+    expect(relay.lowering.capabilities(relay.model)).toMatchObject({
+      midConversationSystem: false,
+      images: false,
+      thinkingReplay: false,
+    })
+    expect(relay.lowering.capabilities(relay.model).maxOutputTokens).toBeLessThan(384_000)
+    // 官方地址照套内置条目
+    expect(ds.lowering.capabilities(ds.model)).toMatchObject({
+      midConversationSystem: true,
+      images: true,
+      thinkingReplay: true,
+      maxOutputTokens: 384_000,
+    })
     const lookalike = anthropicMessages("deepseek-v4-flash", {
       provider: "deepseek",
       baseUrl: "https://api.deepseek.com.evil.example/anthropic",

@@ -29,9 +29,17 @@ const ANTHROPIC_TASK_BUDGET = /^claude-(fable-5|mythos-5|opus-5|opus-4-8|opus-4-
  */
 const DEEPSEEK_OFFICIAL_BASE = /^https:\/\/api\.deepseek\.com(\/|$)/
 
+/**
+ * 地址是不是 DeepSeek 官方端口。两处共用（唯一真源）：原生延迟加载的缺省、内置表里 DeepSeek 的 Anthropic 条目套不套用
+ * （`definitionOf`）——两者都是"只对实测过的官方端口成立"
+ */
+export function isDeepSeekOfficialBase(baseUrl: string): boolean {
+  return DEEPSEEK_OFFICIAL_BASE.test(baseUrl)
+}
+
 function nativeDeferredByDefault(model: FetchModel): boolean {
   if (model.provider === "anthropic") return true
-  return model.provider === "deepseek" && DEEPSEEK_OFFICIAL_BASE.test(model.baseUrl)
+  return model.provider === "deepseek" && isDeepSeekOfficialBase(model.baseUrl)
 }
 
 export function capabilitiesOf(model: FetchModel): LoweringCapabilities {

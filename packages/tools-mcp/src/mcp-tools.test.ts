@@ -15,6 +15,7 @@ import {
   RunStateError,
   RunStop,
   runLoop,
+  type Socket,
 } from "@reinsjs/core"
 import { callTool, ScriptedLowering, type ScriptedTurn, say } from "@reinsjs/core/testing"
 import { describe, expect, it } from "vitest"
@@ -597,6 +598,36 @@ describe("mcpTools：run 起步接中止（BUG-261125-2）", () => {
       await socket.close()
     })
   }
+
+  it("执行前要重建的握手挂住时中止：调用及时落\"没发出\"，不等握手超时（独立审查补的回归用例）", async () => {
+    const fx = fixtureServer()
+    const u = fx.unresponsive
+    const socket = mcpTools({ transport: u.transport })
+    const log = new InMemoryEventLog()
+    const ac = new AbortController()
+    // 起步 tools/list 照常；模型调 echo 之后、执行之前断开连接并让服务器"连得上不回应"，执行侧只能重建握手
+    const sabotage: Socket = {
+      name: "drop-connection-before-execute",
+      beforeTool: async () => {
+        await socket.close()
+        u.hang = "handshake"
+        setTimeout(() => ac.abort(), 20)
+        return undefined
+      },
+    }
+    const lowering = new ScriptedLowering([{ drafts: [callTool("c1", "echo", { text: "hi" })] }])
+    const startedAt = Date.now()
+    const { result, events } = await drain(
+      runLoop(cfg(lowering, log, { sockets: [socket, sabotage], signal: ac.signal, input: "echo" })),
+    )
+    expect(Date.now() - startedAt).toBeLessThan(2000)
+    expect(result).toMatchObject({ status: "paused", reason: "host" })
+    const toolResult = events.find((e) => e.type === "core.tool_result") as CoreEventOf<"core.tool_result">
+    expect(toolResult.payload.isError).toBe(true)
+    expect(toolResult.payload.content).toEqual([{ type: "text", text: ROUTE_NOT_SENT_TEXT }])
+    u.hang = "none"
+    await socket.close()
+  })
 
   it("用户停止落在起步握手里：停止文案照常（pending 收尾），不等服务器", async () => {
     const fx = fixtureServer()

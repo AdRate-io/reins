@@ -46,10 +46,12 @@ export function nodeListener(handler: AgentHandler, ctx?: HandlerContext): NodeL
   }
 }
 
-/** node:http 请求 → Web 标准 Request（读完整个 body） */
+/**
+ * node:http 请求 → Web 标准 Request。body 以流交出、不在这里读完：handler 的请求体上限（`maxBodyBytes`）靠
+ * "Content-Length 超限一个字节不读、边读边数超限即取消"兜内存，适配器先把整个 body 读进内存就等于没有上限
+ * （全量开放前加固 H7 独立审查）。
+ */
 async function toRequest(req: IncomingMessage): Promise<Request> {
-  const chunks: Buffer[] = []
-  for await (const c of req) chunks.push(c as Buffer)
   const headers = new Headers()
   for (const [k, v] of Object.entries(req.headers)) {
     if (typeof v === "string") headers.set(k, v)
@@ -59,7 +61,44 @@ async function toRequest(req: IncomingMessage): Promise<Request> {
   return new Request(`http://${req.headers.host ?? "localhost"}${req.url ?? "/"}`, {
     method,
     headers,
-    ...(method === "GET" || method === "HEAD" ? {} : { body: Buffer.concat(chunks) }),
+    // duplex: "half" 是 Node 的 fetch 收流式 body 的必填项（DOM 类型里还没有这个字段）
+    ...(method === "GET" || method === "HEAD" ? {} : { body: bodyStream(req), duplex: "half" }),
+  } as RequestInit)
+}
+
+/**
+ * IncomingMessage → ReadableStream，带背压（队列满就 pause，pull 时 resume）。
+ * 取消（handler 读过上限）时不 destroy 请求：那会连带销毁 socket，413 就写不回去了。只摘掉监听、让余下字节流走丢弃——
+ * 内存不再增长，响应写完后 node:http 自己会把没读完的请求 dump 掉。上传途中客户端断开走 error，handler 按读流失败回 400
+ */
+function bodyStream(req: IncomingMessage): ReadableStream<Uint8Array> {
+  let cancelled = false
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      req.on("data", (chunk: Buffer) => {
+        if (cancelled) return
+        controller.enqueue(new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength))
+        if ((controller.desiredSize ?? 0) <= 0) req.pause()
+      })
+      req.once("end", () => {
+        if (!cancelled) controller.close()
+      })
+      req.once("error", (err) => {
+        if (!cancelled) controller.error(err)
+      })
+      // 'aborted' 之后不一定有 'error'（旧版 Node），收不到 end 的流会让 handler 一直等
+      req.once("aborted", () => {
+        if (!cancelled) controller.error(new Error("request aborted"))
+      })
+    },
+    pull() {
+      req.resume()
+    },
+    cancel() {
+      cancelled = true
+      req.removeAllListeners("data")
+      req.resume()
+    },
   })
 }
 

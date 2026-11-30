@@ -10,6 +10,7 @@
  * 本包不读环境变量，apiKey 必填、由宿主决定来源（auth:"none" 时可给空串占位）。
  */
 import type { BoundModel } from "@reinsjs/core"
+import { isDeepSeekOfficialBase } from "./capabilities.js"
 import { FetchLowering, type FetchLoweringOptions } from "./lowering.js"
 import {
   type AnthropicDialect,
@@ -77,7 +78,18 @@ export function definitionOf(
   opts: Omit<ModelOptions, "apiKey" | "requestOptions" | "fetch" | "timeoutMs" | "trustMarkers">,
 ): FetchModel {
   // 同 id 可能两条协议各有一份内置定义（OpenAI），按工厂指定的协议精确取
-  const builtin = findBuiltin(provider, id, api)
+  const found = findBuiltin(provider, id, api)
+  // DeepSeek 的 Anthropic 条目是对官方端口实测的（中途 system、收图、思考回放、384k 输出）：宿主指向别的地址（中转站）时
+  // 不套用，从保守缺省起、由宿主声明。中转站可能改写中途 system（aireiter 换成 "Continue"）或拒大 max_tokens，
+  // 套用实测值就成了静默降级；与原生延迟加载"只对实测过的官方端口缺省开"同一判据（独立审查 2026-11-30）
+  const builtin =
+    found !== undefined &&
+    found.provider === "deepseek" &&
+    found.api === "anthropic-messages" &&
+    opts.baseUrl !== undefined &&
+    !isDeepSeekOfficialBase(opts.baseUrl)
+      ? undefined
+      : found
   const base: FetchModel = builtin ?? { provider, id, api, baseUrl: opts.baseUrl ?? "", ...DEFAULTS }
   if (!builtin && !opts.baseUrl) {
     throw new RangeError(`model ${provider}/${id} is not in the built-in table, so baseUrl is required`)
