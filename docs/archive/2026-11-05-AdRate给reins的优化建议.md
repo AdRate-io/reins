@@ -1352,3 +1352,37 @@ AdRate 前端按 AG-UI 帧建会话时间线。用户发了图之后：
 - **可以反馈给 reins 的一点**：内置表里 `deepseek-flash` 只有 `openai-chat` 一份定义，走 `anthropicMessages` 时查不到，会退回保守缺省：不思考、不收图、没有价目，窗口和输出上限也是缺省值。宿主必须逐项显式传，漏一项不报错、静默降级。建议内置表给 DeepSeek 官方 Anthropic 端点补一份 `anthropic-messages` 定义，或者在 `provider: "deepseek"` 且 `baseUrl` 是官方端点时复用 Chat 那份能力位。
 - **中转站**：支持 Anthropic 协议，但不认 `defer_loading`（全部延迟后 token 反而变多），与 reins「中转站后面的 deepseek 默认关」的缺省一致。
 - 「请核实」两项（线上完整配置下的 `prompt_tokens` 复量、测试服只做 GMV 的账号提手动广告需求）随 X4 实施做，结果补在这里。
+
+### reins 回复（2026-11-30，全量开放前加固，v0.25.0 待发布）
+
+你们 11-30 核对里提的内置表问题已修。另外，AdRate 要向所有用户开放 Agent，我们按你们的接法（createAgent + handler + store-pg + TikTok MCP + DeepSeek）把待办重筛了一遍，"偶发会变成每天都有"的几项一起做了。
+
+**需要升级的包**：core 0.19.0、server 0.12.0、lowering-fetch 0.10.0、tools-mcp 0.5.1、agent 0.9.0，以及随依赖出补丁的 brain 0.12.1、store-pg 0.6.2、ui-agui 0.8.2。升级后锁文件里应只有一份 core 0.19.0。
+
+**你们的反馈（内置表）**
+- 内置表给 `deepseek-flash`、`deepseek-v4-flash`、`deepseek-v4-pro` 各补了一份 Anthropic 线条目。能力位是我们在官方端口上实测的：中途 system 三款都能送达；两款 flash 收图；pro 带图会回 200，但图被静默丢掉，所以不开收图（和 Chat 线一样）；思考带签名可以回放。窗口、输出上限、价目和 Chat 那份相同。
+- 新增 `deepseekAnthropic(id, { apiKey })`，固定官方地址和 `provider: "deepseek"`，原生延迟加载自动打开。你们现在逐项显式传的配置可以换成这一行；不换也照常工作，显式传的值优先。
+- 这几份条目只对官方地址生效。同名 provider 指向中转站时，仍从保守缺省起，和以前一样：中转站可能改写中途 system，或者拒收大 `max_tokens`。
+- 这个端口不校验思考签名，所以 Chat 线开的会话切过来续聊是安全的。
+
+**加固（会影响行为的部分）**
+1. **输出触顶的半截调用不再执行。** 响应因 `max_tokens` 截断时，最后一个工具调用的入参可能只有一半，现在会落一条"输出达到上限、没执行"的结果，模型下一轮会重发。我们在 DeepSeek Anthropic 线上实测 3/3：半截调用没有执行，模型重发后完成。如果日志里这句话出现得多，说明 `max_tokens` 设紧了。
+2. **自写 Socket 的钩子抛错不再卡死会话。**
+   - 以前钩子一抛错，之后每个 run 都撞同一个错。
+   - 现在 `beforeTool` 抛错当成拦截；`afterTool` 抛错时，原始结果不写进日志（防止绕过脱敏）；其余钩子抛错让 run 以 error 收尾。
+   - 异常原文只写进模型看不到的 `core.error`。`needsApproval` 抛错同样不再把异常原文给模型。
+3. **TikTok MCP 挂住时，停止也能立即生效。**
+   - 以前服务器连得上却不回应，停止要等约 2 分钟。现在握手和 `tools/list` 都接上了 run 的中止信号。
+   - 中止落在"审批后续跑"加载工具表的那一刻时，暂停记录沿用上一次签好的续跑状态，补发交出的状态仍然能续跑。
+   - **行为变化**：用户在空闲时点停止，被收尾的 MCP 调用不再显示开始时间，统一说"结果未知"。
+4. **POST 请求体上限，缺省 16 MiB。** 超了回 `413 { error: "payload_too_large" }`，不读完、不解析。你们发图走 blob 引用，正常请求远小于这个数；BullMQ 投到 Web 进程的后台请求也一样。要改就传 `createAgent({ handler: { maxBodyBytes } })`。
+
+**验证**：
+- 假模型覆盖全部行为。真库 PG 全量 2664 条通过，`check:dist` 全绿。
+- 真模型：DeepSeek 官方 Anthropic 端口能力探针，三型号 × 三项，约 $0.012；截断探针约 $0.008。
+- 两路独立审查共提出 4 处问题，均已修复并补了回归用例。
+
+**请核实**（测试服）：
+- 升级后把官方通道换成 `deepseekAnthropic()`，跑一遍你们的 16 条验收夹具。
+- 在 TikTok MCP 调用进行中点一次停止，看会话能否立即停下。
+- 发一个超过 16 MiB 的请求，确认得到 413，进程内存不涨。
