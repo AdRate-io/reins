@@ -672,15 +672,19 @@ describe("pins：常驻快照按段刷新", () => {
         tool: false,
       }),
     ]
-    await expect(
-      drain(
-        runLoop(
-          config(new ScriptedLowering([{ drafts: [say("x")] }]), new InMemoryEventLog(), {
-            sockets: failing,
-          }),
-        ),
+    // core 把 beforeModel 抛错收口成 run_ended(error)（OPT-261125-1）：原因在模型不可见的 core.error 里
+    const { result: failed } = await drain(
+      runLoop(
+        config(new ScriptedLowering([{ drafts: [say("x")] }]), new InMemoryEventLog(), {
+          sockets: failing,
+        }),
       ),
-    ).rejects.toThrow("store down")
+    )
+    expect(failed.status).toBe("error")
+    if (failed.status === "error") {
+      expect(failed.error.payload.detail).toMatchObject({ phase: "beforeModel" })
+      expect(failed.error.payload.message).toContain("store down")
+    }
   })
 
   it("构造期：snapshot 非函数、与 extract 同给 → 拒绝；只有静态 / 抽取式时 beforeModel 仍同步", () => {

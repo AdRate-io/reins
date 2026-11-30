@@ -42,6 +42,36 @@ export const MODEL_FAILED_NOT_EXECUTED_TEXT =
 export const MODEL_INTERRUPTED_NOT_EXECUTED_TEXT =
   "Not executed: the model response was interrupted before it was complete, so this call was dropped."
 
+/**
+ * 模型响应以 `stopReason: "length"`（输出触顶）收尾时，这次响应里**最后一个** tool_call 不执行，落这句（OPT-261125-2）。
+ * 各降级线在触顶时都会把半截调用吐出来：fetch 三条线的入参是解析失败的原文字符串（还没流出入参时是 `{}`），
+ * pi 版经 partial-json 补全成**看似合法的半个对象**（截断的字符串值、缺后面的键）——校验与审批都可能放过，只能在管线之前拦。
+ * 前面的调用已经完整（后面还有输出），照常走管线
+ */
+export const OUTPUT_LIMIT_NOT_EXECUTED_TEXT =
+  "Not executed: the model output hit its length limit while writing this call, so its arguments may be incomplete. If you still need it, call it again and keep the output shorter."
+
+/**
+ * Socket 的 `afterModel` 抛错（run 以 error 收尾）时，这次响应里的调用收尾成这句（OPT-261125-1）：
+ * 宿主处理这次响应时出了错，留作 pending 的话下一个 run 会在用户的新话之后、模型读到它之前先补跑。不带宿主异常原文
+ */
+export const HOOK_FAILED_NOT_EXECUTED_TEXT =
+  "Not executed: the host failed while handling the model response, so this call was dropped."
+
+/**
+ * Socket 的 `beforeTool` 抛错：按 block 落这句（OPT-261125-1，"策略求值异常视为 deny"）。原因记在模型不可见的 core.error，
+ * 不把宿主异常原文给模型（可能带内部信息，模型也做不了什么）
+ */
+export const BEFORE_TOOL_FAILED_TEXT =
+  "Tool call blocked: the host's policy check failed for this call, so it was not executed."
+
+/**
+ * Socket 的 `afterTool` 抛错：工具已经执行过，结果却没能处理完（OPT-261125-1）。fail-closed——不落未经处理的原结果
+ * （afterTool 可能是脱敏），换成这句 isError；告诉模型动过手了，免得它当没做再做一遍
+ */
+export const AFTER_TOOL_FAILED_TEXT =
+  "The tool ran, but the host failed while processing its result, so the result is unavailable. Check the current state before retrying."
+
 /** 宿主收尾遗留调用（`RunStop("host")`，如 asTool 开新一轮前）：调用还没开始。不说"用户停止"——多半是进程中途死亡留下的 */
 export const INTERRUPTED_NOT_EXECUTED_TEXT =
   "Not executed: an earlier run was interrupted before this call started."
