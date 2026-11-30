@@ -232,6 +232,17 @@ describe("工厂", () => {
       apiKey: "k",
     })
     expect(lookalike.lowering.capabilities(lookalike.model).deferredTools).toBe(false)
+    // 判据：provider 为 deepseek 且地址前缀是官方 https 地址；/anthropic/v1 写法也认，其余变体一律关（fail-closed）
+    const dsOn = (baseUrl: string, provider = "deepseek") => {
+      const m = anthropicMessages("deepseek-v4-flash", { provider, baseUrl, apiKey: "k" })
+      return m.lowering.capabilities(m.model).deferredTools
+    }
+    expect(dsOn("https://api.deepseek.com/anthropic/v1")).toBe(true)
+    expect(dsOn("http://api.deepseek.com/anthropic")).toBe(false)
+    expect(dsOn("https://api.deepseek.com:443/anthropic")).toBe(false)
+    expect(dsOn("https://API.DEEPSEEK.COM/anthropic")).toBe(false)
+    expect(dsOn("https://api.deepseek.com@evil.example/anthropic")).toBe(false)
+    expect(dsOn("https://api.deepseek.com/anthropic", "acme")).toBe(false)
     const forced = anthropicMessages("deepseek-v4-flash", {
       provider: "deepseek",
       baseUrl: "https://relay.example.com/anthropic",

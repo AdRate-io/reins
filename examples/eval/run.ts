@@ -153,6 +153,8 @@ const bound = await (async (): Promise<BoundModel> => {
         contextWindow: 200_000,
         maxOutputTokens: 16_384,
         midConversationSystem: true,
+        // pi 版没有原生延迟加载；显式关掉，lazy-tools 两臂才都走过滤路径、仍只差降级层实现
+        anthropic: { deferredTools: false },
         requestOptions: { thinking: { type: "enabled", budget_tokens: 2048 } },
       })
     case "cloudflare": {

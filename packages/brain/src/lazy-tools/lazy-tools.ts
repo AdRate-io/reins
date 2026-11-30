@@ -11,7 +11,7 @@
  * 已取回集合都不变；handoff 到新会话即重置（新时间线，新菜单）。
  *
  * 绑定表不变：`tools_bound` 与 configHash 仍含全部工具、run 内固定（§9.1 约束 3 约束的是绑定表）。每轮请求暴露什么按降级层能力分两路（L1）：
- * - **原生路径**（`ctx.capabilities.deferredTools`，Anthropic 官方 `defer_loading`）：工具表全表下发，菜单工具标 `deferredTools`——
+ * - **原生路径**（`ctx.capabilities.deferredTools`，`defer_loading`：Anthropic 官方与 DeepSeek 官方兼容端口）：工具表全表下发，菜单工具标 `deferredTools`——
  *   厂商知道它们、模型看不见，`tool_find` 结果里的 `tool_reference` 段由厂商就地展开成定义。工具表整段不变，取回不再打掉缓存前缀
  *   （spikes/l1-deferred-tools：取回后第 2 请求 cacheRead 8488 vs 老路子 0）。已取回、但取回那轮已被 compact 折出本轮视图的工具
  *   例外——历史里没有引用块可展开，就不再延迟、让定义进 tools 块（折叠本就重写了前缀，这一下不多花钱）。
