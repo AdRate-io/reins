@@ -264,29 +264,19 @@ describe("runLoop：起步解析与中止赛跑", () => {
     const paused = after.at(-1) as CoreEventOf<"core.run_paused">
     expect(paused.payload.awaiting).toMatchObject([{ toolCallId: "c1", name: "deploy", kind: "approval" }])
 
-    // 服务器恢复后，带这条 run_paused 的状态再交结论：pending 的 deploy 来自 Socket，这次暂停的摘要是按宿主工具表算的，
-    // 收窄比对认出工具定义对不上而拒（fail-closed，不会放过）。已知代价：只在"非停止中止落在起步解析途中、且 pending 是 Socket 工具"时出现；
-    // 宿主用上一次审批暂停的状态（下面）或发一条新消息让循环重新挂起审批即可
+    // 这次暂停只有宿主工具表、签不出对得上的状态：沿用上一次审批暂停签好的那份（pending 没变），
+    // 补发交出的末尾状态因此仍能续跑，不会撞 config_mismatch
+    if (first.result.status !== "paused") throw new Error("first run should pause")
+    expect(paused.payload.state).toEqual(first.result.state)
+    expect(result.status === "paused" ? result.state : undefined).toEqual(first.result.state)
     hang = false
     const pausedState = paused.payload.state
     if (pausedState === undefined) throw new Error("run_paused should carry its state")
-    await expect(
-      drain(
-        runLoop(
-          cfgOf(lowering, log, {
-            sockets: [socket],
-            resume: pausedState,
-            decisions: [{ toolCallId: "c1", approved: true, by: "alice" }],
-          }),
-        ),
-      ),
-    ).rejects.toMatchObject({ code: "config_mismatch" })
-    // 上一次审批暂停的状态仍可用：结论照常落地、调用执行
     const resumed = await drain(
       runLoop(
         cfgOf(lowering, log, {
           sockets: [socket],
-          ...(first.result.status === "paused" ? { resume: first.result.state } : {}),
+          resume: pausedState,
           decisions: [{ toolCallId: "c1", approved: true, by: "alice" }],
         }),
       ),

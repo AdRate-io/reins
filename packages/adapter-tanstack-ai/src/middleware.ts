@@ -28,6 +28,7 @@
  *   写的 run_paused 不带 awaiting / stopped（与 state 同）
  */
 import {
+  APPROVAL_CHECK_FAILED_TEXT,
   type ApprovalDecisionInput,
   assertDecisionsAwaitApproval,
   awaitingOf,
@@ -180,7 +181,7 @@ type Verdict =
   | { kind: "await" }
   /**
    * 不执行、原样落 text（判定时就定稿，两处落点同一句）：开始动手后中断、没留下结果的不可重放调用落"结果未知"（与 runLoop 同一判据）；
-   * reins 工具的 needsApproval 抛错落 "Approval check failed: …"（与 runLoop 同口径）
+   * reins 工具的 needsApproval 抛错落 `APPROVAL_CHECK_FAILED_TEXT`（与 runLoop 同口径）
    */
   | { kind: "unknown"; text: string }
 
@@ -977,7 +978,7 @@ export function reinsMiddleware(options: ReinsMiddlewareOptions): ReinsChatMiddl
             })
             s.verdicts.set(toolCallId, {
               kind: "unknown",
-              text: `Approval check failed: ${errorMessageOf(err)}`,
+              text: APPROVAL_CHECK_FAILED_TEXT,
             })
             continue
           }

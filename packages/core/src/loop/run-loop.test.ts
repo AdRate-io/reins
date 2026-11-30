@@ -10,7 +10,11 @@ import { InMemoryEventLog, InMemoryMemoryStore } from "../store/in-memory.js"
 import { callTool, ScriptedLowering, type ScriptedTurn, say, think } from "../testing/scripted-lowering.js"
 import { BUILTIN_APPROVAL_POLICY, runLoop } from "./run-loop.js"
 import { resolveSocketContributions } from "./static.js"
-import { MODEL_FAILED_NOT_EXECUTED_TEXT, MODEL_INTERRUPTED_NOT_EXECUTED_TEXT } from "./stop.js"
+import {
+  APPROVAL_CHECK_FAILED_TEXT,
+  MODEL_FAILED_NOT_EXECUTED_TEXT,
+  MODEL_INTERRUPTED_NOT_EXECUTED_TEXT,
+} from "./stop.js"
 import { subagentPause } from "./subagent.js"
 import { defineTool } from "./tools.js"
 import type {
@@ -2284,7 +2288,8 @@ describe("needsApproval 抛错（全库审查 2026-11-25 #14）", () => {
       | undefined
     expect(result?.payload.isError).toBe(true)
     const text = (result?.payload.content[0] as { text: string } | undefined)?.text ?? ""
-    expect(text.startsWith("Approval check failed: ")).toBe(true)
+    // 宿主异常原文不给模型（可能带内部信息），只进下面那条模型不可见的 core.error
+    expect(text).toBe(APPROVAL_CHECK_FAILED_TEXT)
     expect(types(await all(log))).not.toContain("approval_request")
     // 宿主那份：模型不可见的非终结 core.error，排在结果之前，run 照常 done
     const errors = (await all(log)).filter((e) => e.type === "core.error") as CoreEventOf<"core.error">[]

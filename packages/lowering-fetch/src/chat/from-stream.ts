@@ -183,7 +183,7 @@ function apply(chunk: ChatChunk, a: ChatAssembly, ctx: LoweringStreamContext) {
  * - 其余（stop / tool_calls / 未知值、或 [DONE] 收尾但网关吞了 finish_reason）：有 tool_call 就是 toolUse
  *   （强制 tool_choice 时官方 finish_reason 是 stop，F0 实测），否则 stop。
  * "可重试"只指本次尝试还没落任何输出：已流出正文或 tool_call 草稿时 core 一律不重试（重试判据是"落了几条输出"），
- * run 以 error 结束时 core 把这次响应里的 tool_call 收尾成"没执行"（全库审查 #13）；length 结局本轮仍照常执行（OPT-261125-2）。
+ * run 以 error 结束时 core 把这次响应里的 tool_call 收尾成"没执行"（全库审查 #13）；length 结局 core 把最后一个调用收尾成"输出触顶、没执行"（入参可能是半截，OPT-261125-2）。
  */
 function outcomeOf(a: ChatAssembly, cost: ModelCost | undefined, sawDone: boolean): LoweringOutcome {
   const usage = usageOf(a.usage)

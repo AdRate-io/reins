@@ -290,7 +290,7 @@ function apply(ev: AnthropicStreamEvent, a: AnthropicAssembly, ctx: LoweringStre
  * - 没等到 message_stop 也没有 stop_reason → error "stream ended before message_stop"（可重试）；
  * - 其余（end_turn / stop_sequence / pause_turn / tool_use / 未知值）：有 tool_use 块即 toolUse，否则 stop。
  * "可重试"只指本次尝试还没落任何输出：已流出正文或 tool_use 草稿时 core 一律不重试（重试判据是"落了几条输出"），
- * run 以 error 结束时 core 把这次响应里的 tool_use 收尾成"没执行"（全库审查 #13）；length 结局本轮仍照常执行（OPT-261125-2）。
+ * run 以 error 结束时 core 把这次响应里的 tool_use 收尾成"没执行"（全库审查 #13）；length 结局 core 把最后一个调用收尾成"输出触顶、没执行"（入参可能是半截，OPT-261125-2）。
  */
 /**
  * 缓存写里 1 小时存活期的 token 数：优先读厂商的 cache_creation 分档（后到的 message_delta 为准）；

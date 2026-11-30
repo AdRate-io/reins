@@ -344,7 +344,7 @@ function apply(ev: ResponsesStreamEvent, a: ResponsesAssembly, ctx: LoweringStre
  * - incomplete + max_output_tokens → length、incomplete + content_filter 等 → error（厂商内容过滤，不重试）；cancelled → error；
  * - 其余（completed / 未知状态）：有 function_call 项即 toolUse，否则 stop。
  * "可重试"只指本次尝试还没落任何输出：已流出 function_call 草稿时 core 一律不重试，run 以 error 结束，core 把这次
- * 响应里的调用收尾成"没执行"（全库审查 #13）；length 结局本轮仍照常执行（OPT-261125-2）。
+ * 响应里的调用收尾成"没执行"（全库审查 #13）；length 结局 core 把最后一个调用收尾成"输出触顶、没执行"（入参可能是半截，OPT-261125-2）。
  */
 function outcomeOf(a: ResponsesAssembly, cost: ModelCost | undefined): LoweringOutcome {
   const usage = usageOf(a.usage)

@@ -66,6 +66,13 @@ export const BEFORE_TOOL_FAILED_TEXT =
   "Tool call blocked: the host's policy check failed for this call, so it was not executed."
 
 /**
+ * 工具的 `needsApproval` 函数抛错：按拒绝收口落这句（与 BEFORE_TOOL_FAILED_TEXT 同一取向）。宿主异常原文只进模型不可见的
+ * core.error——它可能带内部信息（连接串、表名），模型也做不了什么。runLoop 与 TanStack 适配器共用这一句
+ */
+export const APPROVAL_CHECK_FAILED_TEXT =
+  "Approval check failed: the host's approval check errored for this call, so it was not executed."
+
+/**
  * Socket 的 `afterTool` 抛错：工具已经执行过，结果却没能处理完（OPT-261125-1）。fail-closed——不落未经处理的原结果
  * （afterTool 可能是脱敏），换成这句 isError；告诉模型动过手了，免得它当没做再做一遍
  */

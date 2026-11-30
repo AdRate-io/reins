@@ -55,6 +55,8 @@ import { awaitingOf } from "./run-status.js"
 import {
   assertDecisionsAwaitApproval,
   computeConfigHash,
+  computePendingDigest,
+  pausedStateOf,
   pendingToolCalls,
   serializeRunState,
   validateResume,
@@ -62,6 +64,7 @@ import {
 import { resolveSocketContributions } from "./static.js"
 import {
   AFTER_TOOL_FAILED_TEXT,
+  APPROVAL_CHECK_FAILED_TEXT,
   BEFORE_TOOL_FAILED_TEXT,
   HOOK_FAILED_NOT_EXECUTED_TEXT,
   isReplayable,
@@ -92,6 +95,7 @@ import type {
   LoopConfig,
   PauseReason,
   RunResult,
+  SerializedRunState,
   Socket,
   Tool,
   ToolCallEvent,
@@ -429,17 +433,27 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
     // lastSeq + 1 就是即将落下的 run_paused 自己的 seq——与此前"写完再算"得到的值逐字相同
     const timeline = await readTimeline(log, sessionId, { registry })
     const pending = pendingToolCalls(timeline)
+    // 起步解析输给了中止（BUG-261125-2）：手里只有宿主工具，按这张表签的 configHash / 工具摘要与真实配置对不上，
+    // 拿它续跑必撞 config_mismatch（Socket 贡献的工具在等审批时尤其如此）。所以不签新状态：pending 与上一条带状态的
+    // run_paused 签的一致时，原样沿用它的状态与 awaiting——那份凭据本来就仍然有效（validateResume 只要求它的
+    // lastSeq 不超过日志、pending 与配置对得上），这里只是让它重新成为会话末尾、补发能交出去。对不上（停止收尾清空了
+    // pending、或回填改变了 pending）才退回按手头这张表签：停止后没有可续跑的东西，回填改变 pending 的边角只能靠新消息重新发起
+    const carried = abortedWhileResolving
+      ? await carriedPauseOf(timeline, await computePendingDigest(pending))
+      : undefined
     // 等外部答复的调用以日志 pending 为准（awaitingOf），停止收尾后 pending 已清空即 []
-    const awaiting = awaitingOf({ timeline, pending, tools: baseTools, interruptions })
-    const state = await serializeRunState({
-      sessionId,
-      lastSeq: lastSeq + 1,
-      pending,
-      configHash,
-      model,
-      tools: baseTools,
-      ...(cfg.secret !== undefined ? { secret: cfg.secret } : {}),
-    })
+    const awaiting = carried?.awaiting ?? awaitingOf({ timeline, pending, tools: baseTools, interruptions })
+    const state =
+      carried?.state ??
+      (await serializeRunState({
+        sessionId,
+        lastSeq: lastSeq + 1,
+        pending,
+        configHash,
+        model,
+        tools: baseTools,
+        ...(cfg.secret !== undefined ? { secret: cfg.secret } : {}),
+      }))
     const events = [
       ...settled,
       ...(await append([
@@ -1253,6 +1267,29 @@ function withUniqueToolCallId(draft: EventDraft, used: Set<string>, freshId: () 
   }
 }
 
+/**
+ * 起步解析输给中止时可沿用的上一份暂停凭据：时间线上最近一条 run_paused 带合规状态、且它签的 pending 与此刻一致。
+ * 只看最近那一条——更早的暂停之后若已有别的 run 收尾，它的状态多半早已不对，沿用只会把过期凭据重新顶到末尾
+ */
+async function carriedPauseOf(
+  timeline: readonly Event[],
+  pendingDigest: string,
+): Promise<
+  { state: SerializedRunState; awaiting?: CoreEventOf<"core.run_paused">["payload"]["awaiting"] } | undefined
+> {
+  let last: Event | undefined
+  for (let i = timeline.length - 1; i >= 0; i--) {
+    if (timeline[i]?.type === "core.run_paused") {
+      last = timeline[i]
+      break
+    }
+  }
+  const state = pausedStateOf(last)
+  if (state === undefined || state.pendingDigest !== pendingDigest) return undefined
+  const awaiting = (last as CoreEventOf<"core.run_paused">).payload.awaiting
+  return awaiting !== undefined ? { state, awaiting } : { state }
+}
+
 function pauseReasonOf(interruptions: readonly Interruption[]): PauseReason {
   // 审批优先：宿主最需要知道的是"有东西等人批"；子代理冒泡的按它自己的原因算
   const reasons = interruptions.map((i) =>
@@ -1487,7 +1524,7 @@ async function* executeToolCalls(
             detail: { phase: "needsApproval", toolCallId },
           },
         })
-        yield* await settle(errorResult(`Approval check failed: ${errorMessageOf(err)}`))
+        yield* await settle(errorResult(APPROVAL_CHECK_FAILED_TEXT))
         continue
       }
       if (need) {

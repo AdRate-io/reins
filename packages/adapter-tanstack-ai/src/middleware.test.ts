@@ -19,6 +19,7 @@ import {
   TOOL_FIND_TOOL_NAME,
 } from "@reinsjs/brain"
 import {
+  APPROVAL_CHECK_FAILED_TEXT,
   type CoreEvent,
   type CoreEventOf,
   createCoreEvent,
@@ -1093,7 +1094,7 @@ describe("reinsMiddleware：审批", () => {
     expect(result?.payload).toMatchObject({ toolCallId: "c1", isError: true })
     expect(result?.payload.content[0]).toMatchObject({
       type: "text",
-      text: "Approval check failed: policy store down",
+      text: APPROVAL_CHECK_FAILED_TEXT,
     })
     const err = events.find(
       (e) => e.type === "core.error" && (e.payload as { category?: string }).category === "host",
@@ -1129,7 +1130,7 @@ describe("reinsMiddleware：审批", () => {
       | undefined
     expect(result?.payload.content[0]).toMatchObject({
       type: "text",
-      text: "Approval check failed: policy store down",
+      text: APPROVAL_CHECK_FAILED_TEXT,
     })
   })
 
