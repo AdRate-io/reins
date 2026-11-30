@@ -25,6 +25,7 @@ const EXPECTED = {
   "@reinsjs/lowering-pi": ["anthropic", "openai", "PiAiLowering", "LOSS_MATRIX"],
   "@reinsjs/lowering-fetch": [
     "deepseek",
+    "deepseekAnthropic",
     "openaiChat",
     "chatCompletions",
     "anthropic",

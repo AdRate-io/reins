@@ -4,11 +4,13 @@ import {
   anthropicMessages,
   chatCompletions,
   deepseek,
+  deepseekAnthropic,
   definitionOf,
   openai,
   openaiChat,
   openaiResponses,
 } from "./factories.js"
+import { endpointOf, findBuiltin } from "./models.js"
 
 describe("工厂", () => {
   it("deepseek()：表内模型取内置定义（价目、窗口）、开 reasoning_content 方言、官方地址；能力 thinkingReplay 为真", () => {
@@ -264,20 +266,102 @@ describe("工厂", () => {
   })
 
   it("anthropicMessages()：任意 Anthropic 协议端点，表外必须给 baseUrl，缺省不推断中途 system、不收图", () => {
-    const ds = anthropicMessages("deepseek-v4-flash", {
-      provider: "deepseek",
-      baseUrl: "https://api.deepseek.com/anthropic",
+    const relay = anthropicMessages("some-model", {
+      provider: "relay",
+      baseUrl: "https://relay.example.com/anthropic",
+      apiKey: "k",
+    })
+    expect(relay.lowering.capabilities(relay.model)).toMatchObject({
+      api: "anthropic-messages",
+      midConversationSystem: false,
+      thinkingReplay: false,
+      images: false,
+      contextWindow: 128_000,
+    })
+    const declared = anthropicMessages("some-model", {
+      provider: "relay",
+      baseUrl: "https://relay.example.com/anthropic",
       apiKey: "k",
       reasoning: true,
       midConversationSystem: true,
     })
-    expect(ds.lowering.capabilities(ds.model)).toMatchObject({
-      api: "anthropic-messages",
+    expect(declared.lowering.capabilities(declared.model)).toMatchObject({
       midConversationSystem: true,
       thinkingReplay: true,
-      images: false,
     })
     expect(() => anthropicMessages("x", { provider: "nobody", apiKey: "k" })).toThrow(/baseUrl/)
+  })
+
+  it("deepseekAnthropic()（H1）：表内三款取 anthropic-messages 条目——窗口 / 输出上限 / 价目同 Chat 那份，中途 system 真，pro 不收图，原生延迟加载缺省开", () => {
+    for (const id of ["deepseek-flash", "deepseek-v4-flash", "deepseek-v4-pro"]) {
+      const m = deepseekAnthropic(id, { apiKey: "k" })
+      expect(m.model).toEqual({ provider: "deepseek", id })
+      const chat = findBuiltin("deepseek", id, "openai-chat")
+      const port = findBuiltin("deepseek", id, "anthropic-messages")
+      expect(port, id).toMatchObject({
+        baseUrl: "https://api.deepseek.com/anthropic",
+        contextWindow: chat?.contextWindow,
+        maxOutputTokens: chat?.maxOutputTokens,
+        cost: chat?.cost,
+        reasoning: true,
+      })
+      // reasoning_content 方言只属于 Chat 线，不能带过来
+      expect(port?.chat, id).toBeUndefined()
+      expect(endpointOf(port as NonNullable<typeof port>)).toBe("https://api.deepseek.com/anthropic/messages")
+      expect(m.lowering.capabilities(m.model), id).toMatchObject({
+        api: "anthropic-messages",
+        midConversationSystem: true,
+        thinkingReplay: true,
+        deferredTools: true,
+        images: id !== "deepseek-v4-pro",
+        contextWindow: 1_000_000,
+        maxOutputTokens: 384_000,
+      })
+    }
+    // 宿主仍可逐项覆盖
+    const forced = deepseekAnthropic("deepseek-v4-pro", {
+      apiKey: "k",
+      images: true,
+      midConversationSystem: false,
+    })
+    expect(forced.lowering.capabilities(forced.model)).toMatchObject({
+      images: true,
+      midConversationSystem: false,
+    })
+  })
+
+  it("deepseekAnthropic() 表外新型号与 deepseek() 同一取向（推理、收图），另加中途 system；地址固定，传 baseUrl 抛错", () => {
+    const next = deepseekAnthropic("deepseek-next", { apiKey: "k", contextWindow: 256_000 })
+    expect(next.lowering.capabilities(next.model)).toMatchObject({
+      api: "anthropic-messages",
+      thinkingReplay: true,
+      images: true,
+      midConversationSystem: true,
+      deferredTools: true,
+      contextWindow: 256_000,
+    })
+    expect(() =>
+      deepseekAnthropic("deepseek-flash", {
+        apiKey: "k",
+        baseUrl: "https://relay.example.com/anthropic",
+      } as Parameters<typeof deepseekAnthropic>[1]),
+    ).toThrow(/anthropicMessages/)
+  })
+
+  it("H1 修的就是这一处：anthropicMessages 接 DeepSeek 官方端口的表内型号时取到 anthropic-messages 条目，不再落保守缺省", () => {
+    const m = anthropicMessages("deepseek-flash", {
+      provider: "deepseek",
+      baseUrl: "https://api.deepseek.com/anthropic",
+      apiKey: "k",
+    })
+    expect(m.lowering.capabilities(m.model)).toMatchObject({
+      thinkingReplay: true,
+      images: true,
+      midConversationSystem: true,
+      contextWindow: 1_000_000,
+    })
+    // 不带协议的解析仍取 Chat 条目（列在前），既有 resolveModel({ provider: "deepseek", id }) 的宿主不受影响
+    expect(findBuiltin("deepseek", "deepseek-flash")?.api).toBe("openai-chat")
   })
 
   it("definitionOf：选项里给了 undefined 的字段不覆盖内置值；方言合并", () => {

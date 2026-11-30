@@ -110,13 +110,16 @@ export interface AnthropicDialect {
   midSystemCacheBreakpoint?: MidSystemCacheBreakpoint
   /**
    * 是否走 `defer_loading` + `tool_reference` 的原生延迟加载（L1，2026-09-15 经 CF 网关实测 Haiku 4.5 / Opus 5 均支持、GA 无 beta 头）。
-   * 缺省：provider 为 "anthropic" 时开，第三方 Anthropic 协议上游（DeepSeek 兼容端口等）关——它们对这两个字段的态度各异，
-   * 宿主实测接受后再显式打开。关着时 deferLoading 的工具不发、引用段展开成文本
+   * 缺省：provider 为 "anthropic"，或 provider 为 "deepseek" 且地址是 DeepSeek 官方端口时开（2026-11-30 复测），其余第三方
+   * Anthropic 协议上游（中转站等）关——它们对这两个字段的态度各异，宿主实测接受后再显式打开（见 capabilities.ts
+   * `nativeDeferredByDefault`）。关着时 deferLoading 的工具不发、引用段展开成文本
    */
   deferredTools?: boolean
 }
 
 const DEEPSEEK_BASE = "https://api.deepseek.com"
+/** DeepSeek 官方 Anthropic 兼容端口；`endpointOf` 接 `/messages`。原生延迟加载的缺省判据认这个地址（capabilities.ts） */
+export const DEEPSEEK_ANTHROPIC_BASE = `${DEEPSEEK_BASE}/anthropic`
 const ANTHROPIC_BASE = "https://api.anthropic.com/v1"
 
 /** Anthropic 官方价目（美元 / 百万 token，2026-09-15 查阅）；缓存写按 1.25 倍、缓存读按 0.1 倍算（Fable 5.1 读价另有公布值） */
@@ -153,6 +156,41 @@ const DEEPSEEK_FLASH: FetchModel = {
   chat: { reasoningContent: true },
 }
 
+const DEEPSEEK_V4_PRO: FetchModel = {
+  provider: "deepseek",
+  id: "deepseek-v4-pro",
+  api: "openai-chat",
+  baseUrl: DEEPSEEK_BASE,
+  contextWindow: 1_000_000,
+  maxOutputTokens: 384_000,
+  reasoning: true,
+  // 官方 /models 的 input_modalities 只有 text；带图请求回 200 但图被静默丢掉（BUG-261105-1，spikes/media-parts P 组）
+  images: false,
+  cost: { input: 1.32, output: 3.96, cacheRead: 0.044, cacheWrite: 0 },
+  chat: { reasoningContent: true },
+}
+
+/**
+ * 同一 DeepSeek 型号在官方 Anthropic 兼容端口上的条目：窗口、输出上限、价目取 Chat 那份（同一个模型、同一张价目表），
+ * 能力位按 2026-11-30 探针（spikes/deepseek-anthropic-port）定，不照抄 Chat 线：
+ * - 中途 `role:"system"`：殿后与历史中段两种位置都送达（暗号法 flash / v4-flash / pro 全过），所以 `midConversationSystem: true`
+ *   ——`capabilitiesOf` 对 Anthropic 线缺省按 Claude 型号正则推断，DeepSeek 的 id 不命中，必须在条目里写明；
+ * - 图片：按型号逐个实测（`images` 由调用方给）；
+ * - thinking：带工具的轮次产出带 signature 的 thinking 块，原样回放被接受，`thinkingReplay` 随 `reasoning` 为真。
+ *   该端口不校验签名（篡改、去掉 thinking 块都回 200），所以跨协议续聊丢掉的思考不会让请求失败。
+ * 不带 `chat` 方言（reasoning_content 只属于 Chat 线）；原生延迟加载由 `nativeDeferredByDefault` 按地址缺省开。
+ */
+function deepseekAnthropicOf(chat: FetchModel, caps: { images: boolean }): FetchModel {
+  const { chat: _dialect, ...rest } = chat
+  return {
+    ...rest,
+    api: "anthropic-messages",
+    baseUrl: DEEPSEEK_ANTHROPIC_BASE,
+    images: caps.images,
+    midConversationSystem: true,
+  }
+}
+
 /** OpenAI Responses 线的型号（价目 2026-09-15 查阅；gpt-5.4 / 5.5 超过 272k 输入有加价档，这里存基础价、成本是下限） */
 const responsesModel = (
   id: string,
@@ -175,7 +213,8 @@ const O_SERIES = { reasoning: true, contextWindow: 200_000, maxOutputTokens: 100
  * 内置最小表。同一 provider + id 可能两条协议各一份（OpenAI 的 gpt-4o-mini 等既能走 Chat 也能走 Responses）：
  * `findBuiltin` 带 api 时精确取（工厂函数总是带），不带时取先列的一份——OpenAI 官方 id 的 Responses 条目列在前，所以
  * `resolveModel({ provider: "openai", id })` 缺省走 OpenAI 的主协议 Responses（F3 起；F1 时只有 Chat 条目），要走 Chat 用
- * `openaiChat()` 或在 `models` 里自己声明。Anthropic 列当前一代 + 常用上一代。
+ * `openaiChat()` 或在 `models` 里自己声明。DeepSeek 同理：Chat 条目在前，官方 Anthropic 端口条目在后（`deepseekAnthropic()` 按协议取）。
+ * Anthropic 列当前一代 + 常用上一代。
  */
 export const BUILTIN_MODELS: readonly FetchModel[] = [
   // 当前一代（官方价目 2026-11-03 查阅，输入 / 输出 / 缓存读 / 5 分钟缓存写均为官方公布价；1 小时缓存写是输入价 2 倍）
@@ -195,19 +234,12 @@ export const BUILTIN_MODELS: readonly FetchModel[] = [
   DEEPSEEK_FLASH,
   // 别名：模型列表里只有 deepseek-flash，请求带 deepseek-v4-flash 照样接受、响应报 deepseek-flash
   { ...DEEPSEEK_FLASH, id: "deepseek-v4-flash" },
-  {
-    provider: "deepseek",
-    id: "deepseek-v4-pro",
-    api: "openai-chat",
-    baseUrl: DEEPSEEK_BASE,
-    contextWindow: 1_000_000,
-    maxOutputTokens: 384_000,
-    reasoning: true,
-    // 官方 /models 的 input_modalities 只有 text；带图请求回 200 但图被静默丢掉（BUG-261105-1，spikes/media-parts P 组）
-    images: false,
-    cost: { input: 1.32, output: 3.96, cacheRead: 0.044, cacheWrite: 0 },
-    chat: { reasoningContent: true },
-  },
+  DEEPSEEK_V4_PRO,
+  // DeepSeek 官方 Anthropic 兼容端口（H1）：同 id 第二条协议，列在 Chat 条目之后，无协议解析仍走 Chat
+  deepseekAnthropicOf(DEEPSEEK_FLASH, { images: true }),
+  deepseekAnthropicOf({ ...DEEPSEEK_FLASH, id: "deepseek-v4-flash" }, { images: true }),
+  // pro 在这条线上同样回 200 但静默丢图（输入 token 与无图基线只差 5，答不出图中码），与 Chat 线 BUG-261105-1 一致
+  deepseekAnthropicOf(DEEPSEEK_V4_PRO, { images: false }),
   // ---- OpenAI Responses 线：OpenAI 官方的主协议，同 id 无协议解析时先取它；Chat 条目在后面
   responsesModel("gpt-5.5", { input: 5, output: 30, cacheRead: 0.5, cacheWrite: 0 }, GPT5_LARGE),
   responsesModel("gpt-5.4", { input: 2.5, output: 15, cacheRead: 0.25, cacheWrite: 0 }, GPT5_LARGE),

@@ -1,7 +1,8 @@
 /**
- * 一行拿到"模型 + 降级层"：`deepseek("deepseek-flash", { apiKey })`、`openaiChat("gpt-4o-mini", { apiKey })`、
- * `openai("gpt-5-mini", { apiKey })`（Responses）、`anthropic("claude-opus-5", { apiKey })`；任何 OpenAI 兼容端点用
- * `chatCompletions("qwen-max", { provider: "qwen", baseUrl, apiKey })`，任何 Anthropic 协议端点（DeepSeek 兼容端口、CF 网关）用
+ * 一行拿到"模型 + 降级层"：`deepseek("deepseek-flash", { apiKey })`、`deepseekAnthropic("deepseek-flash", { apiKey })`
+ * （DeepSeek 官方 Anthropic 端口）、`openaiChat("gpt-4o-mini", { apiKey })`、`openai("gpt-5-mini", { apiKey })`（Responses）、
+ * `anthropic("claude-opus-5", { apiKey })`；任何 OpenAI 兼容端点用
+ * `chatCompletions("qwen-max", { provider: "qwen", baseUrl, apiKey })`，任何 Anthropic 协议端点（中转站、CF 网关）用
  * `anthropicMessages(id, { provider, baseUrl, apiKey })`，任何 Responses 协议端点用 `openaiResponses(id, { provider, baseUrl, apiKey })`。
  * 返回 BoundModel，直接给 `createAgent({ model })`；要多模型共享一个降级层就自己 new FetchLowering。
  *
@@ -13,6 +14,7 @@ import { FetchLowering, type FetchLoweringOptions } from "./lowering.js"
 import {
   type AnthropicDialect,
   type ChatDialect,
+  DEEPSEEK_ANTHROPIC_BASE,
   type FetchApi,
   type FetchModel,
   findBuiltin,
@@ -166,7 +168,29 @@ export function openai(id: string, opts: ModelOptions): BoundModel {
 }
 
 /**
- * 任何 Anthropic Messages 协议端点：DeepSeek 的兼容端口（`provider: "deepseek", baseUrl: "https://api.deepseek.com/anthropic"`）、
+ * DeepSeek 官方 Anthropic 兼容端口（H1，2026-11-30）：provider 固定 "deepseek"、地址固定官方端口——原生延迟加载的缺省判据
+ * （capabilities.ts `nativeDeferredByDefault`）同时看这两样，手拼 `anthropicMessages` 容易漏一样。表内型号取内置的
+ * `anthropic-messages` 条目（窗口、输出上限、价目同 Chat 那份；中途 system 与收图按探针实测，deepseek-v4-pro 不收图）；
+ * 表外新型号与 `deepseek()` 同一取向，按"推理、收图"起，另加中途 system（这条端口上实测过的型号全都接受）。
+ * 中转站等其它地址用 `anthropicMessages(id, { provider, baseUrl })`，传 `baseUrl` 给本工厂直接抛错。
+ */
+export function deepseekAnthropic(id: string, opts: Omit<ModelOptions, "baseUrl">): BoundModel {
+  if ((opts as ModelOptions).baseUrl !== undefined) {
+    throw new RangeError(
+      "deepseekAnthropic() always targets the official DeepSeek endpoint; for any other baseUrl use anthropicMessages(id, { provider, baseUrl })",
+    )
+  }
+  const unknown = findBuiltin("deepseek", id, "anthropic-messages") === undefined
+  return anthropicMessages(id, {
+    ...(unknown ? { reasoning: true, images: true, midConversationSystem: true } : {}),
+    ...opts,
+    provider: "deepseek",
+    baseUrl: DEEPSEEK_ANTHROPIC_BASE,
+  })
+}
+
+/**
+ * 任何 Anthropic Messages 协议端点：DeepSeek 官方兼容端口请用 `deepseekAnthropic()`；中转站、
  * Cloudflare AI Gateway 透传路径（`auth: "none"` + `cf-aig-authorization` 头）。表外模型从保守缺省起（reasoning 假、不收图），宿主按需声明。
  */
 export function anthropicMessages(id: string, opts: ProviderModelOptions): BoundModel {
