@@ -647,6 +647,49 @@ describe("延迟加载（L1，spikes/l1-deferred-tools 实测的厂商规矩）"
     expect(landingOf(r, events[4] as Event)).toMatchObject({ kind: "exact", landing: "tool_result" })
   })
 
+  it("lazy-tools 按组折叠的两种结果：只列组（纯文本）在 tool_result 内 exact；名字与组同次给时组清单挪到同条 user、紧随这批结果，lossy 带备注", () => {
+    // 文本取 brain lazy-tools 分组形态的真实排版（renderToolFindResult / renderLazyGroupListing）
+    const listing =
+      "Group gmv_max (2 tools). Load the ones you need with tool_find({ names: [...] }):\n- g: dg\n- h: dh"
+    const onlyGroups = [user("hi"), call("c1"), resultWith("c1", [{ type: "text", text: listing }])]
+    const r1 = encodeL1(onlyGroups, [f, g])
+    const u1 = r1.body.messages[2]
+    expect(u1?.role === "user" && u1.content[0]).toMatchObject({
+      type: "tool_result",
+      tool_use_id: "c1",
+      content: [{ type: "text", text: listing }],
+    })
+    expect(landingOf(r1, onlyGroups[2] as Event)).toMatchObject({ kind: "exact", landing: "tool_result" })
+
+    const both = [
+      user("hi"),
+      call("c1"),
+      resultWith("c1", [
+        { type: "text", text: "Loaded 1 tool (g); callable from your next turn on." },
+        refG,
+        { type: "text", text: listing },
+      ]),
+    ]
+    const r2 = encodeL1(both, [f, g])
+    const u2 = r2.body.messages[2]
+    expect(
+      u2?.role === "user" &&
+        u2.content.map((b) =>
+          b.type === "tool_result"
+            ? `tool_result:${JSON.stringify(b.content)}`
+            : b.type === "text"
+              ? `text:${b.text}`
+              : b.type,
+        ),
+    ).toEqual([
+      `tool_result:${JSON.stringify([{ type: "tool_reference", tool_name: "g" }])}`,
+      "text:Loaded 1 tool (g); callable from your next turn on.",
+      `text:${listing}`,
+    ])
+    expect(landingOf(r2, both[2] as Event)).toMatchObject({ kind: "lossy", landing: "tool-reference" })
+    expect(landingOf(r2, both[2] as Event)?.note).toContain("after this batch of tool_result")
+  })
+
   it("引用指向本次工具表里没有的工具（上一次 run 取回的、这次已解绑）：整段展开成文本，落点 lossy tool_result", () => {
     const events = [user("hi"), call("c1"), resultWith("c1", [{ type: "text", text: "Loaded" }, refG])]
     const r = encodeL1(events, [f])

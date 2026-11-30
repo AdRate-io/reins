@@ -9,12 +9,14 @@ import {
   haltOnFailure,
   handoff,
   inlineSkills,
+  lazyTools,
   memory,
   perception,
   pins,
   skills,
   spill,
   stopAfter,
+  TOOL_FIND_TOOL_NAME,
 } from "@reinsjs/brain"
 import {
   type CoreEvent,
@@ -705,6 +707,60 @@ describe("reinsMiddleware：能力位", () => {
         e.type === "core.tool_result" && (e as CoreEventOf<"core.tool_result">).payload.toolCallId === "c2",
     ) as CoreEventOf<"core.tool_result">
     expect(result.payload).toMatchObject({ isError: false, content: [{ type: "text", text: "S" }] })
+  })
+})
+
+describe("reinsMiddleware：lazyTools 按组折叠", () => {
+  it("折叠组的菜单进系统提示，tool_find({ groups }) 返回清单，按名加载后工具进引擎工具表、调得到", async () => {
+    const lazy = (name: string) =>
+      defineTool({
+        name,
+        description: `Tool ${name}.`,
+        inputSchema: { type: "object", properties: {} },
+        lazy: true,
+        risk: "low",
+        execute: () => `${name}:ok`,
+      })
+    const contrib: Socket = { name: "contrib", tools: [lazy("gmv_get"), lazy("gmv_set"), lazy("report_get")] }
+    const f = fixture(
+      [
+        { blocks: [callTool("c1", TOOL_FIND_TOOL_NAME, { groups: ["gmv_max"] })] },
+        { blocks: [callTool("c2", TOOL_FIND_TOOL_NAME, { names: ["gmv_get"] })] },
+        { blocks: [callTool("c3", "gmv_get", {})] },
+        { blocks: [say("done")] },
+      ],
+      [
+        contrib,
+        lazyTools({
+          groups: { gmv_max: "GMV Max campaigns." },
+          groupOf: (t) => (t.name.startsWith("gmv_") ? "gmv_max" : undefined),
+          warn: () => {},
+        }),
+      ],
+    )
+    await f.run({ messages: [user("go")] })
+    const prompt = f.adapter.calls[0]?.systemPrompts?.join("\n") ?? ""
+    expect(prompt).toContain("Available on request:\n- report_get: Tool report_get.\nCollapsed groups")
+    expect(prompt).toContain("- gmv_max (2 tools): GMV Max campaigns.")
+    const names = (call: number) => (f.adapter.calls[call]?.tools ?? []).map((t) => t.name).sort()
+    expect(names(0)).toEqual(["add", TOOL_FIND_TOOL_NAME])
+    // 展开只出清单、不加载
+    expect(names(1)).toEqual(["add", TOOL_FIND_TOOL_NAME])
+    expect(names(2)).toEqual(["add", "gmv_get", TOOL_FIND_TOOL_NAME])
+    const results = (await all(f.log)).filter(
+      (e): e is CoreEventOf<"core.tool_result"> => e.type === "core.tool_result",
+    )
+    const byId = (id: string) => results.find((r) => r.payload.toolCallId === id)
+    expect(byId("c1")?.payload.isError).toBe(false)
+    expect(byId("c1")?.trust).toBe("system")
+    expect(JSON.stringify(byId("c1")?.payload.content)).toContain(
+      "Group gmv_max (2 tools). Load the ones you need with tool_find({ names: [...] }):\\n- gmv_get: Tool gmv_get.\\n- gmv_set: Tool gmv_set.",
+    )
+    expect(byId("c2")?.payload.isError).toBe(false)
+    expect(byId("c3")?.payload).toMatchObject({
+      isError: false,
+      content: [{ type: "text", text: "gmv_get:ok" }],
+    })
   })
 })
 

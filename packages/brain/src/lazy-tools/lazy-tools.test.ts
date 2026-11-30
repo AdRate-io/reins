@@ -296,21 +296,32 @@ describe("lazyTools() 静态贡献", () => {
     expect(() => lazyTools({ maxPerCall: 1.5 })).toThrow("maxPerCall")
   })
 
-  it("菜单同一 setup 只算一次：tools 与 systemPrompt 共用", () => {
+  it("菜单同一 setup 只算一次：tools 与 systemPrompt 共用（交错解析也一样，collapsed 只调一次）", async () => {
     let calls = 0
+    let collapsedCalls = 0
     const socket = lazyTools({
       summarize: (t) => {
         calls++
         return t.name
       },
+      groups: { ads: "Ads." },
+      groupOf: (t) => (t.name.startsWith("ads_") ? "ads" : undefined),
+      collapsed: async () => {
+        collapsedCalls++
+        await Promise.resolve()
+        return ["ads"]
+      },
       warn: () => {},
     })
     const setup = setupOf(hostTools())
-    const tools = socket.tools as (s: typeof setup) => unknown
-    const prompt = socket.systemPrompt as (s: typeof setup) => unknown
-    tools(setup)
-    prompt(setup)
+    const tools = socket.tools as (s: typeof setup) => Promise<unknown>
+    const prompt = socket.systemPrompt as (s: typeof setup) => Promise<unknown>
+    // 不等第一路完成就发第二路：Promise 在第一次 await 之前已进缓存
+    const [t, p] = await Promise.all([tools(setup), prompt(setup)])
+    expect(t).toHaveLength(1)
+    expect(p).toContain("- ads (2 tools): Ads.")
     expect(calls).toBe(2) // 两件 lazy 工具各摘要一次，没有第二遍
+    expect(collapsedCalls).toBe(1)
   })
 })
 
