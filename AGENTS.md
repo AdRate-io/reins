@@ -242,7 +242,7 @@ pnpm changeset    # 改公开行为就加一条；发布前 pnpm changeset versi
 | asTool 子代理暂停：默认循环 vs TanStack | 默认循环 `subagentPause` 冒泡成父 paused；TanStack 路径降级为 isError（子会话保留可续跑） |
 | `ctx.batch`：默认循环 vs TanStack | 默认循环逐个判、beforeTool 看得见同批前面的结果；TanStack 整批先判，同批结果不可见、`held` 恒空、补跑批没有 onTurnEnd——`haltOnFailure` 只拦得住补跑预置的失败，`stopAfter` 兑现不了"审批后收尾"；与审批同批的 handoff 照样兑现（下一轮从日志重建，用例锁住）。TanStack 内部也不齐：UIMessage `approval-responded` 通道补记批准后在执行前重跑管线，此时看得见同批已落的结果（`haltOnFailure` 会因同批失败拦下已批准的调用），resume 通道在边界整批先判、看不到 |
 | Responses reasoning：pi 版 vs fetch 版 | pi 版只在请求 effort 时带 `include: ["reasoning.encrypted_content"]`；fetch 版推理模型永远带（gpt-5 缺省开推理，不带就产出无法回放的项） |
-| `deferredTools` 能力位：实测过的官方端口 vs 其余 Anthropic 协议上游 | 只对 Anthropic 官方与 DeepSeek 官方兼容端口（deepseek 须 provider 名且地址是官方，不只看名字）缺省开；中转站等没测过的缺省关、宿主声明；Chat / Responses / pi 版把 `deferLoading` 的工具直接不发——DeepSeek 用 lazy-tools 走 Anthropic 端口取回不打缓存，走 Chat 线会掉一截 |
+| `deferredTools` 能力位：实测过的官方端口 vs 其余 Anthropic 协议上游 | 只对 Anthropic 官方与 DeepSeek 官方兼容端口（deepseek 须 provider 名且地址是官方，不只看名字）缺省开；中转站等没测过的缺省关、宿主声明；Chat / Responses / pi 版把 `deferLoading` 的工具直接不发——DeepSeek 用 lazy-tools 走 Anthropic 端口取回不打缓存，走 Chat 线会掉一截；接官方端口用 `deepseekAnthropic()`，provider 与地址两样判据都固定 |
 | DeepSeek `reasoning_content`：`deepseek()` vs `openaiChat()` | 前者缺省开方言、每条历史 assistant 字段必在；后者不带 |
 | 阈值兜底口径 vs `targetTokens` | 兜底比"估算 + 固定开销"；`targetTokens` 仍是真实上下文口径（感知 `autoFoldAt` 按它算），别把开销减进它 |
 | 进程内 `input`（`runLoop` / `agent.run()`）vs HTTP `AgentRequestBody.input` | 进程内收草稿数组（宿主背景可带 system 信任）；HTTP 数组只收重建过的内容片段，草稿只收重建过的两种——网络边界不能写 system 信任的说明 |
@@ -303,6 +303,9 @@ pnpm changeset    # 改公开行为就加一条；发布前 pnpm changeset versi
 - **`decisions[].sessionId` 指向别的会话的结论不校验、不记事件，只经 `ToolContext.decisions` 转发** — 拿它对本会话 pending 校验必撞 `unknown_tool_call`；asTool 靠父日志里本调用是否已有 `core.tool_started` 区分"续跑"与"同一专家新一轮"，子 run 续跑不带 `resume` 状态。
 - **"结果未知"句末缀调用开始时间，只经 `outcomeUnknownText(tool, at)`、且只在工具已知且不可重放时缀** — 子代理的 `tool_started` 是暂停后补写的、`at` 不是开始时间（踩坑 50），所以"做了一半"与工具已不在表里的不缀；断言与宿主判断用 `startsWith` 或按 started 的 `at` 拼期望值，别 `===` 常量。改这几句文案先复跑 `spikes/stop-and-interrupt` 与 `spikes/outcome-unknown-time`。
 - **工具返回 `subagentPause` 是暂停不是失败，`ctx.spend` 只加 `tokensSpent` 不追加 `budget_usage`** — 抛错会被 execute 的 catch 吞成 isError；父的 budget_usage 是感知校准上下文的依据，掺入子用量会污染。
+- **`stopReason: "length"` 的响应里最后一个 tool_call 在整条管线之前落 `OUTPUT_LIMIT_NOT_EXECUTED_TEXT`，不走 beforeTool / 审批 / afterTool** — 日志不记 stopReason，后来的 run 认不出它，所以中止打断批次时也在当轮补上这条结果、绝不留 pending；断言触顶场景日志形状的用例要算进去（踩坑 56）。
+- **Socket 钩子抛错不冒出生成器：beforeTool 按 block（批准盖不过）、afterTool 换成 `AFTER_TOOL_FAILED_TEXT` 且原结果不落、afterModel / beforeModel / onTurnEnd 经 `fail()`；signal 已中止时一律当中止暂停** — 异常原文只进模型不可见的 `core.error(host)`（`detail.phase` + Socket 序号），模型可见文本一律走 `loop/stop.ts` 常量，`needsApproval` 抛错同口径；抛错之后后面的 Socket 不再调。
+- **起步解析与 signal 赛跑：输了就只剩宿主工具表，续跑请求不消费、run_paused 沿用最近一条 run_paused 的状态与 awaiting（pending 一致时，`carriedPauseOf`）** — 起步前已中止的 run 根本不解析，停止收尾里 Socket 贡献的工具按工具未知落（不缀时间、可重放的也落"结果未知"）；别在这条路径上按宿主工具表重新签状态，签出来续跑必撞 `config_mismatch`。
 
 ### 脑子模块（brain）
 
@@ -357,12 +360,14 @@ pnpm changeset    # 改公开行为就加一条；发布前 pnpm changeset versi
 - **连接懒建、跨 run 复用、断了在下一次需要时按配方重建一次，不做退避重试** — 服务器死了那次调用是 isError、run 起步 list 失败缺省抛。"断了"含有状态 HTTP 服务器回 404（会话失效，SDK 不触发 onclose）：`tools/list` 在同一次调用里重握手，`tools/call` 只作废不重发；作废只清引用，同连接上的在途调用跑完才关旧 Client。
 - **注解只定缺省：readOnly → low、destructive → high + 要审批、其余 medium**（与 spec 的差异见不对称清单）。
 - **`listTools` 必须 `cacheMode: "bypass"`** — client 2.0 缓存列表结果，不绕过拿不到服务器此刻的表。
+- **起步握手与 `tools/list` 带 run 的 signal，但共用的握手只在全部等待者都放手（且没有不带 signal 的等待者）时才取消** — 一个 run 停止不能掐断别的 run 正在等的连接；被取消的握手不进缓存，下次从头连；中止不算"服务器挂了"，`optional: true` 不告警、不退回空表。
 - **一个 `WebStandardStreamableHTTPServerTransport` 只服务一个会话** — 自己搭的服务器用 `createMcpHandler(factory)`，业务状态放工厂外（踩坑 19）。
 - **模型侧工具名改写为 `^[A-Za-z0-9_-]{1,64}$`** — MCP 名字可带点号，不改写请求 400；调用按原名。改写后撞名追加 `_N`（合规原名优先占名、改写的按原名排序），宿主要实际名字看 `override` 收到的 `tool.name`，别用 `modelToolName` 推算。
 - **`route` 连接池跨会话共享、只按键区分，`keyOf` 是唯一授权点；`route` 不进 configHash** — `keyOf` 要在调用前判 principal 能否用该身份；`transportFor` 每键只调一次，不能捕获请求级上下文。`RoutePool.acquire` 必须同步（取项到在途 +1 之间加 await 会让被 evict 的连接在池外被用上）；发出前中止要返回"没发出"结果而不是抛（抛了循环写"结果未知"）。
 
 ### 服务端与总包
 
+- **POST 请求体上限 `maxBodyBytes` 缺省 16 MiB，判据是真正读到的字节** — `Content-Length` 只用来提前拒（超了一个字节不读），偏小的声明不信、边读边数、超限 `reader.cancel()`；413 `payload_too_large` 在 `principal` 之后、解析与 `authorizeSession` 之前（后者要 body 里的 sessionId）。宿主要放开传更大的数或 `Infinity`。
 - **`SESSION_ID_RE = /^[\x21-\x7e]+$/` 挡的是 500 不是注入** — CRLF 本就被 `Response` 挡住；`é` 能进 header 也照样拒，换"一句话说得清 + 回写值不被 trim 改变"。
 - **POST 不读 `Last-Event-ID`，只认 `body.lastSeq`；错误响应里只有 409 `run_in_progress` 与 429 `mailbox_full` 带 `X-Reins-Session`** — 客户端别统一从错误头取会话 id。
 - **`midRunInput` 信箱只在本进程内存、取出不删写入才删、投递者须是 run 的发起人、从 `runs.get` 到入箱不能有 await** — `pullInput` 回快照，`claiming` 见到带 ref 的 user_message 才删（拉完发现已中止 core 不写，取出即删就丢了）；发起人比 `principal?.id`（run 以发起人身份执行）；`deliver` 必须整段同步，否则 run 在空隙里结束、202 进了已关的箱。登记后开箱前（`runs.create` 的 await）到达的投递 409 是刻意的。信箱挂在 handler.ts **模块级** WeakMap（键是 `ActiveRun` 对象），不上公开形状、也不能挪回 handler 闭包——宿主按请求新建 handler（按会话凭据装配工具）时，投递只能靠共用 `runs` 找到信箱。
