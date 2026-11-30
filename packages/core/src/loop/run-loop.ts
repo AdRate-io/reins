@@ -24,6 +24,7 @@
 import type { Actor, ContentPart, Event, Trust } from "../events/base.js"
 import type {
   ApprovalDecisionPayload,
+  AwaitingCall,
   CoreEvent,
   CoreEventOf,
   ErrorPayload,
@@ -442,7 +443,12 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
       ? await carriedPauseOf(timeline, await computePendingDigest(pending))
       : undefined
     // 等外部答复的调用以日志 pending 为准（awaitingOf），停止收尾后 pending 已清空即 []
-    const awaiting = carried?.awaiting ?? awaitingOf({ timeline, pending, tools: baseTools, interruptions })
+    const fresh = awaitingOf({ timeline, pending, tools: baseTools, interruptions })
+    // 沿用凭据时 awaiting 仍按当前时间线重算：那次暂停之后调用可能已批准、动手、进程又死（pending 不变），照搬会留一张
+    // 答不了的审批卡。只有重算判不出的才沿用——宿主工具表里没有 Socket 贡献的客户端工具，子代理冒泡也不在本次中断里；
+    // "等审批"只看时间线、重算必对，所以沿用的审批条目一律不要（独立审查 2026-11-30）
+    const awaiting =
+      carried?.awaiting === undefined ? fresh : mergeCarriedAwaiting(pending, fresh, carried.awaiting)
     const state =
       carried?.state ??
       (await serializeRunState({
@@ -1269,7 +1275,7 @@ function withUniqueToolCallId(draft: EventDraft, used: Set<string>, freshId: () 
 
 /**
  * 起步解析输给中止时可沿用的上一份暂停凭据：时间线上最近一条 run_paused 带合规状态、且它签的 pending 与此刻一致。
- * 只看最近那一条——更早的暂停之后若已有别的 run 收尾，它的状态多半早已不对，沿用只会把过期凭据重新顶到末尾
+ * 只看最近那一条 run_paused（不往前找更早的）；它之后若有 run 以 run_ended 收尾而 pending 恰好与它签的一致，沿用也无害——状态照常过 validateResume，awaiting 由调用方按当前时间线重算
  */
 async function carriedPauseOf(
   timeline: readonly Event[],
@@ -1288,6 +1294,23 @@ async function carriedPauseOf(
   if (state === undefined || state.pendingDigest !== pendingDigest) return undefined
   const awaiting = (last as CoreEventOf<"core.run_paused">).payload.awaiting
   return awaiting !== undefined ? { state, awaiting } : { state }
+}
+
+/** 按 pending 顺序合并：重算出的优先；重算没列、上一份暂停列为客户端工具 / 子代理的照搬 */
+function mergeCarriedAwaiting(
+  pending: readonly ToolCallEvent[],
+  fresh: readonly AwaitingCall[],
+  carried: readonly AwaitingCall[],
+): AwaitingCall[] {
+  const freshById = new Map(fresh.map((a) => [a.toolCallId, a]))
+  const carriedById = new Map(carried.filter((a) => a.kind !== "approval").map((a) => [a.toolCallId, a]))
+  const out: AwaitingCall[] = []
+  for (const call of pending) {
+    const id = call.payload.toolCallId
+    const entry = freshById.get(id) ?? carriedById.get(id)
+    if (entry !== undefined) out.push(entry)
+  }
+  return out
 }
 
 function pauseReasonOf(interruptions: readonly Interruption[]): PauseReason {
@@ -1396,8 +1419,19 @@ async function* executeToolCalls(
     ...(await append([draft])),
   ]
 
+  // 输出触顶时最后一个调用（OPT-261125-2）：进批先收尾，先于同批任何调用的执行。日志不记 stopReason，
+  // 排到最后才落的话，前面的调用执行期间进程一死（或写库抛错让生成器冒出去），它就作为 pending 留给下一个 run，
+  // 补跑时没人认得出它是半截、会照常走管线执行（独立审查 2026-11-30）。也先于 Socket、审批、校验——半截入参可能恰好
+  // 解析成合法对象（pi 版 partial-json）。不经 afterTool：这条结果是循环的判定，不是工具的输出。
+  // 结果排在同批其它结果之前不影响判定：pending 按 id 配对，haltOnFailure 只看批里排在前面的调用（截断的恒为最后一个）
+  const truncated = calls.find((c) => c.payload.toolCallId === truncatedCallId)
+  if (truncated !== undefined) {
+    yield* await settle(notExecutedResults([truncated], OUTPUT_LIMIT_NOT_EXECUTED_TEXT)[0] as ToolResultDraft)
+  }
+
   for (const call of calls) {
     const { toolCallId, name } = call.payload
+    if (toolCallId === truncatedCallId) continue
     const tool = ctx.tools.find((t) => t.name === name)
     const errorResult = (text: string): ToolResultDraft => ({
       type: "core.tool_result",
@@ -1406,13 +1440,6 @@ async function* executeToolCalls(
       provenance: { source: name },
       payload: { toolCallId, name, content: [{ type: "text", text }], isError: true },
     })
-
-    // 输出触顶时最后一个调用（OPT-261125-2）：先于 Socket、审批、校验——半截入参可能恰好解析成合法对象（pi 版 partial-json），
-    // 交给管线就可能被放行执行。不经 afterTool：这条结果是循环的判定，不是工具的输出
-    if (toolCallId === truncatedCallId) {
-      yield* await settle(errorResult(OUTPUT_LIMIT_NOT_EXECUTED_TEXT))
-      continue
-    }
 
     // 中断不重放（D2）：开始动手后中断、没留下结果的不可重放调用，不再执行，落"结果未知"让模型先查再定。
     // 工具不在表里时判不出能不能重放，按不可重放处理（fail-closed）
@@ -1639,12 +1666,6 @@ async function* executeToolCalls(
     yield* await settle(result)
     // 宿主中止：本条结果已落，余下的调用不再执行、留作 pending；循环下一轮开头据 signal 直接 paused(host)
     if (cfg.signal?.aborted) break
-  }
-  // 中止让批提前 break 时，触顶的那个调用还没轮到：照样收尾、不留作 pending——日志里没有 stopReason，
-  // 留下的话下一个 run 补跑时没人认得出它是半截，会照常走管线执行
-  const truncated = calls.find((c) => c.payload.toolCallId === truncatedCallId)
-  if (truncated !== undefined && !batch.results.some((r) => r.payload.toolCallId === truncatedCallId)) {
-    yield* await append(notExecutedResults([truncated], OUTPUT_LIMIT_NOT_EXECUTED_TEXT))
   }
   return summary
 }

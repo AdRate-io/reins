@@ -345,3 +345,55 @@ describe("停止收尾 run（起步前已中止）不再被挂住的 Socket 拖�
     expect(text).toBe(withStartedAt(OUTCOME_UNKNOWN_TEXT, at))
   })
 })
+
+describe("沿用凭据时 awaiting 按当前时间线重算（独立审查 2026-11-30）", () => {
+  it("批准后动手、进程死亡，再起一个解析输给中止的 run：不再报'等审批'（否则宿主留一张答不了的审批卡）", async () => {
+    const log = new InMemoryEventLog()
+    let hangTools = false
+    const deploy = defineTool<Record<string, never>>({
+      name: "deploy",
+      description: "",
+      inputSchema: { type: "object" },
+      needsApproval: true,
+      execute: () => new Promise(() => {}),
+    })
+    const socket: Socket = {
+      name: "mcp-like",
+      tools: () => (hangTools ? new Promise<readonly Tool[]>(() => {}) : Promise.resolve([deploy])),
+    }
+    const lowering = new ScriptedLowering([
+      { drafts: [callTool("c1", "deploy", {})] },
+      { drafts: [say("ok")] },
+    ])
+    const first = await drain(runLoop(cfgOf(lowering, log, { sockets: [socket], input: "deploy" })))
+    if (first.result.status !== "paused") throw new Error("first run should pause for approval")
+    // 批准并开始执行，执行途中进程死亡（丢掉生成器）
+    const gen = runLoop(
+      cfgOf(lowering, log, {
+        sockets: [socket],
+        resume: first.result.state,
+        decisions: [{ toolCallId: "c1", approved: true, by: "alice" }],
+      }),
+    )
+    while (true) {
+      const step = await gen.next()
+      if (step.done) throw new Error("run should hang inside execute")
+      if (step.value.type === "core.tool_started") break
+    }
+    void gen.next()
+    await new Promise((r) => setTimeout(r, 10))
+    // MCP 挂住，用户发新话后断线（非停止中止）：pending 未变，沿用第一次暂停的状态
+    hangTools = true
+    const ac = new AbortController()
+    const run = drain(
+      runLoop(cfgOf(lowering, log, { sockets: [socket], signal: ac.signal, input: "还在吗" })),
+    )
+    await new Promise((r) => setTimeout(r, 0))
+    ac.abort(new Error("connection lost"))
+    const { result } = await run
+    expect(result).toMatchObject({ status: "paused", reason: "host" })
+    const paused = (await all(log)).at(-1) as CoreEventOf<"core.run_paused">
+    expect(paused.payload.state).toEqual(first.result.state)
+    expect(paused.payload.awaiting).toEqual([])
+  })
+})

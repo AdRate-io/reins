@@ -108,9 +108,10 @@ describe("输出触顶：最后一个 tool_call 不执行（OPT-261125-2）", ()
     expect(seen).toEqual(["before:c1", "after:c1", "before:c3", "after:c3"])
     const logged = await all(log)
     const results = resultsOf(logged)
-    expect(results.map((r) => r.payload.toolCallId)).toEqual(["c1", "c2", "c3"])
-    expect(results[1]?.payload.isError).toBe(true)
-    expect(textOf(results[1])).toBe(OUTPUT_LIMIT_NOT_EXECUTED_TEXT)
+    // 截断的 c2 进批先收尾（不留 pending 的窗口），排在同批其它结果之前
+    expect(results.map((r) => r.payload.toolCallId)).toEqual(["c2", "c1", "c3"])
+    expect(results[0]?.payload.isError).toBe(true)
+    expect(textOf(results[0])).toBe(OUTPUT_LIMIT_NOT_EXECUTED_TEXT)
     // 没执行就没有 tool_started（写工具执行前才写）
     expect(
       logged
@@ -119,7 +120,7 @@ describe("输出触顶：最后一个 tool_call 不执行（OPT-261125-2）", ()
     ).toEqual(["c1", "c3"])
     // 模型第二轮看得见这条结果
     expect(
-      lowering.requests[1]?.events.some((e) => e.type === "core.tool_result" && e.id === results[1]?.id),
+      lowering.requests[1]?.events.some((e) => e.type === "core.tool_result" && e.id === results[0]?.id),
     ).toBe(true)
   })
 
@@ -218,5 +219,49 @@ describe("输出触顶：最后一个 tool_call 不执行（OPT-261125-2）", ()
     expect(executed).toEqual(["/1", "/2"])
     logged = await all(log)
     expect(pendingToolCalls(logged)).toEqual([])
+  })
+})
+
+describe("截断调用进批先收尾（独立审查 2026-11-30）", () => {
+  it("同批前面的调用执行中进程死亡：截断的调用已有结果、不留 pending，下一个 run 不会以半截入参执行它", async () => {
+    const log = new InMemoryEventLog()
+    const executed: unknown[] = []
+    let hang = true
+    const slowRead = defineTool<Record<string, never>>({
+      name: "slow_read",
+      description: "",
+      inputSchema: { type: "object" },
+      risk: "low",
+      execute: () => (hang ? new Promise(() => {}) : "data"),
+    })
+    const lowering = new ScriptedLowering([
+      { drafts: [callTool("c1", "slow_read", {}), callTool("c2", "write", { path: "/tm" })], ...LENGTH },
+      { drafts: [say("done")] },
+    ])
+    const cfg = (extra: Partial<LoopConfig>): LoopConfig => ({
+      sessionId: SESSION,
+      log,
+      lowering,
+      model: MODEL,
+      ...deterministic(),
+      tools: [slowRead, writeTool(executed)],
+      ...extra,
+    })
+    const gen = runLoop(cfg({ input: "go" }))
+    // 驱动到 c1 进入执行（挂住），然后丢掉生成器 = 进程死亡
+    while (true) {
+      const step = await gen.next()
+      if (step.done) throw new Error("run should hang inside slow_read")
+      if (step.value.type === "core.tool_result") break
+    }
+    void gen.next()
+    await new Promise((r) => setTimeout(r, 10))
+    expect(pendingToolCalls(await all(log)).map((c) => c.payload.toolCallId)).toEqual(["c1"])
+    hang = false
+    const second = await drain(runLoop(cfg({})))
+    expect(second.status).toBe("done")
+    expect(executed).toEqual([])
+    const c2 = resultsOf(await all(log)).find((r) => r.payload.toolCallId === "c2")
+    expect(textOf(c2)).toBe(OUTPUT_LIMIT_NOT_EXECUTED_TEXT)
   })
 })

@@ -303,7 +303,7 @@ pnpm changeset    # 改公开行为就加一条；发布前 pnpm changeset versi
 - **`decisions[].sessionId` 指向别的会话的结论不校验、不记事件，只经 `ToolContext.decisions` 转发** — 拿它对本会话 pending 校验必撞 `unknown_tool_call`；asTool 靠父日志里本调用是否已有 `core.tool_started` 区分"续跑"与"同一专家新一轮"，子 run 续跑不带 `resume` 状态。
 - **"结果未知"句末缀调用开始时间，只经 `outcomeUnknownText(tool, at)`、且只在工具已知且不可重放时缀** — 子代理的 `tool_started` 是暂停后补写的、`at` 不是开始时间（踩坑 50），所以"做了一半"与工具已不在表里的不缀；断言与宿主判断用 `startsWith` 或按 started 的 `at` 拼期望值，别 `===` 常量。改这几句文案先复跑 `spikes/stop-and-interrupt` 与 `spikes/outcome-unknown-time`。
 - **工具返回 `subagentPause` 是暂停不是失败，`ctx.spend` 只加 `tokensSpent` 不追加 `budget_usage`** — 抛错会被 execute 的 catch 吞成 isError；父的 budget_usage 是感知校准上下文的依据，掺入子用量会污染。
-- **`stopReason: "length"` 的响应里最后一个 tool_call 在整条管线之前落 `OUTPUT_LIMIT_NOT_EXECUTED_TEXT`，不走 beforeTool / 审批 / afterTool** — 日志不记 stopReason，后来的 run 认不出它，所以中止打断批次时也在当轮补上这条结果、绝不留 pending；断言触顶场景日志形状的用例要算进去（踩坑 56）。
+- **`stopReason: "length"` 的响应里最后一个 tool_call 在整条管线之前落 `OUTPUT_LIMIT_NOT_EXECUTED_TEXT`，不走 beforeTool / 审批 / afterTool** — 日志不记 stopReason，后来的 run 认不出它，所以进批先落（排在同批其它结果之前）、不留 pending 窗口——放到最后，前面的调用执行中进程一死它就成了 pending，下个 run 照常执行；断言结果顺序的用例要算进去（踩坑 56）。
 - **Socket 钩子抛错不冒出生成器：beforeTool 按 block（批准盖不过）、afterTool 换成 `AFTER_TOOL_FAILED_TEXT` 且原结果不落、afterModel / beforeModel / onTurnEnd 经 `fail()`；signal 已中止时一律当中止暂停** — 异常原文只进模型不可见的 `core.error(host)`（`detail.phase` + Socket 序号），模型可见文本一律走 `loop/stop.ts` 常量，`needsApproval` 抛错同口径；抛错之后后面的 Socket 不再调。
 - **起步解析与 signal 赛跑：输了就只剩宿主工具表，续跑请求不消费、run_paused 沿用最近一条 run_paused 的状态与 awaiting（pending 一致时，`carriedPauseOf`）** — 起步前已中止的 run 根本不解析，停止收尾里 Socket 贡献的工具按工具未知落（不缀时间、可重放的也落"结果未知"）；别在这条路径上按宿主工具表重新签状态，签出来续跑必撞 `config_mismatch`。
 
