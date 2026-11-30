@@ -26,6 +26,16 @@ const handler = createAgentHandler(
   { heartbeatMs: 0, newSessionId: () => "w1" },
 )
 
+/** 请求体上限 1 KiB 的 handler（H7）：`/small` 路径用它，验 workerd 上 body 是 ReadableStream 时同样按字节拒 */
+const small = createAgentHandler(
+  {
+    log: new InMemoryEventLog(),
+    lowering: new ScriptedLowering([{ drafts: [say("ok")] }]),
+    model: { provider: "scripted", id: "scripted" },
+  },
+  { heartbeatMs: 0, newSessionId: () => "w-small", maxBodyBytes: 1024 },
+)
+
 interface ExecutionContextLike {
   waitUntil(promise: Promise<unknown>): void
 }
@@ -37,6 +47,7 @@ export default {
     if (new URL(request.url).pathname === "/stats") {
       return Promise.resolve(Response.json({ waitUntilCalls }))
     }
+    if (new URL(request.url).pathname === "/small") return small(request)
     return handler(request, {
       waitUntil: (p) => {
         waitUntilCalls++

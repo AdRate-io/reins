@@ -76,4 +76,41 @@ describe("Cloudflare Workers（miniflare / workerd）", () => {
     const stats = await (await mf.dispatchFetch("http://worker/stats")).json()
     expect(stats).toEqual({ waitUntilCalls: 1 })
   }, 30_000)
+
+  it("请求体上限（H7）：带 Content-Length 与分块流式（无 Content-Length）两种都回 413，不起 run", async () => {
+    const big = JSON.stringify({ input: "x".repeat(2048) })
+    const declared = await mf.dispatchFetch("http://worker/small", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: big,
+    })
+    expect(declared.status).toBe(413)
+    expect(await declared.json()).toMatchObject({ error: "payload_too_large" })
+
+    // 分块送：workerd 收到的请求没有 Content-Length，只能边读边数
+    const bytes = new TextEncoder().encode(big)
+    const chunked = await mf.dispatchFetch("http://worker/small", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      // miniflare 的类型来自它自带的 undici，与全局 ReadableStream 名义上不同、运行时同一个东西
+      body: new ReadableStream<Uint8Array>({
+        start(controller) {
+          for (let i = 0; i < bytes.length; i += 256) controller.enqueue(bytes.slice(i, i + 256))
+          controller.close()
+        },
+      }) as unknown as NonNullable<NonNullable<Parameters<Miniflare["dispatchFetch"]>[1]>["body"]>,
+      duplex: "half",
+    })
+    expect(chunked.status).toBe(413)
+    expect(await chunked.json()).toMatchObject({ error: "payload_too_large" })
+
+    // 上限以内照常起 run
+    const ok = await mf.dispatchFetch("http://worker/small", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ input: "2+3 等于几" }),
+    })
+    expect(ok.status).toBe(200)
+    await ok.text()
+  }, 30_000)
 })

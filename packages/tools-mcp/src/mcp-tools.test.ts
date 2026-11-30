@@ -556,5 +556,76 @@ describe("mcpTools：起步连不上", () => {
   })
 })
 
+describe("mcpTools：run 起步接中止（BUG-261125-2）", () => {
+  /** 起一个 run，等它进到起步解析里挂住，再用 reason 中止；返回 run 的结果与日志 */
+  async function abortWhileStarting(
+    socket: ReturnType<typeof mcpTools>,
+    log: InMemoryEventLog,
+    reason?: unknown,
+  ): Promise<{ result: RunResult; events: Event[] }> {
+    const ac = new AbortController()
+    const lowering = new ScriptedLowering([{ drafts: [say("不该被问到")] }])
+    const run = drain(runLoop(cfg(lowering, log, { sockets: [socket], signal: ac.signal })))
+    await new Promise((r) => setTimeout(r, 5))
+    ac.abort(reason)
+    const out = await run
+    expect(lowering.requests).toHaveLength(0)
+    return out
+  }
+
+  for (const hang of ["handshake", "list"] as const) {
+    it(`服务器连得上但${hang === "handshake" ? "握手" : " tools/list "}不回应：中止后 run 及时暂停（不写 error）；服务器恢复后下一个 run 正常拿到工具`, async () => {
+      const fx = fixtureServer()
+      const u = fx.unresponsive
+      u.hang = hang
+      const warnings: string[] = []
+      // optional：中止不能被当成"服务器不可用"告警、吞成空表
+      const socket = mcpTools({ transport: u.transport, optional: true, warn: (m) => warnings.push(m) })
+      const log = new InMemoryEventLog()
+      const { result, events } = await abortWhileStarting(socket, log)
+      expect(result).toMatchObject({ status: "paused", reason: "host" })
+      expect(types(events)).toEqual(["run_paused"])
+      expect(warnings).toEqual([])
+
+      u.hang = "none"
+      const lowering = new ScriptedLowering([{ drafts: [say("ok")] }])
+      const next = await drain(runLoop(cfg(lowering, log, { sockets: [socket] })))
+      expect(next.result.status).toBe("done")
+      expect(lowering.requests[0]?.tools?.map((t) => t.name)).toContain("echo")
+      // 握手被取消的不留缓存（重新 create）；tools/list 被中止的连接照常复用
+      expect(u.creates).toBe(hang === "handshake" ? 2 : 1)
+      await socket.close()
+    })
+  }
+
+  it("用户停止落在起步握手里：停止文案照常（pending 收尾），不等服务器", async () => {
+    const fx = fixtureServer()
+    const u = fx.unresponsive
+    const socket = mcpTools({ transport: u.transport })
+    const log = new InMemoryEventLog()
+    // 先留一个没执行的 pending（drop_table 要审批）
+    const first = await drain(
+      runLoop(
+        cfg(new ScriptedLowering([{ drafts: [callTool("c1", "drop_table", { table: "t" })] }]), log, {
+          sockets: [socket],
+          input: "drop t",
+        }),
+      ),
+    )
+    expect(first.result).toMatchObject({ status: "paused", reason: "approval" })
+    // 服务器挂了：断开现有连接，下一个 run 起步要重建握手
+    u.hang = "handshake"
+    await socket.close()
+    const { result, events } = await abortWhileStarting(socket, log, new RunStop())
+    expect(result).toMatchObject({
+      status: "paused",
+      reason: "host",
+      interruptions: [{ note: "stopped by the user" }],
+    })
+    expect(types(events)).toEqual(["tool_result", "run_paused"])
+    await socket.close()
+  })
+})
+
 // RunStateError 只用于类型层的形状核对；运行时断言用 toMatchObject（vitest 的 rejects.toBeInstanceOf 跨 alias 时类不一定同一）
 void RunStateError

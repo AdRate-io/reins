@@ -71,6 +71,56 @@ import type {
 
 export const DEFAULT_HEARTBEAT_MS = 15_000
 
+/** POST 请求体缺省上限 16 MiB（`HandlerOptions.maxBodyBytes`，全量开放前加固 H7） */
+export const DEFAULT_MAX_BODY_BYTES = 16 * 1024 * 1024
+
+/** 正整数或 Infinity；不合规在构造期抛（运行时才发现会让每个 POST 都 500） */
+function resolveMaxBodyBytes(value: unknown): number {
+  if (value === undefined) return DEFAULT_MAX_BODY_BYTES
+  if (value === Number.POSITIVE_INFINITY || (Number.isSafeInteger(value) && (value as number) > 0))
+    return value as number
+  throw new RangeError(
+    `maxBodyBytes must be a positive integer or Infinity, got ${typeof value === "number" ? String(value) : typeof value}`,
+  )
+}
+
+/** 请求体超过上限（`readBodyText` 的哨兵） */
+const TOO_LARGE = Symbol("too large")
+
+/**
+ * 按字节上限读完请求体并按 UTF-8 解码（与 `request.json()` 同一解码：去 BOM、坏字节换替换符），超限返回 `TOO_LARGE`、不读完。
+ * - `Content-Length` 是纯数字且超限：一个字节都不读（Workers / Edge 上 body 是 ReadableStream，同样不拉流）；
+ * - 没有、不是纯数字、或撒谎（声明小、实际大）：边读边数，数过上限即取消读取——判据始终是真正读到的字节，头只用来提前拒。
+ * 读流本身出错（客户端中途断开）原样抛，由调用方与 JSON 解析失败同口径回 400
+ */
+async function readBodyText(request: Request, limit: number): Promise<string | typeof TOO_LARGE> {
+  const declared = request.headers.get("content-length")?.trim()
+  if (declared !== undefined && /^\d+$/.test(declared) && Number(declared) > limit) return TOO_LARGE
+  const stream = request.body
+  if (stream === null) return ""
+  const reader = stream.getReader()
+  const chunks: Uint8Array[] = []
+  let total = 0
+  while (true) {
+    const { done, value } = await reader.read()
+    if (done) break
+    total += value.byteLength
+    if (total > limit) {
+      // 不 await：取消只是告诉来源别再送，挂住的来源不该拖住 413
+      reader.cancel().catch(() => {})
+      return TOO_LARGE
+    }
+    chunks.push(value)
+  }
+  const bytes = new Uint8Array(total)
+  let offset = 0
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset)
+    offset += chunk.byteLength
+  }
+  return new TextDecoder().decode(bytes)
+}
+
 /** 会话 id 回在响应头里，客户端不必等 start 帧就能拿到（新会话时尤其有用） */
 export const SESSION_HEADER = "x-reins-session"
 
@@ -488,6 +538,7 @@ export function createAgentHandler(definition: AgentDefinition, options: Handler
   const deltas = options.deltas ?? true
   const onDisconnect = options.onDisconnect ?? "continue"
   const heartbeatMs = options.heartbeatMs ?? DEFAULT_HEARTBEAT_MS
+  const maxBodyBytes = resolveMaxBodyBytes(options.maxBodyBytes)
   const newSessionId = options.newSessionId ?? (() => uuidv7())
   const runs: RunRegistry = options.runs ?? new InMemoryRunRegistry()
   const warn = options.warn ?? ((message: string) => console.warn(message))
@@ -773,9 +824,17 @@ export function createAgentHandler(definition: AgentDefinition, options: Handler
     ctx: HandlerContext | undefined,
     principal: Principal | undefined,
   ): Promise<Response> {
+    // 先按字节上限读满（H7），再解析：超限回 413、不解析；读流出错与解析失败同口径 400
     let raw: unknown
     try {
-      raw = await request.json()
+      const text = await readBodyText(request, maxBodyBytes)
+      if (text === TOO_LARGE) {
+        return json(413, {
+          error: "payload_too_large",
+          message: `request body exceeds the limit of ${maxBodyBytes} bytes`,
+        })
+      }
+      raw = JSON.parse(text)
     } catch {
       return json(400, { error: "bad_request", message: "request body is not valid JSON" })
     }

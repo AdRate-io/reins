@@ -79,6 +79,24 @@ describe("createAgent", () => {
     expect(text).toContain('"type":"core.tool_call"')
   })
 
+  it("handler.maxBodyBytes 经 createAgent 透传：超限 413（H7）", async () => {
+    const agent = createAgent({
+      model: scripted(),
+      tools: [add],
+      store: memoryStore(),
+      handler: { heartbeatMs: 0, maxBodyBytes: 64 },
+    })
+    const res = await agent.handler(
+      new Request("http://t/agent", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ input: "x".repeat(100) }),
+      }),
+    )
+    expect(res.status).toBe(413)
+    expect(await res.json()).toMatchObject({ error: "payload_too_large" })
+  })
+
   it("handler.onEvent 经 createAgent 透传：HTTP 路径的每条事件都能旁路观测", async () => {
     const seen: string[] = []
     const agent = createAgent({

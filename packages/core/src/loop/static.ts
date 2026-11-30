@@ -14,10 +14,13 @@ export interface ResolvedContributions {
   systemPrompt?: string
 }
 
-/** 能算出静态贡献所需的配置子集：AgentDefinition（跨请求不变）加上本次请求的 principal */
+/**
+ * 能算出静态贡献所需的配置子集：AgentDefinition（跨请求不变）加上本次请求的 principal；
+ * `signal` 只有 runLoop 起步会带（server 预校验与 TanStack 适配器不带，行为不变）
+ */
 export type ContributionConfig = Pick<
   LoopConfig,
-  "log" | "blobs" | "memory" | "model" | "principal" | "tools" | "sockets" | "systemPrompt"
+  "log" | "blobs" | "memory" | "model" | "principal" | "tools" | "sockets" | "systemPrompt" | "signal"
 >
 
 async function resolve<T>(
@@ -51,6 +54,7 @@ export async function resolveSocketContributions(cfg: ContributionConfig): Promi
     ...(cfg.blobs ? { blobs: cfg.blobs } : {}),
     ...(cfg.memory ? { memory: cfg.memory } : {}),
     ...(cfg.principal ? { principal: cfg.principal } : {}),
+    ...(cfg.signal ? { signal: cfg.signal } : {}),
   }
 
   const tools = [...hostTools]
@@ -60,6 +64,9 @@ export async function resolveSocketContributions(cfg: ContributionConfig): Promi
     prompts.push(cfg.systemPrompt)
 
   for (const s of sockets) {
+    // 已中止就不再调后面的 Socket（中止检查在每个副作用之前）：runLoop 此时已放弃这次解析、按暂停收尾，
+    // 再往下调只会在后台对别的服务器发起握手
+    cfg.signal?.throwIfAborted()
     // 快照而不是共享 `tools` 数组：本 Socket 自己的贡献并入后，它手里的表不该跟着变
     const setup: SocketSetup = { ...base, tools: [...tools] }
     for (const t of (await resolve(s.tools, setup)) ?? []) {
