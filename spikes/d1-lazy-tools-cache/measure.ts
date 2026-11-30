@@ -9,7 +9,9 @@
  *   1. lazy 臂取回后的那次请求缓存是否整段重写（Anthropic 文档：工具表变动使 tools / system / messages 全部失效）
  *   2. 六个任务算总账，lazy 的未命中 token（input + cacheWrite）与总 token 是否仍低于 eager
  *
- * 运行：先 pnpm build，然后 node spikes/d1-lazy-tools-cache/measure.ts <relay|deepseek> [eager|lazy|all]
+ * 运行：先 pnpm build，然后 node spikes/d1-lazy-tools-cache/measure.ts <relay|deepseek|deepseek-chat> [eager|lazy|all]
+ * deepseek 走 DeepSeek 的 Anthropic 兼容端口（lowering-pi 的 anthropic()）；deepseek-chat 走 Chat 协议（lowering-fetch 的 deepseek()，
+ * 即新宿主推荐的那条线，2026-11-30 补测）。
  * 密钥从仓库根 `.env.local` 读（经 scripts/local-env.mjs：RELAY_CLAUDE_API_KEY + RELAY_BASE_URL 或 DEEPSEEK_API_KEY，
  * 与 examples/eval/run.ts 同源）；ANTHROPIC_API_KEY 可覆盖密钥；REINS_MODEL 可换模型。
  * 结果打印表格并写 out/<provider>-<model>-<arm>.json（已 gitignore）。
@@ -22,14 +24,15 @@ import {
 } from "../../examples/eval/fixtures/tool-discovery/fixture.ts"
 import { lazyTools } from "../../packages/brain/dist/index.js"
 import { InMemoryEventLog, runLoop } from "../../packages/core/dist/index.js"
+import { deepseek } from "../../packages/lowering-fetch/dist/index.js"
 import { anthropic } from "../../packages/lowering-pi/dist/index.js"
 import { need } from "../../scripts/local-env.mjs"
 
-type Provider = "relay" | "deepseek"
+type Provider = "relay" | "deepseek" | "deepseek-chat"
 const provider = (process.argv[2] ?? "deepseek") as Provider
 const which = process.argv[3] ?? "all"
-if (provider !== "relay" && provider !== "deepseek")
-  throw new Error("用法：measure.ts <relay|deepseek> [eager|lazy|all]")
+if (provider !== "relay" && provider !== "deepseek" && provider !== "deepseek-chat")
+  throw new Error("用法：measure.ts <relay|deepseek|deepseek-chat> [eager|lazy|all]")
 
 // ---- 模型（与 examples/eval/run.ts 同源）----
 function readKey(section: Provider): string {
@@ -39,12 +42,18 @@ function readKey(section: Provider): string {
 // RELAY_BASE_URL 不带 /v1、无尾斜杠
 const relayBase = (): string => need("RELAY_BASE_URL")
 const modelId = process.env.REINS_MODEL ?? (provider === "relay" ? "claude-sonnet-5" : "deepseek-v4-flash")
-const bound = anthropic(modelId, {
-  apiKey: readKey(provider),
-  baseUrl: provider === "relay" ? relayBase() : "https://api.deepseek.com/anthropic",
-  requestOptions: { thinkingEnabled: true, thinkingBudgetTokens: 2048 },
-  midConversationSystem: true,
-})
+// 两个工厂的 BoundModel 都只用到 { lowering, model }，取这两项的共同形状
+const bound: Pick<ReturnType<typeof anthropic>, "lowering" | "model"> = provider === "deepseek-chat"
+  ? (deepseek(modelId, { apiKey: readKey(provider) }) as unknown as Pick<
+      ReturnType<typeof anthropic>,
+      "lowering" | "model"
+    >)
+  : anthropic(modelId, {
+      apiKey: readKey(provider),
+      baseUrl: provider === "relay" ? relayBase() : "https://api.deepseek.com/anthropic",
+      requestOptions: { thinkingEnabled: true, thinkingBudgetTokens: 2048 },
+      midConversationSystem: true,
+    })
 
 // ---- 记每次请求的工具件数：包一层 lowering ----
 const toolCounts: number[] = []
