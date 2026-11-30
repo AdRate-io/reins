@@ -60,10 +60,14 @@ import {
 } from "./state.js"
 import { resolveSocketContributions } from "./static.js"
 import {
+  AFTER_TOOL_FAILED_TEXT,
+  BEFORE_TOOL_FAILED_TEXT,
+  HOOK_FAILED_NOT_EXECUTED_TEXT,
   isReplayable,
   isStopped,
   MODEL_FAILED_NOT_EXECUTED_TEXT,
   MODEL_INTERRUPTED_NOT_EXECUTED_TEXT,
+  OUTPUT_LIMIT_NOT_EXECUTED_TEXT,
   outcomeUnknownText,
   type StopTexts,
   stopTextsOf,
@@ -81,6 +85,7 @@ import {
 import { toolsBoundDrafts } from "./tools-bound.js"
 import type {
   ApprovalDecisionInput,
+  BeforeModelPatch,
   BeforeToolDecision,
   Interruption,
   LoopConfig,
@@ -469,6 +474,28 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
     return { events, result: { status: "error", sessionId, lastSeq, error } }
   }
 
+  /**
+   * Socket 的 beforeModel / afterModel / onTurnEnd 抛错的收口（OPT-261125-1）。这三处没有"拒绝"可落，冒泡的话生成器抛出、
+   * 不写终结事件，afterModel 那次还会把本轮调用留作 pending，下一个 run 在用户的新话之后先补跑。所以一律：
+   * 先落钩子已留的痕（抛错者与排在它前面的 Socket emit 的），再经 fail() 以 run_ended(error) 收尾，`settle` 是要同批收尾的调用结果。
+   * 宿主已中止时多半是中止带出的异常（钩子把 ctx.signal 传给了读库之类）：与"宿主已中止的失败"同口径暂停、不记 error
+   */
+  const hookFailed = async (
+    flush: () => Promise<Event[]>,
+    failure: SocketHookFailure,
+    onAbort: { note: string; settle?: readonly EventDraft[] },
+    settle: readonly EventDraft[] = [],
+  ): Promise<{ events: Event[]; result: RunResult }> => {
+    const traces = await flush()
+    if (cfg.signal?.aborted) {
+      const dropped = await append(onAbort.settle ?? [])
+      const paused = await pause("host", [{ kind: "host", note: onAbort.note }])
+      return { events: [...traces, ...dropped, ...paused.events], result: paused.result }
+    }
+    const failed = await fail(socketHookError(failure), settle)
+    return { events: [...traces, ...failed.events], result: failed.result }
+  }
+
   // ---- 恢复与审批结论：先做完全部校验（不通过就抛，一条日志都不写），再写 run_resumed 与 approval_decision ----
   // 结论按 sessionId 分两路（§10.1）：本会话的校验并记事件；指向别的会话（子代理）的不校验、不记，原样经 ToolContext.decisions 转发给工具
   const ownDecisions = (cfg.decisions ?? []).filter(
@@ -744,8 +771,20 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
     let systemPrompt = baseSystemPrompt
     /** 只向厂商声明、不载入上下文的工具名（L1）：后一个 Socket 给了就整体替换 */
     let deferredTools: ReadonlySet<string> = new Set()
-    for (const s of sockets) {
-      const patch = await s.beforeModel?.(ctx)
+    for (const [index, s] of sockets.entries()) {
+      let patch: BeforeModelPatch | undefined
+      try {
+        patch = await s.beforeModel?.(ctx)
+      } catch (error) {
+        // 抛错的 Socket 之后的不再问；本轮不问模型（视图、工具未定），以 error 收尾（见 hookFailed）
+        const { events, result } = await hookFailed(
+          flush,
+          { phase: "beforeModel", index, socket: s, error },
+          { note: "host aborted before the model request" },
+        )
+        yield* events
+        return result
+      }
       if (!patch) continue
       if (patch.events) visible = patch.events
       if (patch.tools) tools = patch.tools
@@ -895,7 +934,22 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
       throw new Error("runLoop internal error: the model call produced neither an outcome nor a failure")
 
     for (const e of modelEvents) if (e.type === "core.tool_call") batch.calls.push(e as ToolCallEvent)
-    for (const s of sockets) await s.afterModel?.(ctx, modelEvents)
+    for (const [index, s] of sockets.entries()) {
+      try {
+        await s.afterModel?.(ctx, modelEvents)
+      } catch (error) {
+        // 这次响应里的调用一律收尾成"没执行"再以 error 收口（与模型响应半途失败同一形状）：留作 pending 的话，
+        // 下一个 run 在用户的新话之后、模型读到它之前就先补跑。宿主已中止时与下面 aborted 出口同样收尾后暂停
+        const { events, result } = await hookFailed(
+          flush,
+          { phase: "afterModel", index, socket: s, error },
+          { note: "host aborted the model response", settle: droppedCallResults(modelEvents, cfg.signal) },
+          notExecutedResults(modelEvents, HOOK_FAILED_NOT_EXECUTED_TEXT),
+        )
+        yield* events
+        return result
+      }
+    }
     yield* await flush()
 
     if (outcome.stopReason === "aborted") {
@@ -912,6 +966,9 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
 
     // ---- 执行工具 ----
     const calls = modelEvents.filter((e): e is ToolCallEvent => e.type === "core.tool_call")
+    // 输出触顶（OPT-261125-2）：最后一个调用的入参可能是半截，各降级线都会把它吐出来（形状见 OUTPUT_LIMIT_NOT_EXECUTED_TEXT），
+    // 由 executeToolCalls 在任何 Socket / 审批 / 校验之前收尾；前面的调用后面还有输出，是完整的，照常走管线
+    const truncatedCallId = outcome.stopReason === "length" ? calls.at(-1)?.payload.toolCallId : undefined
     let interruptions: Interruption[] = []
     if (calls.length > 0) {
       const settled = yield* executeToolCalls(ctx, calls, [...timeline, ...injected, ...modelEvents], {
@@ -923,6 +980,7 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
         spend: spendInto(ctx),
         batch,
         imageCache,
+        ...(truncatedCallId !== undefined ? { truncatedCallId } : {}),
       })
       toolCallsTotal += settled.executed
       ctx.budget.toolCalls = toolCallsTotal
@@ -974,8 +1032,21 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
     // 否则慢工具要到下一轮模型调用后才计入、上限多放一整轮（全库审查 2026-11-25 #24）
     ctx.budget.wallMs = now() - startedAt
     let decision: TurnDecision = fallback
-    for (const s of sockets) {
-      const d = await s.onTurnEnd?.(ctx)
+    for (const [index, s] of sockets.entries()) {
+      let d: TurnDecision | undefined
+      try {
+        d = await s.onTurnEnd?.(ctx)
+      } catch (error) {
+        // 不能按"无意见"往下走：budget 之类的 onTurnEnd 是在决定该不该停，跳过它就是越过上限（fail-closed）。
+        // 到这里本轮工具已全部落了结果（有中断的轮不进 onTurnEnd），没有 pending 要收尾
+        const { events, result } = await hookFailed(
+          flush,
+          { phase: "onTurnEnd", index, socket: s, error },
+          { note: "host aborted at the end of the turn" },
+        )
+        yield* events
+        return result
+      }
       if (d !== undefined) {
         decision = d
         break
@@ -1085,6 +1156,34 @@ function droppedCallResults(
   return isStopped(signal) ? [] : notExecutedResults(modelEvents, MODEL_INTERRUPTED_NOT_EXECUTED_TEXT)
 }
 
+/** 抛错的 Socket 钩子：哪一步、第几个 Socket（`sockets` 里的下标，从 0 起）、抛了什么 */
+interface SocketHookFailure {
+  phase: "beforeModel" | "afterModel" | "beforeTool" | "afterTool" | "onTurnEnd"
+  index: number
+  socket: Socket
+  error: unknown
+}
+
+/**
+ * Socket 钩子抛错的宿主记录（OPT-261125-1）：模型不可见的 core.error，category host，与 needsApproval 抛错同一口径。
+ * 原文只进这里，不进模型可见的文本。retryable 恒 false：判不出是不是瞬时故障就当不是（全局范式）
+ */
+function socketHookError(failure: SocketHookFailure, extra: Record<string, unknown> = {}): ErrorPayload {
+  const { phase, index, socket, error } = failure
+  const label = socket.name !== undefined ? `socket ${index} (${socket.name})` : `socket ${index}`
+  return {
+    category: "host",
+    message: `${phase} of ${label} threw: ${describeThrown(error)}`,
+    retryable: false,
+    detail: {
+      phase,
+      socket: index,
+      ...(socket.name !== undefined ? { socketName: socket.name } : {}),
+      ...extra,
+    },
+  }
+}
+
 /**
  * 批中途被中止（批里还有没落结果的调用）时一律追加宿主中断说明，即使同批已有审批 / 客户端工具 / 子代理中断——
  * 原因仍按 pauseReasonOf 定（审批优先），但 run_paused 必须带 note：server 的 call_not_evaluated 闸靠"中止的暂停带 note"
@@ -1155,6 +1254,8 @@ interface ExecuteDeps {
   batch: MutableToolBatch
   /** run 级图片缓存：工具结果里的图片引用校验通过后字节放进去，下一轮换回直接用 */
   imageCache: ImageRefCache
+  /** 输出触顶的响应里最后一个调用（OPT-261125-2）：不执行，先于一切落 OUTPUT_LIMIT_NOT_EXECUTED_TEXT；补跑批没有 */
+  truncatedCallId?: string
 }
 
 /** ctx.batch 的可变本体（对外类型只读） */
@@ -1213,7 +1314,7 @@ async function* executeToolCalls(
   timeline: readonly Event[],
   deps: ExecuteDeps,
 ): AsyncGenerator<Event, ExecuteSummary> {
-  const { cfg, sockets, flush, forwardedDecisions, spend, batch, imageCache } = deps
+  const { cfg, sockets, flush, forwardedDecisions, spend, batch, imageCache, truncatedCallId } = deps
   /** 落日志后把 tool_result 登记进 ctx.batch.results（审批请求等其它事件不登记）；不改 flush 语义 */
   const append = async (drafts: readonly EventDraft[]): Promise<Event[]> => {
     const events = await deps.append(drafts)
@@ -1248,6 +1349,13 @@ async function* executeToolCalls(
       payload: { toolCallId, name, content: [{ type: "text", text }], isError: true },
     })
 
+    // 输出触顶时最后一个调用（OPT-261125-2）：先于 Socket、审批、校验——半截入参可能恰好解析成合法对象（pi 版 partial-json），
+    // 交给管线就可能被放行执行。不经 afterTool：这条结果是循环的判定，不是工具的输出
+    if (toolCallId === truncatedCallId) {
+      yield* await settle(errorResult(OUTPUT_LIMIT_NOT_EXECUTED_TEXT))
+      continue
+    }
+
     // 中断不重放（D2）：开始动手后中断、没留下结果的不可重放调用，不再执行，落"结果未知"让模型先查再定。
     // 工具不在表里时判不出能不能重放，按不可重放处理（fail-closed）
     if (started.has(toolCallId) && (tool === undefined || !isReplayable(tool))) {
@@ -1275,8 +1383,15 @@ async function* executeToolCalls(
     let args: unknown = call.payload.args
     let seen: ToolCallEvent = call
     let verdict: BeforeToolDecision = "proceed"
-    for (const s of sockets) {
-      const d = await s.beforeTool?.(ctx, seen, tool)
+    let thrown: SocketHookFailure | undefined
+    for (const [index, s] of sockets.entries()) {
+      let d: BeforeToolDecision | undefined
+      try {
+        d = await s.beforeTool?.(ctx, seen, tool)
+      } catch (error) {
+        thrown = { phase: "beforeTool", index, socket: s, error }
+        break
+      }
       if (d === undefined || d === "proceed") continue
       if ("rewrite" in d) {
         args = d.rewrite
@@ -1286,6 +1401,15 @@ async function* executeToolCalls(
       if ("defer" in d && decided?.approved) continue
       verdict = d
       break
+    }
+    if (thrown !== undefined) {
+      // 宿主已中止时多半是中止带出的异常：与紧贴副作用前的中止检查同口径，本调用留作 pending（用户停止由 pause() 收尾）
+      if (cfg.signal?.aborted) break
+      // 策略求值异常视为 deny（OPT-261125-1）：按 block 落 isError，已有的批准也盖不过（block 永远不能被批准略过）。
+      // 冒泡的话 run 不写终结事件、调用留作 pending，之后每个 run 补跑都撞同一个错。原因只进模型不可见的 core.error
+      ctx.emit({ type: "core.error", actor: "system", payload: socketHookError(thrown, { toolCallId }) })
+      yield* await settle(errorResult(BEFORE_TOOL_FAILED_TEXT))
+      continue
     }
     if (typeof verdict === "object" && "block" in verdict) {
       yield* await settle(errorResult(`Tool call blocked: ${verdict.block}`))
@@ -1424,10 +1548,22 @@ async function* executeToolCalls(
       )
     }
 
-    // afterTool：脑子可替换结果（外溢、截断），此时尚未 append
-    for (const s of sockets) {
-      const replaced = await s.afterTool?.(ctx, call, result)
-      if (replaced) result = replaced
+    // afterTool：脑子可替换结果（外溢、截断、脱敏），此时尚未 append
+    for (const [index, s] of sockets.entries()) {
+      try {
+        const replaced = await s.afterTool?.(ctx, call, result)
+        if (replaced) result = replaced
+      } catch (error) {
+        // 工具已经执行过（OPT-261125-1）：冒泡的话结果不落、调用留作 pending，可重放的工具下一个 run 再执行一遍、再撞同一个错。
+        // fail-closed：不落未经处理的原结果（afterTool 可能是脱敏），换成"动过手、结果拿不到"，后面的 Socket 不再问
+        ctx.emit({
+          type: "core.error",
+          actor: "system",
+          payload: socketHookError({ phase: "afterTool", index, socket: s, error }, { toolCallId }),
+        })
+        result = errorResult(AFTER_TOOL_FAILED_TEXT)
+        break
+      }
     }
     // 图片引用校验放在最后一个能改结果的地方之后（媒体引用方案）：toModelOutput 输出、afterTool 换掉的结果、isError 结果都覆盖到。
     // 只换掉不合规的那几段、其余照留：写工具已经动过手，整条换成"not found"会让模型以为没做成再做一遍；
@@ -1445,6 +1581,12 @@ async function* executeToolCalls(
     yield* await settle(result)
     // 宿主中止：本条结果已落，余下的调用不再执行、留作 pending；循环下一轮开头据 signal 直接 paused(host)
     if (cfg.signal?.aborted) break
+  }
+  // 中止让批提前 break 时，触顶的那个调用还没轮到：照样收尾、不留作 pending——日志里没有 stopReason，
+  // 留下的话下一个 run 补跑时没人认得出它是半截，会照常走管线执行
+  const truncated = calls.find((c) => c.payload.toolCallId === truncatedCallId)
+  if (truncated !== undefined && !batch.results.some((r) => r.payload.toolCallId === truncatedCallId)) {
+    yield* await append(notExecutedResults([truncated], OUTPUT_LIMIT_NOT_EXECUTED_TEXT))
   }
   return summary
 }
