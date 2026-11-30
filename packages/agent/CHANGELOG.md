@@ -1,5 +1,21 @@
 # @reinsjs/agent
 
+## 0.9.0
+
+### Minor Changes
+
+- Picks up the pre-launch hardening in `@reinsjs/core` 0.19, `@reinsjs/server` 0.12 and `@reinsjs/tools-mcp`. Behaviour you may notice through `createAgent`: `handler` caps `POST` bodies at 16 MiB by default (`createAgent({ handler: { maxBodyBytes } })` to change it, `413 payload_too_large` above it); a tool call cut off by the output limit is no longer executed; a throwing socket hook no longer leaves the session stuck; a stop no longer waits for an MCP server that accepts the connection but never answers. See those packages' changelogs for details.
+
+### Patch Changes
+
+- Updated dependencies [7090fb7]
+- Updated dependencies [b3a7ee1]
+- Updated dependencies [f496589]
+- Updated dependencies [f496589]
+  - @reinsjs/core@0.19.0
+  - @reinsjs/server@0.12.0
+  - @reinsjs/ui-agui@0.8.2
+
 ## 0.8.0
 
 ### Minor Changes

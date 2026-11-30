@@ -1,5 +1,19 @@
 # @reinsjs/tools-mcp
 
+## 0.5.1
+
+### Patch Changes
+
+- f496589: A stop no longer waits for an MCP server that accepts the connection but never answers.
+
+  - `@reinsjs/core`: `SocketSetup` gains an optional `signal` — the run's abort signal, given only when `runLoop` resolves static contributions at run start (server resume pre-validation and the TanStack adapter do not pass one). The loop also races the resolution against the signal, so a contribution function that ignores it cannot hold the run either: an abort during resolution pauses the run right away (`paused(host)`, "host aborted before this turn started", no `core.error`, no `tools_bound`). A run that starts already aborted — the server's stop clean-up for an idle session, `asTool`'s clean-up of a child session — no longer resolves contributions at all. In both cases the tool table falls back to the host's own tools, which changes two things: a stop clean-up settles calls to socket-contributed tools as if the tool were unknown (the "outcome unknown" text without the "This call started at …" suffix, and "outcome unknown" instead of "partly taken effect" for a replayable one), and a resume (`resume` / `decisions`) whose resolution lost the race is not consumed — nothing is written but the pause, which carries forward the earlier pause's signed state (see the note on carried state), so resuming again works once the server answers. A plain `input` is still written before the pause, as before.
+  - `@reinsjs/tools-mcp`: the run-start handshake (`initialize`) and `tools/list` now take the run's signal. The handshake is shared by every run waiting on the same connection, so it is cancelled only when all of them have aborted (and none is waiting without a signal); a cancelled handshake is not cached and the next run connects from scratch. An abort is not reported as the server being unavailable: `optional: true` does not warn or fall back to an empty table for it. A call that has to rebuild the connection before it is sent also stops waiting on the handshake when the run is aborted, and is reported as not sent.
+
+- Updated dependencies [7090fb7]
+- Updated dependencies [b3a7ee1]
+- Updated dependencies [f496589]
+  - @reinsjs/core@0.19.0
+
 ## 0.5.0
 
 ### Minor Changes

@@ -599,7 +599,7 @@ describe("mcpTools：run 起步接中止（BUG-261125-2）", () => {
     })
   }
 
-  it("执行前要重建的握手挂住时中止：调用及时落\"没发出\"，不等握手超时（独立审查补的回归用例）", async () => {
+  it('执行前要重建的握手挂住时中止：调用及时落"没发出"，不等握手超时（独立审查补的回归用例）', async () => {
     const fx = fixtureServer()
     const u = fx.unresponsive
     const socket = mcpTools({ transport: u.transport })

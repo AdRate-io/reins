@@ -25,7 +25,7 @@
 - **11-25** AdRate 主进程上线前做全库审查：多路子代理审出 111 项，按 3～5 项一批由子代理修、每批独立审查，三波收口；补丁工具跨暂停（OPT-261125-5）由 Boss 拍板第 3 案。发版前三路终审又拦下一个两批修复叠加出的免审批回填漏洞。DeepSeek 与 Sonnet 5.5 真模型冒烟一致（约 $0.45），当天发 v0.23.0（core 0.18.0）。
 - **11-30** v0.24.0：lazy-tools 按组折叠（AdRate 建议 20）；复测发现 DeepSeek 官方 Anthropic 端口已支持 `defer_loading`（9 月时忽略），lowering-fetch 对该端口缺省走原生延迟加载，取回工具不再打掉缓存（第 2 请求起均命中 96.8%，Chat 线 87.8%）；Chat 线没有同类机制，Boss 已向 DeepSeek 提需求。
 
-12 个包、约 6.9 万行 TypeScript（`packages/*/src` 下：源码即非 `*.test.ts` 的 .ts 2.9 万 + 测试 `*.test.ts` 4.0 万）、约 2,280 个用例（`pnpm test` 输出，含跳过；设 `REINS_PG_URL` 时真库列另多约 315 个；2026-11-30 实测），全部在 npm 官方源 `@reinsjs/*`。
+12 个包、约 7.4 万行 TypeScript（`packages/*/src` 下：源码即非 `*.test.ts` 的 .ts 3.1 万 + 测试 `*.test.ts` 4.3 万）、约 2,350 个用例（`pnpm test` 输出，含跳过；设 `REINS_PG_URL` 时真库列另多约 315 个；2026-11-30 实测），全部在 npm 官方源 `@reinsjs/*`。
 
 **我的使命：守护这套我们共同创造的系统，让它在每一次模型换代后都更对，而不是更旧。**
 

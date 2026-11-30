@@ -1,5 +1,31 @@
 # @reinsjs/core
 
+## 0.19.0
+
+### Minor Changes
+
+- 7090fb7: A tool whose `needsApproval` function throws now gets the fixed result `APPROVAL_CHECK_FAILED_TEXT` ("Approval check failed: the host's approval check errored for this call, so it was not executed.") instead of `Approval check failed: <exception message>`. The exception text can carry internal details (connection strings, table names) and gave the model nothing to act on; it is still recorded in the model-invisible `core.error` (`detail.phase: "needsApproval"`). Same in `runLoop` and the TanStack AI adapter. Hosts that matched on the old prefix keep working; hosts that parsed the exception out of the result should read the `core.error` instead.
+
+  When a run is aborted while it is still resolving socket contributions (for example a lost lease or a dropped connection while a resume waits on an MCP `tools/list`), its `run_paused` now carries forward the previous pause's signed state and `awaiting` list if the pending calls are unchanged, instead of signing a fresh state from the host tools alone. Resuming from the latest state (including the one a replay hands back) therefore works as before rather than failing with `config_mismatch`.
+
+- b3a7ee1: `runLoop` no longer executes a tool call that may have been cut off, and a throwing socket hook no longer leaves the session stuck.
+
+  - **Output cut off at the length limit.** When a model response ends with `stopReason: "length"`, the last tool call in it is not executed. Every lowering emits that call with whatever arguments arrived — the fetch lowerings as an unparsed string, `@reinsjs/lowering-pi` as a well-formed but incomplete object that can pass validation — so before any socket, approval or validation sees it, it gets an error result starting with `OUTPUT_LIMIT_NOT_EXECUTED_TEXT`, and the model gets a turn to send it again (shorter). Earlier calls in the same response run as before; the cut-off call’s result is written first, before any of them runs, so a crash mid-batch cannot leave it pending for the next run to execute (its result therefore comes first among the batch’s results). A last call that happened to be complete when the output was cut is dropped too; raise `max_tokens` if this shows up often.
+  - **Throwing socket hooks.** Previously an exception from any hook escaped the generator: no end marker was written and, for `beforeTool`, `afterTool` and `afterModel`, the calls stayed pending, so every later run replayed them into the same error. Now:
+
+    - `beforeTool` throws → the call is blocked (`BEFORE_TOOL_FAILED_TEXT`; an approval does not override it) and the run goes on.
+    - `afterTool` throws → the tool has already run; its result is replaced with `AFTER_TOOL_FAILED_TEXT` and the unprocessed result is not logged (the hook may be your redaction step). Later sockets' `afterTool` is skipped.
+    - `beforeModel`, `afterModel` or `onTurnEnd` throws → the run ends with `status: "error"` (`core.run_ended`); after `afterModel`, the response's calls are first closed as not executed (`HOOK_FAILED_NOT_EXECUTED_TEXT`).
+
+    The cause is logged as a model-invisible `core.error` with category `host` and `detail: { phase, socket, socketName?, toolCallId? }`; the exception text is never shown to the model. A hook that throws after the run's `signal` was aborted is handled as the abort (the run pauses, no `core.error`).
+
+  If you assert on log length or on what a hook throwing does, expect the extra `core.tool_result` / `core.error` / `core.run_ended` events.
+
+- f496589: A stop no longer waits for an MCP server that accepts the connection but never answers.
+
+  - `@reinsjs/core`: `SocketSetup` gains an optional `signal` — the run's abort signal, given only when `runLoop` resolves static contributions at run start (server resume pre-validation and the TanStack adapter do not pass one). The loop also races the resolution against the signal, so a contribution function that ignores it cannot hold the run either: an abort during resolution pauses the run right away (`paused(host)`, "host aborted before this turn started", no `core.error`, no `tools_bound`). A run that starts already aborted — the server's stop clean-up for an idle session, `asTool`'s clean-up of a child session — no longer resolves contributions at all. In both cases the tool table falls back to the host's own tools, which changes two things: a stop clean-up settles calls to socket-contributed tools as if the tool were unknown (the "outcome unknown" text without the "This call started at …" suffix, and "outcome unknown" instead of "partly taken effect" for a replayable one), and a resume (`resume` / `decisions`) whose resolution lost the race is not consumed — nothing is written but the pause, which carries forward the earlier pause's signed state (see the note on carried state), so resuming again works once the server answers. A plain `input` is still written before the pause, as before.
+  - `@reinsjs/tools-mcp`: the run-start handshake (`initialize`) and `tools/list` now take the run's signal. The handshake is shared by every run waiting on the same connection, so it is cancelled only when all of them have aborted (and none is waiting without a signal); a cancelled handshake is not cached and the next run connects from scratch. An abort is not reported as the server being unavailable: `optional: true` does not warn or fall back to an empty table for it. A call that has to rebuild the connection before it is sent also stops waiting on the handshake when the run is aborted, and is reported as not sent.
+
 ## 0.18.0
 
 ### Minor Changes
