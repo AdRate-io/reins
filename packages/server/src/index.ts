@@ -8,7 +8,12 @@
  * - 编码可换：缺省原样推事件；AG-UI 编码器见 @reinsjs/ui-agui
  * - 零运行时私有依赖：Node / Bun / Workers / Deno 同一份代码
  */
-export { createAgentHandler, DEFAULT_HEARTBEAT_MS, SESSION_HEADER } from "./handler.js"
+export {
+  createAgentHandler,
+  DEFAULT_HEARTBEAT_MS,
+  DEFAULT_MAX_BODY_BYTES,
+  SESSION_HEADER,
+} from "./handler.js"
 export { type LeasedRunRegistryOptions, leasedRunRegistry } from "./leased-runs.js"
 export { MAILBOX_LIMIT, USER_DELIVERY_SOURCE } from "./mailbox.js"
 export {

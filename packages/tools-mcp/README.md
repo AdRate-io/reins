@@ -100,6 +100,12 @@ unknown. There is no retry policy inside a call: a failed call is reported to th
 failed reconnect at run start throws before anything is written to the log (fail-closed). Pass `optional: true` to
 instead start the run without that server's tools and warn once; the model then sees them listed as removed.
 
+A server that accepts the connection but never answers no longer holds a stop hostage: the run start passes its
+abort signal to the handshake and to `tools/list`, so stopping (or losing the lease) ends the run right away instead of
+after the SDK's 60-second request timeout. An abort is not an outage — it does not trigger the `optional` warning.
+The handshake is shared by every run waiting on the same connection, so it is cancelled only when all of them have
+given up; a cancelled handshake is not cached, and the next run connects from scratch.
+
 Call `close()` when you are done with a socket (process shutdown, or the host replaced the configuration). With
 `route`, `evict(key)` retires one credential's connection; see [Several credentials on one server](#several-credentials-on-one-server).
 

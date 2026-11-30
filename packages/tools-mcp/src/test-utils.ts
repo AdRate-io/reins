@@ -17,6 +17,57 @@ export interface FixtureServer {
   readonly connects: number
   /** 置 true 模拟"服务器进程不在了"：之后的 create() 直接抛错 */
   down: boolean
+  /** 同一台服务器的"连得上但不回应"版本（BUG-261125-2），见 `Unresponsive` */
+  unresponsive: Unresponsive
+}
+
+/**
+ * "连得上但不回应"的服务器：`hang` 指定挂在哪一步——`"handshake"` 时这次 create() 的服务端那一半不接上，
+ * initialize 在内存传输里排队、永远没回音；`"list"` 时握手正常，`tools/list` 请求被吞掉。`"none"` 即正常服务器。
+ * `creates` 记 create() 次数（被取消的握手不该留在缓存里，下一次要重新 create）
+ */
+export interface Unresponsive {
+  transport: McpTransport
+  hang: "none" | "handshake" | "list"
+  readonly creates: number
+  /** 把挂着的握手放行：之前 `"handshake"` 模式下造出、还没接上的服务端那一半接到服务器上，排队的 initialize 随即送达 */
+  release(): void
+}
+
+function unresponsiveOf(base: McpTransport, server: McpServer): Unresponsive {
+  let creates = 0
+  const held: InMemoryTransport[] = []
+  const state: Unresponsive = {
+    hang: "none",
+    get creates() {
+      return creates
+    },
+    release: () => {
+      for (const serverSide of held.splice(0)) void server.connect(serverSide)
+    },
+    transport: {
+      kind: "custom",
+      label: `${base.label}-unresponsive`,
+      create: () => {
+        creates++
+        if (state.hang === "handshake") {
+          const [clientSide, serverSide] = InMemoryTransport.createLinkedPair()
+          held.push(serverSide)
+          return clientSide
+        }
+        const client = base.create() as InMemoryTransport
+        if (state.hang === "list") {
+          const send = client.send.bind(client)
+          client.send = async (message, options) => {
+            if ((message as { method?: unknown }).method === "tools/list" && state.hang === "list") return
+            return send(message, options)
+          }
+        }
+        return client
+      },
+    },
+  }
+  return state
 }
 
 /**
@@ -92,6 +143,7 @@ export function fixtureServer(label = "memory"): FixtureServer {
     server,
     transport,
     serverTransports,
+    unresponsive: unresponsiveOf(transport, server),
     get connects() {
       return connects
     },

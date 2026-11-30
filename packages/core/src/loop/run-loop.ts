@@ -49,6 +49,7 @@ import {
   prefetchImageRefs,
 } from "./media-refs.js"
 import { MAX_TURNS_PAUSE_CODE, pauseDetailOf, resolveSocketPause } from "./pause-code.js"
+import { raceAbort } from "./race-abort.js"
 import { type ModelCallFailure, resolveRetry } from "./retry.js"
 import { awaitingOf } from "./run-status.js"
 import {
@@ -309,8 +310,17 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
   const newId = cfg.newId ?? uuidv7
   const sockets = cfg.sockets ?? []
   // Socket 的静态贡献在这里并入：工具表与系统提示整个 run 不变（prompt cache），续跑补齐 pending 时也在场。
-  // 算法在 static.ts，server 的恢复预校验用同一份，configHash 才对得上。可 await：MCP 模块在此 tools/list（P1）
-  const { tools: baseTools, systemPrompt: baseSystemPrompt } = await resolveSocketContributions(cfg)
+  // 算法在 static.ts，server 的恢复预校验用同一份，configHash 才对得上。可 await：MCP 模块在此 tools/list（P1）。
+  // 与 signal 赛跑（BUG-261125-2）：signal 经 SocketSetup 传给各 Socket（MCP 握手与 tools/list 据此放手），不看它的 Socket 挂住也不等——
+  // 中止即放弃这次解析，下面按"本轮开始前中止"暂停。起步前已中止的 run（server 空闲停止、asTool 收尾子会话）根本不解析：
+  // 它只收尾、不问模型，没必要对 MCP 服务器握手。此时工具表只剩宿主工具（同一算法、不带 Socket），停止收尾里
+  // Socket 贡献的工具按"工具未知"落文案（outcomeUnknownText 不缀开始时间），续跑状态的摘要也按这张表算
+  const resolved = await raceAbort(() => resolveSocketContributions(cfg), cfg.signal)
+  /** 起步解析输给了中止：不写 tools_bound（signal 已中止，与起步已中止同一例外），续跑不消费 resume / decisions，最终以 run_paused 收尾 */
+  const abortedWhileResolving = resolved.aborted
+  const { tools: baseTools, systemPrompt: baseSystemPrompt } = resolved.aborted
+    ? await resolveSocketContributions({ ...cfg, sockets: [] })
+    : resolved.value
   const maxTurns = cfg.maxTurns ?? DEFAULT_MAX_TURNS
   const retry = resolveRetry(cfg.retry)
   // 新输入先过类型白名单：不合规在写任何东西之前就拒绝
@@ -505,6 +515,17 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
     (d) => d.sessionId !== undefined && d.sessionId !== sessionId,
   )
   const resuming = cfg.resume !== undefined || ownDecisions.length > 0
+  // 起步解析输给了中止（BUG-261125-2）且这是续跑：续跑校验要完整工具表算的 configHash 与摘要，拿不到就不能放行——
+  // 与校验不过同一取向，resume / decisions / input 一条都不记（结论下次再交），直接走"本轮开始前中止"出口。
+  // 不是续跑的照常往下：input 照写（与解析赢了、随后才中止同一结局），循环顶部见 signal 已中止即暂停；
+  // 用户停止时 pause() 照常把 pending 收尾，不必等那台挂住的服务器
+  if (abortedWhileResolving && resuming) {
+    const { events, result } = await pause("host", [
+      { kind: "host", note: "host aborted before this turn started" },
+    ])
+    yield* events
+    return result
+  }
   if (resuming) {
     const timeline = await readTimeline(log, sessionId, { registry })
     if (cfg.resume !== undefined) {

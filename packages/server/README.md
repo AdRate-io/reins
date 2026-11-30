@@ -57,6 +57,7 @@ Frames: `start`, one frame per event, `delta` (optional streaming increments), `
 
 - **Resume is validated before anything is written.** Signature (when `secret` is set) and the digest of pending tool calls must match the log, and the model and the definitions of the tools behind the pending calls must be unchanged (states from before 0.10 still compare the whole configuration hash); drift answers `409 config_mismatch` unless the host passes `allowConfigDrift`. A request carrying `decisions` must carry `resume` as well (`400` otherwise); the state is in the `result` frame of the paused run and in the `end` frame of a replay.
 - **Session ids** must be non-empty printable ASCII without spaces (`400` otherwise).
+- **Request bodies are capped at 16 MiB by default** (`maxBodyBytes`). A larger `POST` answers `413` with `{ error: "payload_too_large", message }` and is never parsed: a `Content-Length` over the limit is refused before a byte is read, and a body without one (or with one that understates it) is counted as it streams in and the read is cancelled once it passes the limit. One oversized request would otherwise take the whole process — and every other session on it — down. The check runs before `authorizeSession`, so it covers unauthenticated callers too; the `principal` hook runs before it.
 - Failures after the stream has opened arrive as a `200` with an `error` frame, and the run slot is released so the session does not stay `409` forever.
 - **Approval decisions are checked against the right session.** A decision without `sessionId` (or with this session's id) must point at one of this session's calls that is waiting for approval (pending, with an approval request and no decision yet), else `409 unknown_tool_call` — the same check `runLoop` makes, so a pending call that never asked for approval cannot be approved in advance; a decision carrying a sub-agent's `childSessionId` is passed through untouched and checked by the sub-agent's own run.
 
@@ -67,6 +68,7 @@ Frames: `start`, one frame per event, `delta` (optional streaming increments), `
 | `encode` | raw events | `StreamEncoderFactory`; `aguiEncoding()` from `@reinsjs/ui-agui` |
 | `deltas` | `true` | forward streaming text/thinking deltas as `delta` frames. A stream that attaches to a run already in progress (`GET`) skips deltas until the next event, so it never receives the second half of a block whose first half it missed; that block arrives complete with its event |
 | `heartbeatMs` | 15 000 | SSE comment heartbeat; `0` disables |
+| `maxBodyBytes` | 16 MiB (`DEFAULT_MAX_BODY_BYTES`) | largest `POST` body in bytes; larger ones answer `413 payload_too_large` unread (see "Security defaults"). A positive integer or `Infinity` (no limit). Images sent by reference keep bodies small; raise it only if you inline many images |
 | `onDisconnect` | `"continue"` | or `"abort"` the run when the client goes away |
 | `principal(req)` | — | who is asking; passed to the loop and tools |
 | `authorizeSession(input)` | — | whether they may touch this session (see above) |

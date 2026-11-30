@@ -275,6 +275,13 @@ export interface SocketSetup {
    * `lazy: true` 工具也收进菜单，前提是 `lazyTools()` 注册在 `mcpTools()` 之后。本 Socket 自己的贡献不在其中
    */
   tools: readonly Tool[]
+  /**
+   * 本 run 的中止信号（BUG-261125-2）：贡献函数里有网络往返的（MCP 握手与 `tools/list`）把它传下去，run 被停止时及时放手。
+   * 只有 runLoop 起步解析会给；server 的续跑预校验与 TanStack 适配器不给（它们不属于某个可中止的 run）。
+   * 不看它的 Socket 也不会拖住 run：runLoop 让解析与 signal 赛跑，中止即暂停、不等解析返回——但输掉的贡献函数仍在后台跑完，
+   * 有副作用的要自己看 signal
+   */
+  signal?: AbortSignal
 }
 
 /**
@@ -467,7 +474,8 @@ export interface LoopConfig {
   maxTurns?: number
   /**
    * 宿主中止：当前请求停止后暂停（工具批里还有没轮到的调用时不进 onTurnEnd；批里另有审批 / 客户端工具中断时 reason 随它，否则 paused(host)），已产出的内容仍入日志。
-   * 原因是 `RunStop` 时 pending 全部收尾成"没执行"；其它原因下工具批里没轮到的调用留 pending 补跑，被掐断的模型响应里的调用收尾成"响应被中断"
+   * 原因是 `RunStop` 时 pending 全部收尾成"没执行"；其它原因下工具批里没轮到的调用留 pending 补跑，被掐断的模型响应里的调用收尾成"响应被中断"。
+   * 起步解析 Socket 静态贡献时也看它（经 `SocketSetup.signal` 传下去并与之赛跑）：中止即暂停，不等挂住的贡献函数；起步前已中止的 run 不解析
    */
   signal?: AbortSignal
   /**

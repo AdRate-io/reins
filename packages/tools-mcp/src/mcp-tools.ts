@@ -96,8 +96,9 @@ export function mcpTools(options: McpToolsOptions): McpToolsSocket {
               target = entry.conn
             } else target = conn
             // 新键、evict 后、断线后重建的第一次调用都要握手：握手期间被中止时请求没发出，
-            // SDK 却会在发请求处抛错、被循环写成"结果未知"。连接在时 ready() 立即返回
-            await target.ready()
+            // SDK 却会在发请求处抛错、被循环写成"结果未知"。连接在时 ready() 立即返回；
+            // 带 signal：服务器连得上却不回应时，中止即放手（下面 catch 落"没发出"），不等握手超时
+            await target.ready(ctx.signal)
             if (ctx.signal?.aborted) return notSent()
           } catch (err) {
             if (ctx.signal?.aborted) return notSent()
@@ -117,11 +118,15 @@ export function mcpTools(options: McpToolsOptions): McpToolsSocket {
     name: `mcp:${transport.label}`,
     transport,
     // setup 缺省或不带 tools 只为直接调用（单测、spikes/edge-runtime-check 拿工具表）；循环解析时总会传全
+    // run 起步给 `setup.signal`（BUG-261125-2）：握手与 tools/list 都带上，run 被中止即放手；server 预校验与 TanStack 适配器不给
     tools: async (setup?: SocketSetup) => {
+      const signal = setup?.signal
       let infos: McpToolInfo[]
       try {
-        infos = await conn.listTools()
+        infos = await conn.listTools(signal)
       } catch (err) {
+        // 中止不是"服务器不可用"：不告警（warnOnce 只说一次，别让中止占掉）、不吞成空表，原样抛给赛跑的循环
+        if (signal?.aborted) throw err
         if (!options.optional) throw err
         warnOnce(
           "list",
