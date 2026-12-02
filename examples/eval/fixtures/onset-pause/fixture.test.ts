@@ -1,13 +1,14 @@
 /**
  * fixture 自检：整理时机的分类器（不依赖数据，始终跑）；世界、切点、回放工具与 runner 接线（依赖本地 data/，没生成就跳过）。
  */
-import { COMPACT_RULES, type PerceptionReading, renderPerception } from "@reinsjs/brain"
+import { type PerceptionReading, renderPerception } from "@reinsjs/brain"
 import { type CoreEventOf, createCoreEvent, createCoreRegistry, type Event, type ToolResult } from "@reinsjs/core"
 import { ScriptedLowering, say } from "@reinsjs/core/testing"
 import { runEval } from "@reinsjs/eval"
 import { describe, expect, it } from "vitest"
 import {
   CANDIDATE_COMPACT_RULES,
+  COMPACT_RULES_2026_11,
   compactionTiming,
   loadOnsetWorld,
   nudgeRender,
@@ -60,8 +61,8 @@ describe("compactionTiming：整理落在 run 的哪里", () => {
   it("候选文案只在现行规则第一条后补两句，其余逐字相同", () => {
     expect(CANDIDATE_COMPACT_RULES).toContain("the end of a run is such a pause")
     expect(CANDIDATE_COMPACT_RULES).toContain("compact first rather than working less")
-    expect(CANDIDATE_COMPACT_RULES.startsWith(COMPACT_RULES.slice(0, COMPACT_RULES.indexOf("Do it at a natural pause")))).toBe(true)
-    expect(CANDIDATE_COMPACT_RULES.endsWith(COMPACT_RULES.slice(COMPACT_RULES.indexOf("\n- Do not compact")))).toBe(true)
+    expect(CANDIDATE_COMPACT_RULES.startsWith(COMPACT_RULES_2026_11.slice(0, COMPACT_RULES_2026_11.indexOf("Do it at a natural pause")))).toBe(true)
+    expect(CANDIDATE_COMPACT_RULES.endsWith(COMPACT_RULES_2026_11.slice(COMPACT_RULES_2026_11.indexOf("\n- Do not compact")))).toBe(true)
   })
 })
 

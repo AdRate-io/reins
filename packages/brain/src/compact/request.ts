@@ -59,7 +59,7 @@ export function renderCompactRequest(info: CompactRequestInfo): string {
     )
   }
   return (
-    `Context window is ${info.usage} full; the harness folds the oldest turns mechanically at ${info.autoFoldAt}. ` +
+    `Context window is ${info.usage} full; the harness cuts the oldest turns mechanically at ${info.autoFoldAt}. ` +
     `Before doing anything else, call \`${COMPACT_TOOL_NAME}\` now to fold the conversation so far into your own summary ` +
     "(use keepRecentTurns to keep the turns you are actively working from), then continue the task."
   )

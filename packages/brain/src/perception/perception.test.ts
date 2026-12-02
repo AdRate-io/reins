@@ -102,7 +102,7 @@ describe("perception × runLoop：注入位置与 prompt cache 约束", () => {
     expect(note.actor).toBe("system")
     expect(note.payload.kind).toBe("perception")
     expect(note.payload.text).toContain("Context window used: <50%")
-    expect(note.payload.text).toContain("auto-folds the oldest turns at 85%")
+    expect(note.payload.text).toContain("cuts the oldest turns mechanically at 85%")
     expect(note.payload.text).toContain(
       "Compactions so far: 0 (nothing has been folded; everything above is verbatim)",
     )

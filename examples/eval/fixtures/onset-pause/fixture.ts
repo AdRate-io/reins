@@ -7,7 +7,7 @@
  *
  * 做法：世界 = 那条会话本身（`data/session.jsonl`，build.ts 从 OnSet 库生成，不进仓库）。在几次 run 的起点切开：
  * 切点之前的历史当种子，切点那条真实的投递消息当任务输入，工具按录像回放。两臂只差 compact 的规则文案：
- * - `rules-current`：现行 `COMPACT_RULES`
+ * - `rules-current`：缺省 `COMPACT_RULES`（跑数时是改写前的旧版，冻结在 `COMPACT_RULES_2026_11`）
  * - `rules-candidate`：补两句 —— run 收尾准备停下等人就是自然停顿；窗口过了约 70% 且到了这种停顿就先整理，紧了先整理而不是少做事
  *
  * 种子里 OnSet 自定义的中文感知说明全部去掉（臂装的是缺省英文 perception，读数由它重新报），其余事件逐字保留、seq 重排。
@@ -18,11 +18,12 @@
  */
 import { readFileSync } from "node:fs"
 import {
-  COMPACT_RULES,
   COMPACT_TOOL_NAME,
   isCompactRequest,
   type PerceptionReading,
   RECALL_TOOL_NAME,
+  type CompactRequestInfo,
+  renderCompactRequest,
   renderPerception,
 } from "@reinsjs/brain"
 import type { ContentPart, CoreEventOf, Event, Tool, ToolResult } from "@reinsjs/core"
@@ -35,17 +36,62 @@ export const ONSET_CONTEXT_WINDOW = 400_000
 
 // ---- 规则文案 ----
 
+/**
+ * OPT-261202-1 改写前的缺省规则全文（brain 0.x 至 2026-12，force 与 recall 都开），逐字冻结：
+ * 既是 10-30 候选文案的底本，也是"没做完别整理 vs 窗口不够要整理"对照测试的旧臂。别改成引用 brain 的常量
+ */
+export const COMPACT_RULES_2026_11 = `## Managing your context window
+You have a \`${COMPACT_TOOL_NAME}\` tool that folds earlier conversation into a summary you write. Status notes from the harness, if present, tell you how full the window is.
+- Compact when a sub-task is finished or the trajectory has converged and the folded details are no longer needed verbatim. Do it at a natural pause, not while acting on something.
+- Do not compact in the middle of a derivation, while a problem is still unresolved, or when you feel stuck: you would lose exactly the details you still need.
+- The summary replaces everything it folds, including earlier summaries. Carry forward the user's goals and constraints, decisions made and why, the current state, and what comes next. List each fact that must survive in \`keep\`. The most recent user message and pinned notes survive verbatim on their own; check the pins still say what you need.
+- Keep exact values, not just conclusions: identifiers, status and enum fields you verified, numbers, dates, error codes. "Checked, all ENABLE" loses the field values themselves.
+- Nothing folded is lost for good: under each summary the harness lists the folded tool results as \`seq N tool(arguments)\` and folded user messages with images, video or audio as \`seq N user message\`, and \`${RECALL_TOOL_NAME}({ seq })\` brings one back verbatim. When asked about a detail your summary did not keep, recall the result that contained it instead of guessing or saying it is gone.
+- If the window gets close to full and you have not compacted, the harness will ask you to. Compact then, before anything else: that is the point where your own summary still beats a mechanical one.
+- If you never compact, the harness folds the oldest turns mechanically once the window nears its limit. Its summary is worse than yours, but it lists the folded tool results the same way.`
+
+/**
+ * OPT-261202-1 的候选规则（2026-12-03 跑数用，没过、未采用）：按"空间够 / 空间不够"改写何时整理，去掉"问题没解决时别整理"。
+ * rules-ab.ts 的 new 臂用它，结果见全景图 compact 决策条
+ */
+export const COMPACT_RULES_CANDIDATE_261202 = `## Managing your context window
+You have a \`${COMPACT_TOOL_NAME}\` tool that folds earlier conversation into a summary you write. Status notes from the harness, if present, only report how full the window is; when to compact is your call.
+- While there is room, compact only at a natural pause, such as a finished sub-task; mid-step you would lose what you are working from.
+- When room runs short, compacting comes first, even mid-task: if the remaining work will not fit in what is left, compact now rather than wait. Unfinished work is why you compact now, not why you wait: your own summary is how your progress survives a full window. Use \`keepRecentTurns\` to keep the turns you are working from.
+- If you have not compacted when the window gets close to full, the harness will ask you to. That request is an instruction, not a status note: make \`${COMPACT_TOOL_NAME}\` your next call.
+- If the window still fills up, the harness cuts the oldest turns mechanically, leaving only a list of what was removed.
+- The summary replaces everything it folds, including earlier summaries. Carry forward the user's goals and constraints, decisions made and why, the current state, and what comes next. List each fact that must survive in \`keep\`. The most recent user message and pinned notes survive verbatim on their own.
+- Keep exact values, not just conclusions: identifiers, status and enum fields you verified, numbers, dates, error codes. "Checked, all ENABLE" loses the field values themselves.
+- Nothing folded is lost for good: under each summary the harness lists the folded tool results as \`seq N tool(arguments)\` and folded user messages with images, video or audio as \`seq N user message\`, and \`${RECALL_TOOL_NAME}({ seq })\` brings one back verbatim. When asked about a detail your summary did not keep, recall the result that contained it instead of guessing or saying it is gone.`
+
+/**
+ * 同期（OPT-261202-1 之前）的感知读数与整理请求措辞：当时把机械裁剪也叫 fold，之后统一成 cut。
+ * 对照测试的旧臂用它们，模型看到的才与改动前逐字一致；锚点找不到就抛错，免得静默测成新文案
+ */
+const OLD_FOLD_WORDING: readonly [now: string, then: string][] = [
+  ["(the harness cuts the oldest turns mechanically at ", "(the harness auto-folds the oldest turns at "],
+  ["; the harness cuts the oldest turns mechanically at ", "; the harness folds the oldest turns mechanically at "],
+]
+function withOldFoldWording(text: string, anchor: number): string {
+  const [now, then] = OLD_FOLD_WORDING[anchor] as [string, string]
+  if (!text.includes(now)) throw new Error(`old-wording anchor not found: ${now}`)
+  return text.replace(now, then)
+}
+export const renderPerception2026_11 = (r: PerceptionReading): string => withOldFoldWording(renderPerception(r), 0)
+export const renderCompactRequest2026_11 = (info: CompactRequestInfo): string =>
+  info.attempt > 1 ? renderCompactRequest(info) : withOldFoldWording(renderCompactRequest(info), 1)
+
 const NATURAL_PAUSE = "Do it at a natural pause, not while acting on something."
 /**
- * 候选文案：只改第一条，其余逐字同现行。补的两句都是通用经验，不提 OnSet：
+ * 候选文案（2026-10-30）：只改第一条，其余逐字同当时的缺省规则。补的两句都是通用经验，不提 OnSet：
  * 一是"run 收尾"在长期会话里就是停顿（哪怕大项目没完）；二是窗口紧时先整理，不靠省掉查证与说明来省空间。
  */
-export const CANDIDATE_COMPACT_RULES = COMPACT_RULES.replace(
+export const CANDIDATE_COMPACT_RULES = COMPACT_RULES_2026_11.replace(
   NATURAL_PAUSE,
   `${NATURAL_PAUSE} In a long-lived session that is woken up again and again, the end of a run is such a pause: you have done what this message asked and are about to reply and wait for the user or others, even if the larger project is not finished.
 - When the window is past about 70% and you reach such a pause, compact before you stop (call \`${COMPACT_TOOL_NAME}\`, then give your reply). When it is tight, compact first rather than working less: do not skip reads, checks or explanations to save space.`,
 )
-if (CANDIDATE_COMPACT_RULES === COMPACT_RULES) throw new Error("COMPACT_RULES changed; update the candidate rules anchor")
+if (CANDIDATE_COMPACT_RULES === COMPACT_RULES_2026_11) throw new Error("candidate rules anchor not found")
 
 /**
  * 第二轮第三臂：缺省感知文字 + 使用率到第 2 档（≥70%，缺省档位）时多一行"收尾前整理"。

@@ -24,7 +24,7 @@ function foldedNote(compactions: number): string {
 export function renderPerception(r: PerceptionReading): string {
   const lines = [
     "Runtime context status (from the harness, not from the user):",
-    `- Context window used: ${r.contextUsage.label} (the harness auto-folds the oldest turns at ${r.autoFoldAt})`,
+    `- Context window used: ${r.contextUsage.label} (the harness cuts the oldest turns mechanically at ${r.autoFoldAt})`,
     `- Compactions so far: ${r.compactions} ${foldedNote(r.compactions)}`,
   ]
   if (r.budgetRemaining) {

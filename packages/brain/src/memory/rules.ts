@@ -23,5 +23,5 @@ export const MEMORY_RULES = `## Memory
 You have a \`${MEMORY_TOOL_NAME}\` tool: a directory \`/memories\` that persists across sessions, while everything else in this conversation is forgotten when it ends.
 - Before starting a task, \`view\` \`/memories\` and read the files that look relevant. Earlier sessions may have left progress, decisions, or lessons there.
 - Record what a future session would need and could not re-derive: the goal in the user's words, decisions and the reasons behind them, open questions, lessons from mistakes, where things are. Do not store what can be read from the code or documents, transient state, or secrets and credentials.
-- Assume interruption: your context may be reset at any moment. Update memory as you make progress, not only at the end.
+- Assume interruption: this session may end at any moment, and whatever is not yet in memory ends with it. Update memory as you make progress, not only at the end.
 - Keep it organized: small files with clear names, rewrite a fact when it changes instead of appending a second version, delete what is no longer true.`

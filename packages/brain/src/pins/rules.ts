@@ -30,4 +30,4 @@ Notes marked kind="pin" survive compaction verbatim and reappear right after eac
 - Pin what must not drift: the user's explicit constraints, the goal in the user's words, identifiers and numbers you will need later. One or two sentences each.
 - Do not pin what you can re-derive, large content, or the current step. Every pin costs context on every turn until it is replaced.
 - When a pinned fact changes, pin the new version with \`replaces\` set to the old note's exact text instead of adding a second note. Notes pinned by the host are the host's constraints and cannot be replaced.
-- Before compacting, check the pins still say what you need; whatever is not pinned or in your summary is only reachable by recalling the folded tool result it came from.`
+- Before compacting, check the pins still say what you need.`
