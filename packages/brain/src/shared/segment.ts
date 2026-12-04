@@ -4,7 +4,7 @@
  * 续跑、跨实例、多 run 的长期会话都一致。
  *
  * - compact 的整理请求：刚整理完、模型还没动过就不请（`modelActedSinceLastCompaction`）
- * - pins 的常驻快照：段起点取一份（`atSegmentStart`）
+ * - pins 的常驻快照：段起点取一份（`atSegmentStart`）；会话里从没有过这份快照时，每个 run 起点再取一次（`atRunStart`）
  */
 import { type Event, isCompaction, type TurnContext } from "@reinsjs/core"
 
@@ -34,6 +34,21 @@ export function atSegmentStart(timeline: readonly Event[]): boolean {
     const e = timeline[i]
     if (!e) continue
     if (isCompaction(e)) return true
+    if (isModelAction(e)) return false
+  }
+  return true
+}
+
+/**
+ * 是否处在 run 起点：本 run（最近一条 `core.tools_bound` 之后；时间线里没有则从会话开头起）模型还没动过。
+ * 每个 run 以 tools_bound 开头（runLoop 与 TanStack 适配器都写），所以这是"本 run 第一个模型轮"的时间线判据，
+ * 续跑、跨实例都一致。pins 常驻快照用它给"会话里从没有过这份快照"的重取设上限：每个 run 至多一次，而不是每轮
+ */
+export function atRunStart(timeline: readonly Event[]): boolean {
+  for (let i = timeline.length - 1; i >= 0; i--) {
+    const e = timeline[i]
+    if (!e) continue
+    if (e.type === "core.tools_bound") return true
     if (isModelAction(e)) return false
   }
   return true

@@ -141,7 +141,7 @@
 2. 与 `lastHostPin(ctx.events, spec.name)` 的文字逐字比对；相同跳过，不同（首轮 / 内容变了 / 被折叠掉了）就 `ctx.emit` 一条 `system_note(kind=pin, actor=system, meta.pin={source:"host",spec})`，`supersedes` 指向该 spec 在完整时间线里的上一条。永不返回补丁。
 3. `afterTool` 见到 `pin` 调用：`parsePinArgs` 校验；带 `replaces` 时用 `findModelPin` 找模型自己钉的那条，指向宿主 pin 或找不到都以 isError 回话；同文重复钉直接回"已钉过"。
 4. 通过则 `ctx.emit` 一条 `system_note(kind=pin, actor=model, parentId=tool_call)`（替换时带 `supersedes`），并把占位结果换成回执。幸存与折叠后的重排本身在 core 投影链，本模块不重复实现。
-5. 常驻快照 spec 不走第 1～2 步，走 `refreshSnapshots`（有快照 spec 时 beforeModel 才返回 Promise）：段起点（`atSegmentStart` 且本段无本 spec 的 pin）或时间线里从没有本 spec 的 pin 时调 `snapshot(ctx)`；与视图里那份逐字相同跳过；不同则 emit（`meta.pin.snapshot: true`、`supersedes` 上一条），旧的若已被某次整理覆盖，就以 `events` 补丁从本轮视图剔除（下一轮 fold 本就隐藏它，两轮视图一致）。handoff 的 `carriedPins` 跳过快照 pin。
+5. 常驻快照 spec 不走第 1～2 步，走 `refreshSnapshots`（有快照 spec 时 beforeModel 才返回 Promise）：段起点（`atSegmentStart` 且本段无本 spec 的 pin）或 run 起点（`atRunStart`）且时间线里从没有本 spec 的 pin 时调 `snapshot(ctx)`；返回空不追加、不留痕，下一个段起点（从没有过时下一个 run 起点）再取，不逐轮重取（踩坑 57）；与视图里那份逐字相同跳过；不同则 emit（`meta.pin.snapshot: true`、`supersedes` 上一条），旧的若已被某次整理覆盖，就以 `events` 补丁从本轮视图剔除（下一轮 fold 本就隐藏它，两轮视图一致）。handoff 的 `carriedPins` 跳过快照 pin。
 
 ### spill
 

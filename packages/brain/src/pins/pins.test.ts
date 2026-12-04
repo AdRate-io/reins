@@ -640,24 +640,30 @@ describe("pins：常驻快照按段刷新", () => {
     expect(types(view)).toContain("tool_call") // 留下的那一轮确实还在视图里
   })
 
-  it("返回空不追加，下一轮再取；抛错让 run 以错误结束", async () => {
+  it("返回空不追加、本 run 内不逐轮重取（段中途出现的数据不被注入），下一个 run 起点再取；抛错让 run 以错误结束", async () => {
     const { state, snapshot } = source(["  ", "index v1"])
     const sockets = [pins({ pins: [{ name: "memory", snapshot }], tool: false })]
     const log = new InMemoryEventLog()
-    await drain(
-      runLoop(
-        config(
-          new ScriptedLowering([
-            { drafts: [callTool("c1", "add", { a: 1, b: 2 })] },
-            { drafts: [say("好")] },
-          ]),
-          log,
-          { sockets },
-        ),
-      ),
-    )
+    const first = new ScriptedLowering([
+      { drafts: [callTool("c1", "add", { a: 1, b: 2 })] },
+      { drafts: [callTool("c2", "add", { a: 3, b: 4 })] },
+      { drafts: [say("好")] },
+    ])
+    await drain(runLoop(config(first, log, { sockets })))
+    // 三个模型轮只在开场取了一次；数据在段中途变成非空（第二次调用才会拿到 v1），本 run 里看不到
+    expect(state.calls).toBe(1)
+    expect(snapshotsOf(await all(log))).toEqual([])
+    for (const req of first.requests) expect(snapshotsOf(req.events)).toEqual([])
+
+    // 下一个 run 起点：会话里从没有过这份快照 → 补取一次，之后同 run 不再取
+    const second = new ScriptedLowering([
+      { drafts: [callTool("c3", "add", { a: 5, b: 6 })] },
+      { drafts: [say("又好")] },
+    ])
+    await drain(runLoop(config(second, log, { sockets, input: "继续" })))
     expect(state.calls).toBe(2)
     expect(snapshotsOf(await all(log)).map((n) => n.payload.text)).toEqual(["index v1"])
+    expect(snapshotsOf(second.requests[0]?.events ?? []).map((n) => n.payload.text)).toEqual(["index v1"])
 
     const failing = [
       pins({

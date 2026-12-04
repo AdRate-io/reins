@@ -37,7 +37,7 @@ import {
   type TurnContext,
 } from "@reinsjs/core"
 import { ownsTool, ownToolsGuard } from "../shared/own-tools.js"
-import { atSegmentStart, currentSegment, timelineSoFar } from "../shared/segment.js"
+import { atRunStart, atSegmentStart, currentSegment, timelineSoFar } from "../shared/segment.js"
 import { PIN_RULES, PIN_TOOL_NAME, pinToolDescription } from "./rules.js"
 
 /**
@@ -46,8 +46,10 @@ import { PIN_RULES, PIN_TOOL_NAME, pinToolDescription } from "./rules.js"
  * - `{ name, text }`：静态文本，命名（换措辞时名字不变，旧文字会被取代而不是并存）
  * - `{ name, extract }`：每轮从上下文抽取；返回 undefined / 空串表示"这轮没新说法"，上一条继续生效
  * - `{ name, snapshot }`：常驻快照，只在段起点取（会话开头、每次整理之后模型动手之前；本段取到过就不再取），
- *   另外时间线里从没有过本 spec 的 pin 时也取（老会话第一次装上）。可以是异步的（读记忆存储）。
+ *   另外时间线里从没有过本 spec 的 pin 时，每个 run 的第一轮也取（老会话第一次装上）。可以是异步的（读记忆存储）。
  *   与视图里那份逐字相同不追加；不同则追加并取代旧的。段内别人改了数据本段看不到，要实时用 `extract`。
+ *   返回 undefined / 空白即"这次没东西可放"：不追加，下一个段起点（会话从没有过这份时，下一个 run 起点）再取，段内不逐轮重取——
+ *   否则空记忆的用户每轮查一次库，段中途第一次写入的东西还会被当成快照注入。
  *   它是 pin、永久占上下文：只放索引与简要状态，正文让模型按需读。抛错照常抛出，想降级就在函数里 catch 返回 undefined
  */
 export type PinSpec =
@@ -283,11 +285,15 @@ async function refreshSnapshots(
 ): Promise<BeforeModelPatch | undefined> {
   const timeline = timelineSoFar(ctx)
   const segmentStart = atSegmentStart(timeline)
+  const runStart = atRunStart(timeline)
   const segment = currentSegment(timeline)
   const compactions = ctx.events.filter(isCompaction)
   const drop = new Set<string>()
   for (const spec of specs) {
-    const due = (segmentStart && !lastHostPin(segment, spec.name)) || !lastHostPin(timeline, spec.name)
+    // 段起点且本段没有 → 取；会话里从没有过 → 只在 run 起点补取（老会话第一次装上），不逐轮重取：
+    // 快照返回空时时间线上不留痕，逐轮判"从没有过"会每轮调一次 snapshot，段中途数据一出现就被注入（与"段内不刷新"矛盾）
+    const due =
+      (segmentStart && !lastHostPin(segment, spec.name)) || (runStart && !lastHostPin(timeline, spec.name))
     if (!due || !spec.snapshot) continue
     const text = (await spec.snapshot(ctx))?.trim()
     if (!text) continue
