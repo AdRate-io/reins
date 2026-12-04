@@ -1,4 +1,5 @@
 export * from "./commands.js"
 export * from "./memory.js"
+export * from "./memory-index.js"
 export * from "./paths.js"
 export * from "./rules.js"

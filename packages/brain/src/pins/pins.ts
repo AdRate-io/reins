@@ -50,13 +50,22 @@ import { PIN_RULES, PIN_TOOL_NAME, pinToolDescription } from "./rules.js"
  *   与视图里那份逐字相同不追加；不同则追加并取代旧的。段内别人改了数据本段看不到，要实时用 `extract`。
  *   返回 undefined / 空白即"这次没东西可放"：不追加，下一个段起点（会话从没有过这份时，下一个 run 起点）再取，段内不逐轮重取——
  *   否则空记忆的用户每轮查一次库，段中途第一次写入的东西还会被当成快照注入。
- *   它是 pin、永久占上下文：只放索引与简要状态，正文让模型按需读。抛错照常抛出，想降级就在函数里 catch 返回 undefined
+ *   它是 pin、永久占上下文：只放索引与简要状态，正文让模型按需读。抛错照常抛出，想降级就在函数里 catch 返回 undefined。
+ *   `trust` 缺省 "system"；内容里有模型写的或外部来的文字（记忆正文、别的 Agent 起的标题）时给 "untrusted"，
+ *   降级层按工具结果同一道标记包起来（来源标签 `pins`）。信任级变了也算"不同"，下一个段起点换一份
  */
 export type PinSpec =
   | string
   | { name: string; text: string }
   | { name: string; extract: (ctx: TurnContext) => string | undefined }
-  | { name: string; snapshot: (ctx: TurnContext) => MaybePromise<string | undefined> }
+  | {
+      name: string
+      snapshot: (ctx: TurnContext) => MaybePromise<string | undefined>
+      trust?: SnapshotTrust
+    }
+
+/** 常驻快照的信任级：宿主自己的内容是 system，含模型写的 / 外部来的文字时是 untrusted */
+export type SnapshotTrust = "system" | "untrusted"
 
 export interface PinsOptions {
   /** 宿主声明的 pin。名字必须唯一 */
@@ -191,6 +200,15 @@ export function lastHostPin(events: readonly Event[], spec: string): PinNote | u
   return undefined
 }
 
+/** 某个宿主 spec 的全部 pin，按时间线顺序 */
+function hostPinsOf(events: readonly Event[], spec: string): PinNote[] {
+  return events.filter((e): e is PinNote => {
+    if (!isPinNoteEvent(e)) return false
+    const meta = pinMetaOf(e)
+    return meta?.source === "host" && meta.spec === spec
+  })
+}
+
 /**
  * 模型钉的、文字完全相同的一条（从后往前找）。
  * `superseded` 给出时跳过其中的 id：被取代的旧 pin 在下次整理前仍留在视图里，但不再幸存——
@@ -214,6 +232,8 @@ interface NormalizedSpec {
   text?: string
   extract?: (ctx: TurnContext) => string | undefined
   snapshot?: (ctx: TurnContext) => MaybePromise<string | undefined>
+  /** 只对快照有意义；缺省 system */
+  trust?: SnapshotTrust
 }
 
 function normalizeSpecs(specs: readonly PinSpec[]): NormalizedSpec[] {
@@ -227,7 +247,9 @@ function normalizeSpecs(specs: readonly PinSpec[]): NormalizedSpec[] {
           ? { name: spec.name, text: spec.text }
           : "extract" in spec
             ? { name: spec.name, extract: spec.extract }
-            : { name: spec.name, snapshot: spec.snapshot }
+            : spec.trust === undefined
+              ? { name: spec.name, snapshot: spec.snapshot }
+              : { name: spec.name, snapshot: spec.snapshot, trust: spec.trust }
     if (typeof spec === "object" && "extract" in spec && "snapshot" in spec) {
       throw new RangeError(
         `pins: spec ${JSON.stringify(n.name)} must have either extract or snapshot, not both`,
@@ -244,6 +266,11 @@ function normalizeSpecs(specs: readonly PinSpec[]): NormalizedSpec[] {
     if ("snapshot" in n && typeof n.snapshot !== "function") {
       throw new RangeError(`pins: snapshot of spec ${JSON.stringify(n.name)} must be a function`)
     }
+    if (n.trust !== undefined && n.trust !== "system" && n.trust !== "untrusted") {
+      throw new RangeError(
+        `pins: trust of spec ${JSON.stringify(n.name)} must be "system" or "untrusted", got ${JSON.stringify(n.trust)}`,
+      )
+    }
     names.add(n.name)
     out.push(n)
   }
@@ -254,10 +281,17 @@ function pinDraft(
   text: string,
   meta: PinMeta,
   actor: "system" | "model",
-  extra: { supersedes?: string; parentId?: string; provenanceRef?: string },
+  extra: {
+    supersedes?: string | readonly string[]
+    parentId?: string
+    provenanceRef?: string
+    trust?: SnapshotTrust
+  },
 ): EventDraft<"core.system_note", PinNote["payload"]> {
   const payload: PinNote["payload"] = { kind: "pin", text, meta: { pin: meta } }
-  if (extra.supersedes !== undefined) payload.supersedes = [extra.supersedes]
+  if (typeof extra.supersedes === "string") payload.supersedes = [extra.supersedes]
+  else if (extra.supersedes !== undefined && extra.supersedes.length > 0)
+    payload.supersedes = [...extra.supersedes]
   const draft: EventDraft<"core.system_note", PinNote["payload"]> = {
     type: "core.system_note",
     actor,
@@ -268,6 +302,8 @@ function pinDraft(
         : { source: PINS_SOCKET_NAME },
   }
   if (extra.parentId !== undefined) draft.parentId = extra.parentId
+  // 只在显式降级时写：缺省按 actor 取（system → system），旧事件的形状不变
+  if (extra.trust === "untrusted") draft.trust = "untrusted"
   return draft
 }
 
@@ -297,11 +333,18 @@ async function refreshSnapshots(
     if (!due || !spec.snapshot) continue
     const text = (await spec.snapshot(ctx))?.trim()
     if (!text) continue
+    const trust = spec.trust ?? "system"
     const visible = lastHostPin(ctx.events, spec.name)
-    if (visible?.payload.text === text) continue
-    const previous = lastHostPin(timeline, spec.name)
-    const extra: { supersedes?: string; provenanceRef: string } = { provenanceRef: spec.name }
-    if (previous) extra.supersedes = previous.id
+    if (visible?.payload.text === text && visible.trust === trust) continue
+    // 取代本 spec 所有还生效的宿主 pin，不只最后一条：两个实例写同一个快照名时（宿主自己的 pins() 与 memory({ index })），
+    // 同一轮各自只取代同一条旧的，先发出的那条就永远没人取代、每次整理多一份；全取代后同名生效的份数不超过实例数
+    const superseded = supersededIds(timeline)
+    const live = hostPinsOf(timeline, spec.name).filter((p) => !superseded.has(p.id))
+    const extra: { supersedes: string[]; provenanceRef: string; trust: SnapshotTrust } = {
+      provenanceRef: spec.name,
+      trust,
+      supersedes: live.map((p) => p.id),
+    }
     ctx.emit(pinDraft(text, { source: "host", spec: spec.name, snapshot: true }, "system", extra))
     if (visible && compactions.some((c) => covers(c, visible))) drop.add(visible.id)
   }

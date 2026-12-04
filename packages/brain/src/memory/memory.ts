@@ -14,9 +14,13 @@
  *
  * 没有 MemoryStore 时按 §5"缺则不注册"：静态贡献是按运行环境算一次的函数（core `StaticContribution`），
  * 工具与规则都不出现，并告警一次 —— 而不是注册一个一用就报错的工具，那会让模型每轮都撞墙。
+ *
+ * `index`（2026-12-04）：会话开头与每次整理后把记忆目录（短文件全文、长文件首行）放进上下文，规则换成"看索引、按需打开"。
+ * 是让它看见（感知），打开哪份仍由模型定。时机交给内部的 pins 常驻快照，内容见 memory-index.ts。
  */
-import type { Socket, SocketSetup, Tool, ToolContext } from "@reinsjs/core"
-import { ownToolsGuard } from "../shared/own-tools.js"
+import type { Principal, Socket, SocketSetup, Tool, ToolContext, TurnContext } from "@reinsjs/core"
+import { pins, type SnapshotTrust } from "../pins/pins.js"
+import { ownsTool, ownToolsGuard } from "../shared/own-tools.js"
 import { isCanonicalKeyPrefix } from "../shared/paths.js"
 import {
   bindMemoryFs,
@@ -27,8 +31,42 @@ import {
   type MemoryLimits,
   parseMemoryCommand,
 } from "./commands.js"
+import {
+  DEFAULT_MEMORY_INDEX_FULL_FILE_TOKENS,
+  DEFAULT_MEMORY_INDEX_MAX_TOKENS,
+  loadMemoryIndex,
+  MEMORY_INDEX_PIN_NAME,
+} from "./memory-index.js"
 import { hasMemorySegment, MEMORY_ROOT, resolveMemoryPath } from "./paths.js"
-import { MEMORY_RULES, MEMORY_TOOL_DESCRIPTION, MEMORY_TOOL_NAME } from "./rules.js"
+import {
+  MEMORY_INDEX_EMPTY_TEXT,
+  MEMORY_INDEX_RULES,
+  MEMORY_INDEX_UNAVAILABLE_TEXT,
+  MEMORY_RULES,
+  MEMORY_TOOL_DESCRIPTION,
+  MEMORY_TOOL_NAME,
+} from "./rules.js"
+
+/**
+ * namespace 拿得到的上下文：会话与 principal。工具调用与取索引两条路径交的都是这两项（取索引那一刻没有工具调用）。
+ * 同一会话会由不同 principal 起 run（审批人续跑、多人共用会话）时，namespace 应按会话主人算而不是按 run 发起人：
+ * 索引是段起点取的、整理前一直留在时间线上，按发起人算会让后来的人看到前一个人的索引、工具却读写自己那一块。
+ * namespace 是同步函数、查不了库，做法是按请求新建 `memory()` 把主人闭包进去，或把主人编进 sessionId
+ */
+export type MemoryScope = Pick<ToolContext, "sessionId" | "principal">
+
+export interface MemoryIndexOptions {
+  /** 正文不超过它（token，defaultTextTokens 估）的文件全文进索引，其余只放首行。缺省 100 */
+  fullFileTokens?: number
+  /** 整份索引上限（token），放不下的计入末尾 "…and N more files"。缺省 8000 */
+  maxTokens?: number
+  /**
+   * 索引的信任级。缺省 "untrusted"：与模型自己 `view` 的结果同级，降级层包成 `<untrusted source="pins">`——
+   * 注入只省一次往返，不该顺带提权（记忆是模型写的，读过的外部内容可能被写进去）。
+   * "system"：宿主确认记忆只存用户明说的偏好与指令、要模型照着做时显式给，宿主自担
+   */
+  trust?: SnapshotTrust
+}
 
 export interface MemoryOptions {
   /**
@@ -36,9 +74,10 @@ export interface MemoryOptions {
    * `namespace: (ctx) => \`/users/${ctx.principal?.id ?? "anonymous"}\``。缺省无前缀（全体共享一块 /memories）。
    * 返回值每次调用前校验（fail-closed）：须是空串，或 `/` 起、不以 `/` 收、无空段与 `.` / `..` 段、不含 `memories` 段的路径——
    * 否则两个前缀可能互相嵌套（`/a` 的 `/memories/x/memories/f` 就是 `/a/memories/x` 的 `/memories/f`）。
-   * 不合规时本次调用 isError、不碰存储，经 `warn` 告警（每个 memory() 实例只告一次，报第一个坏值）。principal id 里可能带 `/` 时宿主自己先编码
+   * 不合规时本次调用 isError、不碰存储，经 `warn` 告警（每个 memory() 实例只告一次，报第一个坏值）。principal id 里可能带 `/` 时宿主自己先编码。
+   * 参数是 `MemoryScope`（会话与 principal）；写成方法签名是为了参数双变，标成 `ToolContext` 的旧写法照样编译
    */
-  namespace?: (ctx: ToolContext) => string
+  namespace?(ctx: MemoryScope): string
   /** 单文件上限（UTF-8 字节）。缺省 64 KiB：记忆是给未来的自己看的摘记，不是数据仓库 */
   maxFileBytes?: number
   /** view 单次最多返回的字符数（正文部分），超过按行截断并提示用 view_range 续读。缺省 16000（与 Anthropic 工具说明一致） */
@@ -50,11 +89,18 @@ export interface MemoryOptions {
    * 缺省没有（与参考实现一致：没有文件的目录不存在）
    */
   directories?: readonly string[]
-  /** 规则提示：缺省内置英文文案；传字符串替换；false 则不碰系统提示 */
+  /**
+   * 记忆索引：会话开头与每次整理后，把记忆目录（短文件全文、长文件首行）作为常驻快照放进上下文，模型不必先 view；
+   * 规则随之换成 `MEMORY_INDEX_RULES`（不再要求开工前 view，并要求文件按内容命名、首行一句话说清）。
+   * 段内不刷新：模型自己写记忆的过程就在上下文里，整理后按当时的目录重取。快照名 `MEMORY_INDEX_PIN_NAME`，
+   * 别再用 `pins()` 声明同名快照。缺省不开（没开时工具、规则、行为逐字不变）
+   */
+  index?: boolean | MemoryIndexOptions
+  /** 规则提示：缺省内置英文文案（开了 `index` 用 `MEMORY_INDEX_RULES`）；传字符串替换；false 则不碰系统提示 */
   rules?: string | false
   /**
    * 告警出口（各自每个 memory() 实例只告警一次）：没有 MemoryStore；namespace 返回值不合规；工具表里已有别家的 memory 工具
-   * （宿主或排在前面的 Socket，如 MCP，此时本模块整个不注册）。缺省 console.warn
+   * （宿主或排在前面的 Socket，如 MCP，此时本模块整个不注册）；索引读取失败。缺省 console.warn
    */
   warn?: (message: string) => void
 }
@@ -78,7 +124,17 @@ export function memory(opts: MemoryOptions = {}): Socket {
     throw new RangeError("memory.namespace must be a function")
   }
   const directories = expandMemoryDirectories(resolveDirectories(opts.directories))
-  const namespace = opts.namespace ?? (() => "")
+  const index = resolveIndex(opts.index)
+  const hostNamespace = opts.namespace
+  /**
+   * 工具与索引两条路径都只交 `{ sessionId, principal }`：形状一致，宿主不可能在两条路径上算出不同的前缀
+   * （索引列一块、工具读另一块）。namespace 是方法签名，读别的字段的旧写法照样编译，但拿到的就是 undefined
+   */
+  const namespace = (sessionId: string, principal: Principal | undefined): string => {
+    if (!hostNamespace) return ""
+    const scope: MemoryScope = principal ? { sessionId, principal } : { sessionId }
+    return hostNamespace.call(opts, scope)
+  }
   const warn = opts.warn ?? ((message: string) => console.warn(message))
   let warned = false
   /**
@@ -86,6 +142,22 @@ export function memory(opts: MemoryOptions = {}): Socket {
    * 返回坏值是宿主代码的 bug，报出第一个就够定位
    */
   let warnedNamespace = false
+  const warnInvalidNamespace = (prefix: unknown) => {
+    if (warnedNamespace) return
+    warnedNamespace = true
+    warn(
+      `[reins/memory] memory.namespace must return "" or a path starting with "/", not ending with "/", with no empty, . or .. segments and no "${MEMORY_ROOT.slice(1)}" segment, got ${JSON.stringify(prefix) ?? String(prefix)}. The memory tool refuses every call in sessions that get an invalid namespace; further invalid values are not reported.`,
+    )
+  }
+  let warnedIndex = false
+  /** 索引读取失败（整份或部分文件）：告警一次，细节只给宿主 */
+  const warnIndexFailure = (err: unknown) => {
+    if (warnedIndex) return
+    warnedIndex = true
+    warn(
+      `[reins/memory] Could not read the memory for the index: ${err instanceof Error ? err.message : String(err)}. Unreadable files are left out (or, if none could be read, the model is told to view /memories itself); further failures are not reported.`,
+    )
+  }
 
   const tool: Tool<MemoryCommand> = {
     name: MEMORY_TOOL_NAME,
@@ -106,15 +178,10 @@ export function memory(opts: MemoryOptions = {}): Socket {
           isError: true,
         }
       }
-      const prefix = namespace(ctx)
+      const prefix = namespace(ctx.sessionId, ctx.principal)
       if (!isValidNamespace(prefix)) {
         // fail-closed：不合规的前缀可能与别的 principal 的记忆互相嵌套，一个键都不碰。细节只给宿主（可能含 principal id）
-        if (!warnedNamespace) {
-          warnedNamespace = true
-          warn(
-            `[reins/memory] memory.namespace must return "" or a path starting with "/", not ending with "/", with no empty, . or .. segments and no "${MEMORY_ROOT.slice(1)}" segment, got ${JSON.stringify(prefix) ?? String(prefix)}. The memory tool refuses every call in sessions that get an invalid namespace; further invalid values are not reported.`,
-          )
-        }
+        warnInvalidNamespace(prefix)
         return {
           content: [
             {
@@ -165,10 +232,69 @@ export function memory(opts: MemoryOptions = {}): Socket {
     tools: (setup) => (available(setup) ? [tool as Tool] : undefined),
   }
   if (opts.rules !== false) {
-    const rules = opts.rules ?? MEMORY_RULES
+    const rules = opts.rules ?? (index ? MEMORY_INDEX_RULES : MEMORY_RULES)
     socket.systemPrompt = (setup) => (available(setup) ? rules : undefined)
   }
+
+  if (index) {
+    /**
+     * 索引快照：三种形态都出文字（有文件出索引、没文件出"目录是空的"、读不出来出"自己 view"），时间线上总留一份，
+     * 段内不会因"从没有过"再取。读不出来时一律出"自己 view"，即使会话里已有旧索引：旧的那份是上一段的，
+     * 段内模型可能已写过记忆，沿用它会对模型说假话（"目录是空的"而其实不是），规则只教了"说没加载出来时自己 view"。
+     * 宿主中止时返回 undefined（不留痕、不告警）。不抛错：pins 的快照抛错会让 run 失败，记忆读不出来不该拖垮任务
+     */
+    const snapshot = async (ctx: TurnContext): Promise<string | undefined> => {
+      const store = ctx.memory
+      if (!store) return undefined
+      try {
+        const prefix = namespace(ctx.session.id, ctx.principal)
+        if (!isValidNamespace(prefix)) {
+          warnInvalidNamespace(prefix)
+          return MEMORY_INDEX_UNAVAILABLE_TEXT
+        }
+        const loadOpts = ctx.signal
+          ? { signal: ctx.signal, onReadError: warnIndexFailure }
+          : { onReadError: warnIndexFailure }
+        const text = await loadMemoryIndex(bindMemoryFs(store, prefix, directories), index, loadOpts)
+        return text ?? MEMORY_INDEX_EMPTY_TEXT
+      } catch (err) {
+        if (ctx.signal?.aborted) return undefined
+        warnIndexFailure(err)
+        return MEMORY_INDEX_UNAVAILABLE_TEXT
+      }
+    }
+    const resident = pins({
+      pins: [{ name: MEMORY_INDEX_PIN_NAME, snapshot, trust: index.trust }],
+      tool: false,
+    })
+    // 工具没注册（没有 MemoryStore、被别家同名工具顶掉）时索引也不出：规则与工具都不在，索引会把模型引向别人的工具
+    socket.beforeModel = (ctx) => (ownsTool(ctx, tool as Tool) ? resident.beforeModel?.(ctx) : undefined)
+  }
   return socket
+}
+
+/** 构造期校验索引选项；false / undefined 即不开 */
+function resolveIndex(
+  raw: unknown,
+): { fullFileTokens: number; maxTokens: number; trust: SnapshotTrust } | undefined {
+  if (raw === undefined || raw === false) return undefined
+  if (raw !== true && (typeof raw !== "object" || raw === null || Array.isArray(raw))) {
+    throw new RangeError(`memory.index must be a boolean or an options object, got ${JSON.stringify(raw)}`)
+  }
+  const o = (raw === true ? {} : raw) as MemoryIndexOptions
+  const fullFileTokens = o.fullFileTokens ?? DEFAULT_MEMORY_INDEX_FULL_FILE_TOKENS
+  const maxTokens = o.maxTokens ?? DEFAULT_MEMORY_INDEX_MAX_TOKENS
+  const trust = o.trust ?? "untrusted"
+  if (!Number.isInteger(fullFileTokens) || fullFileTokens < 0) {
+    throw new RangeError(`memory.index.fullFileTokens must be an integer >= 0, got ${String(fullFileTokens)}`)
+  }
+  if (!Number.isInteger(maxTokens) || maxTokens < 1) {
+    throw new RangeError(`memory.index.maxTokens must be an integer >= 1, got ${String(maxTokens)}`)
+  }
+  if (trust !== "untrusted" && trust !== "system") {
+    throw new RangeError(`memory.index.trust must be "untrusted" or "system", got ${JSON.stringify(trust)}`)
+  }
+  return { fullFileTokens, maxTokens, trust }
 }
 
 /**

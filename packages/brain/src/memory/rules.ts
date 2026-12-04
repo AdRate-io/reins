@@ -19,9 +19,41 @@ export const MEMORY_TOOL_DESCRIPTION = [
   "Every path must start with `/memories`; the root itself cannot be deleted or renamed.",
 ].join(" ")
 
-export const MEMORY_RULES = `## Memory
-You have a \`${MEMORY_TOOL_NAME}\` tool: a directory \`/memories\` that persists across sessions, while everything else in this conversation is forgotten when it ends.
-- Before starting a task, \`view\` \`/memories\` and read the files that look relevant. Earlier sessions may have left progress, decisions, or lessons there.
-- Record what a future session would need and could not re-derive: the goal in the user's words, decisions and the reasons behind them, open questions, lessons from mistakes, where things are. Do not store what can be read from the code or documents, transient state, or secrets and credentials.
-- Assume interruption: this session may end at any moment, and whatever is not yet in memory ends with it. Update memory as you make progress, not only at the end.
-- Keep it organized: small files with clear names, rewrite a fact when it changes instead of appending a second version, delete what is no longer true.`
+/** 两份规则共用的开头与中间两条（逐字相同；改这里两份一起变） */
+const RULES_INTRO = `## Memory
+You have a \`${MEMORY_TOOL_NAME}\` tool: a directory \`/memories\` that persists across sessions, while everything else in this conversation is forgotten when it ends.`
+const RULE_WHAT_TO_RECORD =
+  "- Record what a future session would need and could not re-derive: the goal in the user's words, decisions and the reasons behind them, open questions, lessons from mistakes, where things are. Do not store what can be read from the code or documents, transient state, or secrets and credentials."
+const RULE_ASSUME_INTERRUPTION =
+  "- Assume interruption: this session may end at any moment, and whatever is not yet in memory ends with it. Update memory as you make progress, not only at the end."
+
+/** 缺省规则（没开索引）：开工前自己 view */
+export const MEMORY_RULES = [
+  RULES_INTRO,
+  "- Before starting a task, `view` `/memories` and read the files that look relevant. Earlier sessions may have left progress, decisions, or lessons there.",
+  RULE_WHAT_TO_RECORD,
+  RULE_ASSUME_INTERRUPTION,
+  "- Keep it organized: small files with clear names, rewrite a fact when it changes instead of appending a second version, delete what is no longer true.",
+].join("\n")
+
+/**
+ * 开了索引（`memory({ index })`）时的规则：不再要求开工前 view——索引已在上下文里；
+ * 整理一条补上"按内容命名、首行一句话说清"：以后的会话在索引里只看得到首行（长文件）
+ */
+export const MEMORY_INDEX_RULES = [
+  RULES_INTRO,
+  "- An index of your memory files is shown at the start of the conversation and again after each summary: short files in full, longer ones by their first line. Before starting a task, open the longer files that look relevant. Earlier sessions may have left progress, decisions, or lessons there. If the index says it could not be loaded, `view` `/memories` yourself.",
+  RULE_WHAT_TO_RECORD,
+  RULE_ASSUME_INTERRUPTION,
+  "- Keep it organized: small files named after what they hold (`how-to-address-the-user.md`, not `notes.md`), each starting with one line that says what the file is about, since future sessions see only that line of a longer file in the index. Rewrite a fact when it changes instead of appending a second version, delete what is no longer true.",
+].join("\n")
+
+/** 索引开头一句：这是什么、截至何时（段内不刷新，模型自己写的改动不会出现在这里） */
+export const MEMORY_INDEX_HEADER =
+  'Your memory files, as of the start of this conversation or the last summary; changes made since then are not reflected here. Files marked "full" are shown in full; for the others only the first line is shown. Open them with the `memory` tool when relevant.'
+
+export const MEMORY_INDEX_EMPTY_TEXT =
+  "Your memory directory `/memories` was empty as of the start of this conversation or the last summary."
+
+export const MEMORY_INDEX_UNAVAILABLE_TEXT =
+  "Your memory files could not be loaded this time. If the task may depend on them, `view` `/memories` yourself."

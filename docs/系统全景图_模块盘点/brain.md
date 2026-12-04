@@ -17,7 +17,7 @@
 | pins | beforeModel、afterTool | 工具 `pin`（`tool: false` 可关）；规则提示 `PIN_RULES`（仅带工具时贡献） | 推荐默认 | 不依赖存储 |
 | spill | afterTool | 工具 `fetch_blob`（`tool: false` 可关）；规则提示 `SPILL_RULES` | 推荐默认（阈值 16k） | 无 `BlobStore` → **外溢自动关闭**并告警一次，大结果原样通过；声明 `overflow: "truncate"` 的工具照常截断。注意工具与规则仍注册（缺 BlobStore 不影响注册；静态贡献是经 `ownToolsGuard` 按 setup 解析的函数，只有撞名时不注册），调用时返回 isError |
 | handoff | afterTool、onTurnEnd | 工具 `handoff`；规则提示 `HANDOFF_RULES` | 不默认 | 不依赖存储 |
-| memory | 无钩子 | 工具 `memory` 与规则提示 `MEMORY_RULES`，均为按 `SocketSetup` 算一次的**函数形态** | 不默认 | 无 `MemoryStore` → **工具与规则都不注册**（§5"缺则不注册"）并告警一次 |
+| memory | 开了 `index` 才有 beforeModel（委托内部 `pins()` 常驻快照） | 工具 `memory` 与规则提示 `MEMORY_RULES`（开了 `index` 换 `MEMORY_INDEX_RULES`），均为按 `SocketSetup` 算一次的**函数形态** | 不默认（`index` 也不默认） | 无 `MemoryStore` → **工具与规则都不注册**（§5"缺则不注册"）并告警一次 |
 | approval | beforeTool | 规则提示 `APPROVAL_RULES`（无工具） | 推荐默认 | 不依赖存储 |
 | budget | afterModel、onTurnEnd | 无 | 推荐默认 | 不依赖存储 |
 | skills | 无钩子 | 工具 `skill_read`（`resultTrust: "system"`）与规则提示 `SKILL_RULES` + 菜单，均为按 `SocketSetup` 算一次的**异步函数形态**（菜单只读载体一遍） | opt-in：给了 `source` 即开 | 无 `source`、或 `root/` 下无一份合规 SKILL.md → **工具与菜单都不注册**并告警一次；不合规的单份技能跳过、各告警一次 |
@@ -47,7 +47,7 @@
 | `packages/brain/src/node.ts` | `@reinsjs/brain/node` 入口：`fsSkillSource(dir, { root? })`，`<dir>/<name>/SKILL.md` → `${root}/<name>/SKILL.md`；隐藏项与符号链接不列，read 二次防穿越并 realpath 防链接逃逸；ENAMETOOLONG / ELOOP / EACCES 等当"不存在"（不让宿主绝对路径进模型上下文） |
 | `packages/brain/src/node.test.ts` | fsSkillSource 在真实临时目录上的用例（列 / 读 / 越界 / 隐藏 / 符号链接 / 接到 skills()） |
 | `packages/brain/src/redaction.recipe.test.ts` | D5 脱敏配方的可执行版本（与根 README "Redacting what reaches the log" 逐字一致）：afterTool 草稿脱敏 + `append` 包装，锁住"脱敏 Socket 须排在 spill 前否则 blob 漏原文""包装管日志与模型视图、管不到 yield 出去的对象""客户端回填结果只有包装拦得住" |
-| `packages/brain/src/resident-context.recipe.test.ts` | 常驻上下文配方（与 brain README "Resident context that survives compaction" 逐字一致）：记忆索引作快照 pin，锁住"开场一份、段内写记忆不刷新、整理后刷新且视图只有一份" |
+| `packages/brain/src/resident-context.recipe.test.ts` | 常驻上下文配方（与 brain README "Resident context that survives compaction" 逐字一致）：当前工单作快照 pin（2026-12-04 起不再用记忆索引作例子，避免与内置 `memory-index` 同名），锁住"开场一份、段内数据变了不刷新、整理后刷新且视图只有一份" |
 | `packages/brain/src/gateway-tool.recipe.test.ts` | 网关型工具（一件工具转发数百操作，如 TikTok `tool_execute`）的审批配方，与 tools-mcp README "Gateway-style servers" 逐字一致：锁住"按工具名写的 deny 放跑了删除"（反面）、"按入参里的操作名判就拦得住"、"ask 段的审批摘要带真实操作名"、"不配规则时缺省 byRisk 连只读也问人（fail-closed）" |
 | `packages/brain/src/shadowed-tools.test.ts` | 自带工具撞名：排在前面的 Socket 声明全部八个脑子工具名时七个模块都不注册、规则不进提示、各告警一次且解析两遍不重复；只撞 recall 也整个不注册；同一对象不算撞名；没撞名照常；runLoop 下别人的 handoff / compact / pin 调用不交接、不整理、不落 pin（宿主 pin 照常），别人的 fetch_blob 在时 spill 不外溢 |
 | `packages/brain/src/composition.test.ts` | 按 README 推荐顺序整套同装的集成用例（全库审查 2026-11-25 #70）：haltOnFailure → handoff → stopAfter → compact → budget → pins → lazyTools → approval 装在一起时的顺序约定与跨 run 的停止 / 续跑场景 |
@@ -84,11 +84,13 @@
 | `packages/brain/src/handoff/rules.ts` | `handoff` 工具名、工具说明与规则提示 `HANDOFF_RULES` |
 | `packages/brain/src/handoff/handoff.test.ts` | handoff 的全部用例（交接流程、带 pin、同轮多工具、审批同轮的 R2 重建） |
 | `packages/brain/src/memory/index.ts` | memory 子模块聚合导出 |
-| `packages/brain/src/memory/memory.ts` | `memory(opts): Socket`：只有静态贡献；工具（`risk: low`、`replayable: false`）execute 先校验 namespace 返回值（不合规 isError、每实例告警一次），再执行命令、成功则 emit `memory_op`；缺 MemoryStore 则不注册并告警一次 |
+| `packages/brain/src/memory/memory.ts` | `memory(opts): Socket`：静态贡献 + 开了 `index` 时的 beforeModel；工具（`risk: low`、`replayable: false`）execute 先校验 namespace 返回值（不合规 isError、每实例告警一次），再执行命令、成功则 emit `memory_op`；缺 MemoryStore 则不注册并告警一次；`MemoryScope`（namespace 的参数）、`MemoryIndexOptions` 与构造期校验 `resolveIndex`；索引快照函数（三种形态、不抛错）交给内部 `pins()` |
+| `packages/brain/src/memory/memory-index.ts` | 记忆索引的排版与读取：`renderMemoryIndex`（纯函数，可带空的常设目录）、`loadMemoryIndex`（经 `bindMemoryFs` 与工具读同一块存储，只列可达的键与还没有文件的常设目录，16 个一批并发读、放不下即停只计数、单个文件读失败跳过并计数、批间看 signal）、`MEMORY_INDEX_PIN_NAME` 与缺省上限常量 |
 | `packages/brain/src/memory/commands.ts` | 六个 command 的入参 schema、解析与在 `MemoryFs` 上的执行（view / create / str_replace / insert / delete / rename），命名空间与常设目录绑定 `bindMemoryFs`，常设目录补祖先 `expandMemoryDirectories` |
 | `packages/brain/src/memory/paths.ts` | `MEMORY_ROOT` 与 `resolveMemoryPath`：把 `/memories` 传给 shared 的 `resolveRootedPath`，薄包装；`hasMemorySegment`（键含 `memories` 段 ⇔ 模型经 memory 可写），memory 的 namespace 校验与 skills 共用，登记全景图真源索引 |
-| `packages/brain/src/memory/rules.ts` | `memory` 工具名、工具说明与规则提示 `MEMORY_RULES` |
+| `packages/brain/src/memory/rules.ts` | `memory` 工具名、工具说明与规则提示 `MEMORY_RULES` / `MEMORY_INDEX_RULES`（共用开头与中间两条，缺省规则逐字未变），索引的开头说明、空目录句、读不出来句 |
 | `packages/brain/src/memory/memory.test.ts` | memory 的全部用例（路径限定、入参解析、六个命令、命名空间、常设目录、与 runLoop 集成） |
+| `packages/brain/src/memory/memory-index.test.ts` | 记忆索引：排版（全文 / 首行 / 空、按 token 分流、首行截断、先估后加）、按 namespace 读与读满即停、与 runLoop 集成（untrusted / system 两档、规则切换、段内不刷新整理后刷新、读取失败与旧索引沿用、namespace 只拿 `{ sessionId, principal }` 与 fail-closed、工具没注册不出索引、构造期校验） |
 | `packages/brain/src/approval/index.ts` | approval 子模块聚合导出 |
 | `packages/brain/src/approval/approval.ts` | `approval(opts): Socket`：`evaluatePolicy` 管线（未知 → deny → ask → allow → unmatched）与 beforeTool 的三种落点；`findExpiredApproval` 纯函数（D3 批准有效期） |
 | `packages/brain/src/approval/rules.ts` | 规则提示 `APPROVAL_RULES`：要等人批不是出错、被拒别换写法再试；`APPROVAL_EXPIRY_RULE`：设了 ttl 时追加，过期可再调一次 |
@@ -141,7 +143,7 @@
 2. 与 `lastHostPin(ctx.events, spec.name)` 的文字逐字比对；相同跳过，不同（首轮 / 内容变了 / 被折叠掉了）就 `ctx.emit` 一条 `system_note(kind=pin, actor=system, meta.pin={source:"host",spec})`，`supersedes` 指向该 spec 在完整时间线里的上一条。永不返回补丁。
 3. `afterTool` 见到 `pin` 调用：`parsePinArgs` 校验；带 `replaces` 时用 `findModelPin` 找模型自己钉的那条，指向宿主 pin 或找不到都以 isError 回话；同文重复钉直接回"已钉过"。
 4. 通过则 `ctx.emit` 一条 `system_note(kind=pin, actor=model, parentId=tool_call)`（替换时带 `supersedes`），并把占位结果换成回执。幸存与折叠后的重排本身在 core 投影链，本模块不重复实现。
-5. 常驻快照 spec 不走第 1～2 步，走 `refreshSnapshots`（有快照 spec 时 beforeModel 才返回 Promise）：段起点（`atSegmentStart` 且本段无本 spec 的 pin）或 run 起点（`atRunStart`）且时间线里从没有本 spec 的 pin 时调 `snapshot(ctx)`；返回空不追加、不留痕，下一个段起点（从没有过时下一个 run 起点）再取，不逐轮重取（踩坑 57）；与视图里那份逐字相同跳过；不同则 emit（`meta.pin.snapshot: true`、`supersedes` 上一条），旧的若已被某次整理覆盖，就以 `events` 补丁从本轮视图剔除（下一轮 fold 本就隐藏它，两轮视图一致）。handoff 的 `carriedPins` 跳过快照 pin。
+5. 常驻快照 spec（可带 `trust`，缺省 system，信任级变了也算不同）不走第 1～2 步，走 `refreshSnapshots`（有快照 spec 时 beforeModel 才返回 Promise）：段起点（`atSegmentStart` 且本段无本 spec 的 pin）或 run 起点（`atRunStart`）且时间线里从没有本 spec 的 pin 时调 `snapshot(ctx)`；返回空不追加、不留痕，下一个段起点（从没有过时下一个 run 起点）再取，不逐轮重取（踩坑 57）；与视图里那份逐字相同跳过；不同则 emit（`meta.pin.snapshot: true`、`supersedes` 本 spec 全部还生效的宿主 pin——两个实例同名时只取代最后一条会让先发出的那份永远没人取代），旧的若已被某次整理覆盖，就以 `events` 补丁从本轮视图剔除（下一轮 fold 本就隐藏它，两轮视图一致）。handoff 的 `carriedPins` 跳过快照 pin。
 
 ### spill
 
@@ -161,10 +163,11 @@
 
 ### memory
 
-1. run 起步：静态贡献是函数形态——`SocketSetup.memory` 存在才返回 `[memory 工具]` 与 `MEMORY_RULES`；不存在则两者都不注册并经 `warn` 告警一次。本模块没有任何钩子。
+1. run 起步：静态贡献是函数形态——`SocketSetup.memory` 存在才返回 `[memory 工具]` 与 `MEMORY_RULES`（开了 `index` 换 `MEMORY_INDEX_RULES`）；不存在则两者都不注册并经 `warn` 告警一次。没开 `index` 时本模块没有任何钩子。
 2. 工具 `validate` 走 `parseMemoryCommand`：认出六个 command 之一，每个路径都先过 `resolveMemoryPath` 规范化（防穿越）。
 3. `execute`：先校验 `namespace(ctx)` 的返回值（`""` 或规范路径且不含 `memories` 段，不合规 isError、一个键都不碰、每实例告警一次），再 `bindMemoryFs(ctx.memory, namespace(ctx), directories)` 把命名空间前缀与常设目录绑上（模型看到的路径始终是 `/memories/...`；`directories` 构造期经 `resolveMemoryPath` 规范化并补齐祖先），再 `executeMemoryCommand(fs, cmd, limits)` 执行。
 4. 成功的读写 `ctx.emit` 一条 `core.memory_op(actor=model, provenance.ref=toolCallId)`，循环把它排在 `tool_result` 之前；失败不留（tool_call 入参 + isError 结果已是审计痕）。`memory_op` 被投影过滤，模型看不见。
+5. 开了 `index`：`beforeModel` 在本 run 绑定的是自家 memory 工具时（`ownsTool`）委托内部 `pins({ pins: [{ name: MEMORY_INDEX_PIN_NAME, snapshot, trust }], tool: false })`，时机、取代、幸存、handoff 不带全走 pins 常驻快照。快照函数：`namespace({ sessionId, principal })` 校验后 `loadMemoryIndex(bindMemoryFs(...), limits, ctx.signal)`；有文件或空的常设目录出索引、什么都没有出 `MEMORY_INDEX_EMPTY_TEXT`；namespace 不合规 / 抛错或读取失败一律出 `MEMORY_INDEX_UNAVAILABLE_TEXT`（不沿用旧索引），告警每实例一次；宿主中止返回 undefined、不告警；从不抛错。工具路径交给 namespace 的也是 `{ sessionId, principal }`。
 
 ### skills
 

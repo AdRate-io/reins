@@ -693,6 +693,31 @@ describe("pins：常驻快照按段刷新", () => {
     }
   })
 
+  it("trust：缺省 system（不写字段之外的形状不变）；untrusted 落在事件上；信任级变了即使文字相同，下一个段起点也换一份", async () => {
+    const log = new InMemoryEventLog()
+    const asSystem = [pins({ pins: [{ name: "memory", snapshot: () => "index v1" }], tool: false })]
+    await drain(runLoop(config(new ScriptedLowering([{ drafts: [say("好")] }]), log, { sockets: asSystem })))
+    const first = snapshotsOf(await all(log))
+    expect(first.map((n) => n.trust)).toEqual(["system"])
+
+    const asUntrusted = [
+      pins({ pins: [{ name: "memory", snapshot: () => "index v1", trust: "untrusted" }], tool: false }),
+      compact(),
+    ]
+    const lowering = new ScriptedLowering([{ drafts: [compactNow("k1")] }, { drafts: [say("完")] }])
+    await drain(runLoop(config(lowering, log, { sockets: asUntrusted, input: "继续" })))
+    const snaps = snapshotsOf(await all(log))
+    expect(snaps.map((n) => [n.payload.text, n.trust])).toEqual([
+      ["index v1", "system"],
+      ["index v1", "untrusted"],
+    ])
+    expect(snaps[1]?.payload.supersedes).toEqual([snaps[0]?.id])
+    expect(snapshotsOf(lowering.requests[1]?.events ?? []).map((n) => n.trust)).toEqual(["untrusted"])
+    expect(() =>
+      pins({ pins: [{ name: "x", snapshot: () => "a", trust: "principal" as never }], tool: false }),
+    ).toThrow(/trust of spec "x"/)
+  })
+
   it("构造期：snapshot 非函数、与 extract 同给 → 拒绝；只有静态 / 抽取式时 beforeModel 仍同步", () => {
     expect(() => pins({ pins: [{ name: "x", snapshot: "nope" as never }] })).toThrow(/snapshot/)
     expect(() => pins({ pins: [{ name: "x", extract: () => "a", snapshot: () => "b" } as never] })).toThrow(

@@ -314,7 +314,7 @@ pnpm changeset    # 改公开行为就加一条；发布前 pnpm changeset versi
 - **模型看到"已整理过一次"会认定旧细节已丢而拒答，即使原件就在上文** — 解法是让它能取回，不是删说明（踩坑 8）。
 - **compact 缺省过 75%、80% 各请模型整理一次（`force`），照做记 `decidedBy: "forced"`** — 每段每级一次、刚整理完模型没动过不请，判据全从时间线读；请求标 `directive`，降级层一律以带标签的 user 送达（号池中转站对中途 system 里的指令不执行，踩坑 42）。消费方按 `=== "model"` 判"模型自己挑的时机"，forced 不算。
 - **pin 字数校验有两成容差** — 声明 500、601 起才拒，报错仍报 500。
-- **常驻快照（pins `snapshot`）只在段起点取，段内数据变了也不刷新** — 段起点 = 会话首轮或整理后模型动手前且本段没取过（shared/segment.ts）；刷新那轮靠视图补丁剔掉被覆盖的旧快照，别以为 supersedes 当轮生效（投影先于 beforeModel）。返回空在时间线上不留痕，"会话从没有过这份"的补取只在 run 起点（`atRunStart`），别放宽成逐轮（踩坑 57）。
+- **常驻快照（pins `snapshot`）只在段起点取，段内数据变了也不刷新** — 段起点 = 会话首轮或整理后模型动手前且本段没取过（shared/segment.ts）；刷新那轮靠视图补丁剔掉被覆盖的旧快照，别以为 supersedes 当轮生效（投影先于 beforeModel）。返回空在时间线上不留痕，"会话从没有过这份"的补取只在 run 起点（`atRunStart`），别放宽成逐轮（踩坑 57）。新快照取代本 spec 全部还生效的宿主 pin（不只最后一条），否则两个实例同名时每次整理多一份。
 - **`fetch_blob` 按"本会话时间线引用过"授权，不按 blob 归属** — fork 会话能读父会话的 blob；未引用的 id 回"不存在"，与真不存在同一句话。
 - **spill 只有 `resultPolicy.overflow="truncate"` 才截断**，且向模型明说不可恢复。
 - **approval 放 sockets 末尾，入参先 `validate` 再判定** — 放首位会被后面的 `rewrite` 绕过按入参写的规则；校验不过的调用不问人。allow **不留任何事件**，审计放行只能看 tool_call / tool_result。缺省 byRisk 会把**未声明 risk 的进程内工具**当要问人，只读工具要明说 `risk: "low"`。
@@ -323,6 +323,7 @@ pnpm changeset    # 改公开行为就加一条；发布前 pnpm changeset versi
 - **`skill_read` 缺省上限 40k 字符是硬上限（带 range 也截、超长单行切开），`resultPolicy.maxTokens = 2 × maxReadChars + 256`** — 上界不能按"token ≤ 字符"取，core 粗估非 ASCII 一字一 token（踩坑 22 / 23）。若将来允许模型写技能，模型写的必须回 untrusted。
 - **`memories` 段归记忆工具独占：skills 的 root 带它或是 `/memories` 的祖先即构造期拒绝，菜单与 `skill_read` 把带它的键当不存在；memory 的 namespace 也不许带它** — 记忆键恒为 `<namespace>/memories/…`，namespace 撞技能根时模型 `memory create` 一份 SKILL.md 下一 run 就是 system 信任的技能；判据只走 `hasMemorySegment`。工具表已有同名 `skill_read` 时 skills 整个不注册（见下条）。
 - **自带工具的模块（compact / recall、spill、pins、handoff、memory、skills、lazy-tools）见到工具表里已有同名、却不是自家对象的工具（宿主或排在前面的 Socket，如 MCP），整个不注册、钩子停手、告警一次** — core 先到者赢不改；判定只走 `shared/own-tools.ts`（`ownToolsGuard` + 钩子里 `ownsTool`），新加带工具的模块照此接入；停摆后各模块的放行语义只记在 fail-open 例外登记表。静态贡献因此是按 setup 解析的函数，断言规则文案的用例要经 `resolveSocketContributions` 取。
+- **`memory({ index })` 的索引是一份 pins 常驻快照（spec 名 `memory-index`，缺省 untrusted），由 memory 内部的 `pins()` 实例写** — 宿主别再用自己的 `pins()` 声明同名快照（新快照取代同名全部生效的旧快照，份数有上限，但会两份并存）；namespace 在工具与索引两条路径都只拿到 `{ sessionId, principal }`，多人共用会话时应按会话主人算（按请求新建 `memory()` 闭包主人，或把主人编进 sessionId）；快照函数从不抛错，读不出来（含能列不能读）一律出"自己 view"句、部分文件读失败跳过并告警一次（不沿用旧索引：上一段的"目录是空的"在本段可能已不成立），这句会留到下次整理。
 - **memory 工具 `risk: "low"` 但 `replayable: false`，每次调用前多一条 `core.tool_started`** — 写命令不幂等，中断后续跑落"结果未知"不重放；断言日志形状的用例要算进去。namespace 返回值每次用前校验，不合规 fail-closed（isError、不碰存储、每实例告警一次）。
 - **AdRate `skills install` 落盘的 SKILL.md 是存根，正文只在 CLI 里** — 示例用 `inlineSkills` 从 CLI 的 `--json` 拼；接任何技能目录前先看一眼正文（踩坑 21）。
 - **lazy-tools 的"已取回"集合从时间线重建（`tool_find` 的 tool_call 与非 isError 的 tool_result 配对 ∩ 当前菜单），菜单按 Tool 对象同一性记** — 没取回就直接调菜单工具会被 `beforeTool` block 并指向 `tool_find`，不是"未知工具"；lazy 工具来自注册在它之后的 Socket 则不藏、告警指出顺序。
