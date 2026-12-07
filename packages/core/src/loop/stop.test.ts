@@ -185,7 +185,7 @@ describe("RunStop / isStopReason / isReplayable", () => {
   })
 })
 
-describe("D1：用户停止时收尾 pending（五个暂停出口 × 停止 / 非停止）", () => {
+describe("D1：用户停止时收尾 pending（各暂停出口 × 停止 / 非停止）", () => {
   it("一轮开头：非停止的中止留 pending；之后带 RunStop 的 run 一开头就收尾成'没执行'，下一个 run 直接问模型", async () => {
     const log = new InMemoryEventLog()
     const executed: string[] = []
@@ -590,6 +590,33 @@ describe("D1：用户停止时收尾 pending（五个暂停出口 × 停止 / �
       )
       expect(types(await all(log))).not.toContain("error")
       expect(lowering.requests).toHaveLength(1)
+    }
+  })
+
+  it("beforeModel 期间被中止：不看 signal 的降级层也不被问到，本轮注入照落、以 paused(host) 结束（OPT-261208-1）", async () => {
+    for (const stop of [true, false]) {
+      const log = new InMemoryEventLog()
+      const ac = new AbortController()
+      // 钩子里注入一条说明，然后被停止（读库、等快照时用户点停止）
+      const hold: Socket = {
+        name: "hold",
+        beforeModel: (ctx) => {
+          ctx.emit({ type: "core.system_note", actor: "system", payload: { kind: "perception", text: "p" } })
+          ac.abort(stop ? new RunStop() : undefined)
+          return undefined
+        },
+      }
+      const lowering = new ScriptedLowering([{ drafts: [say("should not run")] }])
+      const { result } = await drain(
+        runLoop(cfgOf(lowering, log, { input: "hi", signal: ac.signal, sockets: [hold] })),
+      )
+      expect(lowering.requests).toHaveLength(0)
+      expect(result).toMatchObject({ status: "paused", reason: "host" })
+      if (result.status !== "paused") continue
+      expect(result.interruptions[0]?.kind === "host" && result.interruptions[0].note).toBe(
+        stop ? STOPPED_NOTE : "host aborted before the model request",
+      )
+      expect(types(await all(log))).toEqual(["tools_bound", "user_message", "system_note", "run_paused"])
     }
   })
 })

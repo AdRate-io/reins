@@ -369,25 +369,20 @@ describe("README 配方：handler 宿主的 forks 接线", () => {
   })
 
   it("分支起步即被停止（模型一个字都没说）后，再交起步不起 run", async () => {
-    // 分支第一次请求模型之前卡住：beforeModel 等到被停止才放手。core 在这之后不另查中止，靠降级层把 signal 交给 fetch
-    // （已中止的 fetch 立即抛 signal.reason）；假模型不看 signal，这里照真 fetch 的样子在被停后抛出中止
+    // 分支第一次请求模型之前卡住：beforeModel 等到被停止才放手。core 在问模型前再查一次中止（OPT-261208-1），
+    // 假模型不看 signal 也不会被问到
     let atStart!: () => void
     const reachedStart = new Promise<void>((r) => {
       atStart = r
     })
-    let stopReason: Error | undefined
     const holdBranch: Socket = {
       name: "hold-branch",
       beforeModel: async (ctx) => {
         if (ctx.session.id !== BRANCH) return undefined
         atStart()
         await new Promise<void>((resolve) => {
-          const done = () => {
-            stopReason = ctx.signal?.reason as Error
-            resolve()
-          }
-          if (ctx.signal?.aborted) done()
-          else ctx.signal?.addEventListener("abort", done)
+          if (ctx.signal?.aborted) resolve()
+          else ctx.signal?.addEventListener("abort", () => resolve())
         })
         return undefined
       },
@@ -398,9 +393,7 @@ describe("README 配方：handler 宿主的 forks 接线", () => {
           [{ drafts: [callTool("f1", FORK_TOOL_NAME, { task: "do x" })] }, { drafts: [say("forked")] }],
           turn,
         )
-      return stopReason !== undefined
-        ? { drafts: [], throws: stopReason }
-        : { drafts: [say("should not run")] }
+      return { drafts: [say("should not run")] }
     })
     const h = host(lowering, [], new InMemoryEventLog(), [holdBranch])
     await (await h.post({ sessionId: MAIN, input: "go" })).text()

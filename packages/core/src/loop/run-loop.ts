@@ -868,6 +868,17 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
     // 感知、到线请求与阈值兜底一起高估（全库审查 2026-11-25 #20）。ctx.budget.used 仍是投影估算（beforeModel 时的读数）
     const sentEstimate = estimateTotal(visible, cfg.projection?.estimate ?? roughTokenEstimate)
 
+    // 钩子期间被中止（beforeModel 读库、等快照时用户停止）：问模型是副作用动作，之前再查一次（OPT-261208-1）。
+    // 官方降级层把 signal 交给 fetch、已中止即抛，本来也不会发出；自写降级层不看 signal 时会照问一次、把这轮答完。
+    // 本轮注入已落盘，与"钩子抛错时已中止"同一句 note
+    if (cfg.signal?.aborted) {
+      const { events, result } = await pause("host", [
+        { kind: "host", note: "host aborted before the model request" },
+      ])
+      yield* events
+      return result
+    }
+
     // ---- 问模型（瞬断有限重试，见 retry.ts）----
     // 每次尝试重新 toRequest + stream；beforeModel 钩子不重跑（视图、工具、说明都是本轮已定的）。
     // 只有本次尝试一块模型输出都没落日志时才重试：落了半截再重说，日志里就有两份半截。
