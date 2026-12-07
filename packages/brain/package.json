@@ -45,6 +45,7 @@
     "@reinsjs/core": "workspace:*"
   },
   "devDependencies": {
+    "@reinsjs/server": "workspace:*",
     "@types/node": "^22.0.0"
   },
   "engines": {

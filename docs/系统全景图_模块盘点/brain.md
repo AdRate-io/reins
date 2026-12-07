@@ -4,7 +4,7 @@
 
 ## 架构概览
 
-`@reinsjs/brain` 是 reins 预装的"驾驭经验"。`package.json` 里只有一个依赖：`@reinsjs/core`（`workspace:*`）；主入口零 Node 内置依赖，只用 Web 标准 API，唯一的 `node:*` 在子路径 `@reinsjs/brain/node`（文件系统技能载体 `fsSkillSource`，tsup `removeNodeProtocol: false`，`pnpm check:dist` 核对）。它不含循环、不含存储实现、不含降级层，只提供十二个可单独装拆的模块。
+`@reinsjs/brain` 是 reins 预装的"驾驭经验"。`package.json` 里只有一个依赖：`@reinsjs/core`（`workspace:*`）；主入口零 Node 内置依赖，只用 Web 标准 API，唯一的 `node:*` 在子路径 `@reinsjs/brain/node`（文件系统技能载体 `fsSkillSource`，tsup `removeNodeProtocol: false`，`pnpm check:dist` 核对）。它不含循环、不含存储实现、不含降级层，只提供十四个可单独装拆的模块。
 
 每个模块都是一个工厂函数 `xxx(options): Socket`，返回 core 定义的 `Socket`（`packages/core/src/loop/types.ts`）。Socket 只有五个钩子（`beforeModel` / `afterModel` / `beforeTool` / `afterTool` / `onTurnEnd`）加两项静态贡献（`tools` / `systemPrompt`，run 起步时算一次、整个 run 不变，用于满足 prompt cache 约束、续跑补齐 pending 时在场、并计入 `configHash`）。模块只依赖这份契约，不依赖 `runLoop` 的实现。
 
@@ -25,12 +25,13 @@
 | stop-after | beforeModel（名单校验）、onTurnEnd | 无 | opt-in | 不依赖存储 |
 | lazy-tools | beforeModel、beforeTool | 工具 `tool_find`（`resultTrust: "system"`）与规则提示 `LAZY_TOOL_RULES` + 菜单（每件 `lazy: true` 的工具一行（宿主 + 注册在它之前的 Socket 贡献，2026-09-22 起）），按 `SocketSetup` 算一次的函数形态 | opt-in：装了即开（无 eval 不进 README 推荐，eval 见 `examples/eval/fixtures/tool-discovery`） | 宿主没有一件 `lazy: true` 的工具、或已有同名 `tool_find` → **工具与菜单都不注册**并告警一次 |
 | sessions（2026-12-07） | 无钩子 | 工具 `session_list` / `session_read` / `session_recall`（结果缺省 untrusted）与规则提示 `sessionsRules(withRecall)`，按 `SocketSetup` 算的函数形态 | opt-in：要给 `source`（宿主的 `SessionSource`） | 不依赖存储（读 `ctx.log`；外溢原件读 `ctx.blobs`，没有就回一句"no blob store"） |
+| forks（2026-12-08） | 无钩子 | 工具 `fork` / `fork_send`（`risk: "low"`、`replayable: true`）与规则提示 `FORKS_RULES`，按 `SocketSetup` 算的函数形态 | opt-in：要给 `dispatch` | 不依赖存储（读写 `ctx.log`：复制主会话、写任务）；分支须与主会话共用 EventLog / BlobStore / 注册表 |
 
 缺省开关的依据：`docs/archive/2026-10-30-决策日志DECISIONS-0.1至0.4.md` 2026-09-09 **E3** 行（spill 8k → 16k；compact / memory / handoff 不默认；perception / pins / budget / approval 推荐默认）与 2026-09-10 **E3c 结论**行（compact 含清单与 recall 后改为**推荐默认**，memory / handoff 仍不默认，其余不变），以及 `docs/待处理任务.md` 的 E3 / E3c 行。
 
 注册顺序有两处敏感（`onTurnEnd` 第一个给意见的 Socket 说了算）：handoff 应排在 compact 等可能返回 `pause` 的模块**之前**（否则回执说了交接却被别人暂停，回执撒谎）；budget 应排在 handoff **之后**（模型已决定交接就让它交接）。stop-after 排在 handoff 之后、compact / budget 之前（排在 handoff 前会吞掉已回执的交接）；halt-on-failure 建议排在**最前**（block 短路，后面的 Socket 看不到被拦的调用）。approval 建议排在 `sockets` **末尾**（至少在会 `rewrite` 入参的钩子之后），这样判定的是真正要执行的入参。
 
-十三个模块共用的几条写法约定：
+十四个模块共用的几条写法约定：
 
 - **规则提示同一形状**：带规则提示的模块（compact / pins / spill / handoff / memory / approval）都接受 `rules?: string | false`——缺省用内置文案，传字符串替换，传 `false` 则本模块完全不碰系统提示（宿主自己把导出的常量放进去）。
 - **给模型看的文字一律英文**：进的是模型上下文而不是给人看的日志，英文 token 更省、各家模型都熟；给人看的告警与构造期错误则是中文。
@@ -118,6 +119,16 @@
 | `packages/brain/src/lazy-tools/lazy-tools.test.ts` | lazy-tools 的全部用例（摘要 / 菜单 / 入参 / 重建 / 上界纯函数；静态贡献与告警；与 runLoop 集成：首轮隐藏、取回后可见、block 文案、跨 run 重建、被拦的取回不算、前置 Socket（MCP 形态）的 lazy 工具进菜单并被藏、后置 Socket 的不藏且告警顺序、前置 Socket 同名 `tool_find` 不注册、× spill；原生路径：全表 + deferLoading、取回后仍延迟、未取回直调仍 block、取回那轮被折出视图则不延迟） |
 | `packages/brain/src/lazy-tools/lazy-groups.test.ts` | 按组折叠的用例：没有折叠组时与改动前逐字相同（字面快照）；折叠组的菜单排版、全折叠省逐行一节、自定义 rules、`renderLazyToolMenu` 与模块一致、MCP 形态 Socket 的工具分组；分组版 `tool_find` 的说明 / schema、展开结果、isError 真值表、纠错句、`groups` 入参校验、按字符计的上界与 spill 不外溢；与 runLoop 集成（不展开直接按名加载、原生路径延迟名单、按 principal 折叠、`expandedLazyGroups` 跨折叠跨 run、改折叠集合续跑放行、`tool_find` pending 换形态续跑拒绝）；构造期与 setup 期校验 |
 | `packages/brain/src/lazy-tools/lazy-groups.recipe.test.ts` | README "Folding tool groups" 配方：`collapsed` 按 principal 查宿主记录、run 后读 `expandedLazyGroups` 记下，用过的线下个 run 逐行列出 |
+| `packages/brain/src/forks/index.ts` | forks 子模块聚合导出（只导出公开面：`forks` / `ForksOptions` / `ForkDispatch`、`branchReplyOf` / `branchReplyDraft` / `forkMessagesOf` 与三个类型、`forkTaskOf`、三个来源常量与两个工具名） |
+| `packages/brain/src/forks/forks.ts` | `forks(options): Socket`：构造期三项校验；`ForkDispatch` / `ForksOptions` 类型；`fork` 九步（读原始行 → 路径检查 → 不嵌套 → `forkPointOf` → 推导 id（排在本次之前的 fork 调用推出同一 id 判撞车，先到者赢）→ 中止检查 → `forkSession`（`target_not_empty` 时比对 seq = atSeq 的事件 id 判重放 / 撞车）→ 写任务（atSeq + 1 处判本次任务（来源、主会话、正文都对上）/ 别的事件 / 不存在，`seq_conflict` 只重读一次）→ 中止检查后 dispatch）；`fork_send`（不从分支发、只认本会话成功 fork 调用重新推导出的 id、草稿经 `forkMessageDraft`）；dispatch 抛错时已中止则抛 `signal.reason`，否则 isError + 告警一次；撞名经 `ownToolsGuard` |
+| `packages/brain/src/forks/task.ts` | `forkTaskOf(raw)`（第一条来源 `fork.task`、ref 非空的 user_message）；内部 `succeededCallIds`（配对结果 `isError === false` 的调用，fork_send 与 `forkMessagesOf` 共用）、 `deliveryIdOf`（`<会话>/<toolCallId>`）、`defaultBranchSessionId`（`<主会话>/fork/<toolCallId>`）、`deriveBranchId`（抛错 / 非字符串 / 不过 `isAddressableSessionId` / 等于主会话 → not ok 带原因） |
+| `packages/brain/src/forks/reply.ts` | `branchReplyOf(raw, { registry? })`（结局走 core `runStatusOf`；范围 = 最后一条终结标记往前第一条 run 标记，是分支任务之后的 tools_bound 才取正文；最后一条 tool_call 之后的 model_text 换行拼接 trim）、`branchReplyDraft`（六种正文、untrusted、ref `<分支>#<seq>`、超 maxChars 截断不切代理对并注明全文所在）、`forkMessagesOf`；内部 `forkArgsOf` / `forkSendArgsOf`（trim 归一，validate 与重建共用）/ `forkMessageDraft` |
+| `packages/brain/src/forks/rules.ts` | 来源常量、两个工具名、上限（任务 / 消息 20000、branch 256、回复缺省 20000 / 下限 1000）、规则提示、任务与追加消息开头、工具说明与 schema、全部结果文案 |
+| `packages/brain/src/forks/forks.test.ts` | 构造期校验；fork 正常路径与任务事件形状、路径检查、分支里两件工具都拒、找不到分叉点、坏 id 三种 + 等于主会话（按原因告警一次）、复制前中止、dispatch 抛错与重放（同一 deliveryId）、dispatch 抛错时已中止、撞车两种、宿主 `branchSessionId` 让不同调用得出同一 id 时同一轮第二个 fork 判撞车、atSeq + 1 是正文不同的任务判撞车、`seq_conflict` 三种重读、写任务存储失败留下无任务分支；入参 trim / 上限；fork_send 正常、dispatch 抛错与抛错时已中止、未开过 / 开失败、推导不合规与抛错的跳过；同名顶掉；`forkTaskOf` 三种；`forkMessagesOf` 与 dispatch 草稿逐字相同；与 runLoop 集成（同轮并行调用不进分支、审批续跑后的 fork 分叉点仍在原轮前） |
+| `packages/brain/src/forks/reply.test.ts` | `branchReplyOf` 四种结局映射（code / awaiting 条件带）与 unknown、两种取文法、五种 run 形状、ext.* 与非壳不抛；`branchReplyDraft` 六种正文逐字、壳字段、截断、unknown 与 maxChars 校验 |
+| `packages/brain/src/forks/forks.integration.test.ts` | runLoop + 内存存储全链：fork → 分支 run（同定义、嵌套被拒、无工具表变化说明）→ 回复作为主会话下一 run 的 input（untrusted）；fork_send 往返；分支 handoff 的回复形状 |
+| `packages/brain/src/forks/forks.cross.test.ts` | 跨包（devDependency `@reinsjs/server`）：回复草稿经 HTTP POST 被重建成 principal，经 runLoop input、`handler.submit`（空闲 / 在跑入信箱）原样 untrusted |
+| `packages/brain/src/forks/forks.recipe.test.ts` | README "Branches that work in parallel" 配方 `fork-host`（`forkDispatch` / `deliverBranchReply` / `forkReplyHook` / `recoverBranch`）经 server `createAgentHandler(def).submit`：投回 started、再交 recorded 不重复；分支起步即被停止（没有模型输出）与跑到一半被停后，起步再交都不起 run；fork_send 叫醒、再停后原样再交 recorded；主会话被停时投回 recorded、下个 run 可见；进程死在 fork_send 草稿还在信箱里时新 handler 恢复出恰好一条；先投回再叫醒 |
 | `packages/brain/src/sessions/index.ts` | sessions 子模块聚合导出 |
 | `packages/brain/src/sessions/sessions.ts` | `sessions(options): Socket`：构造期四项校验；`SessionSource` / `SessionPage` / `SessionEntry` / `SessionsOptions` 类型；三件工具（都 `risk: "low"`、`replayable: true`、trust 缺省）与它们的入参解析 `parseSessionListArgs` / `parseSessionReadArgs` / `parseSessionRecallArgs`；read / recall 共用的授权与读取 `open`（本会话放行 → `isAddressableSessionId` → `canRead` 只认字面 true → 读原始行每 500 条查中止）；`session_recall` 的定位、展平（媒体换占位、`tool_reference` 用 core `renderToolReference`）、外溢原件直接读 BlobStore（`isTextMime` 复用 spill）、按 `start` 分段；撞名经 `ownToolsGuard` |
 | `packages/brain/src/sessions/render.ts` | `renderTranscript(transcript, { sessionId, fromSeq?, pageChars })`：每个调用一个单元、与其它行按 seq 排序，相邻同一 tools 行的调用并成一行，页长 ≤ pageChars，第一项放不下时二分正文长度；所有自由文本 `JSON.stringify`；`renderSessionList`（每条一行 JSON、键序固定、`current` / `readable: false`）、`minuteOf`、`SESSION_LIST_HEADER` |
@@ -200,6 +211,13 @@
 3. `session_read` / `session_recall` 先过 `open`：本会话直接读；别的会话 id 不合 `isAddressableSessionId` 或 `canRead` 不是字面 true（含抛错，告警一次）都回同一句"不存在"；读原始行时存储抛错单独一句 storage error。
 4. read：core `transcriptOf` → `renderTranscript` 一页，页尾给下一页的 `fromSeq`。recall：按 seq 找原始行，`transcriptOf` 标了 unreadable 的拒绝；user_message / model_text / tool_result / 交接（core.handoff 与开场摘要）展平后按 `start` 切成 ≤ pageChars 的一段，超出时附续读提示；tool_call 回"结果在 seq M"；其它类型与不存在各一句。
 5. 中止：调 `canRead` / `list` 前、读取中每 500 条、回调抛错后都查 `ctx.signal`，已中止就抛 `signal.reason`，由循环收尾。
+
+### forks
+
+1. run 起步：`tools` / `systemPrompt` 先过 `ownToolsGuard`（`fork` / `fork_send` 任一被占用整个不注册）。
+2. `fork({ task })`：读本会话原始行（只留壳）→ 最后一条 tools_bound 没有 `marksEnd`（TanStack 路径）拒 → 本会话是分支（`forkTaskOf`）拒 → `forkPointOf(本会话, toolCallId)` 得 atSeq → 推导分支 id → 中止检查（复制前最后一次）→ `forkSession` 复制 `[1, atSeq]`（目标非空时，seq = atSeq 的事件 id 与主会话一致即视为重放）→ 在 atSeq + 1 写任务 user_message（actor model、来源 `fork.task`、ref 主会话；已是本次的任务就跳过）→ 中止检查 → `dispatch({ kind: "start", …, atSeq, deliveryId })` → started 文案。
+3. `fork_send({ branch, message })`：本会话是分支拒 → 本会话时间线里找成功（结果 `isError === false`）的 fork 调用、按它的 toolCallId 重新推导 id 等于 `branch` 的那条 → 中止检查 → `dispatch({ kind: "message", …, forkToolCallId, draft })`（草稿 actor model、来源 `fork.message`、ref = deliveryId）。
+4. 宿主（不在本模块）：分支 run 收尾后 `branchReplyOf` → 按时机 `branchReplyDraft` → 进程内投回主会话；进程死后 `forkMessagesOf` 从主会话日志重建追加消息原样再交。
 
 ### approval
 

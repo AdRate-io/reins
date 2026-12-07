@@ -1,6 +1,6 @@
 # @reinsjs/brain
 
-Pre-packaged driving experience for [reins](../../README.md) agents: twelve `Socket` modules that make a model good at long tasks — seeing its own context, tidying it, keeping constraints, spilling large results, handing off, remembering, asking before dangerous actions, stopping at a budget, reading the host's skills when a task calls for them, loading tools from a large table only when it needs them, holding back the rest of a batch when an earlier call failed, and ending a run when the model calls its wrap-up tool. Each module is optional, individually configurable, and only depends on the contracts in `@reinsjs/core`. None of them decides *for* the model; they let it see, give it means, set bounds, and leave a record.
+Pre-packaged driving experience for [reins](../../README.md) agents: fourteen `Socket` modules that make a model good at long tasks — seeing its own context, tidying it, keeping constraints, spilling large results, handing off, remembering, asking before dangerous actions, stopping at a budget, reading the host's skills when a task calls for them, loading tools from a large table only when it needs them, holding back the rest of a batch when an earlier call failed, ending a run when the model calls its wrap-up tool, looking back at its own past sessions, and handing a task to a branch of itself that works in parallel. Each module is optional, individually configurable, and only depends on the contracts in `@reinsjs/core`. None of them decides *for* the model; they let it see, give it means, set bounds, and leave a record.
 
 ```bash
 pnpm add @reinsjs/brain
@@ -44,13 +44,14 @@ const agent = createAgent({
 | `budget()` | Five limits — `contextTokens`, `totalTokens`, `turns`, `toolCalls`, `wallMs` — checked in `onTurnEnd`. Hitting one while the model wants to continue pauses the run with `reason: "budget"` and `code: "reins.budget"` (pass `code: (hits) => string` to compute your own, and `note: (hits) => string` to customize the pause note — pause codes are lowercase, so lowercase a dimension name before using it); resuming starts a fresh run budget for `totalTokens`, `turns`, `toolCalls` and `wallMs`. `contextTokens` is the size of the latest request, not a per-run total: resuming does not reset it. Each turn is checked against the request that turn made, before any compaction in it takes effect, so a resumed run pauses at least once more; the limit clears only once a later request is smaller (after the model compacts, or the session hands off). `totalTokens` includes what sub-agents spent through `asTool`. | nothing |
 | `skills()` | [Agent Skills](https://agentskills.io) with progressive disclosure: the system prompt carries only a menu (each `SKILL.md`'s `name` + `description`); the model reads a skill, or one of its supporting files, with `skill_read({ name, path?, range? })`, and the text lands in the timeline as a `tool_result` — so compaction, `recall` and spill apply to it unchanged. Skills are host-authored, so `skill_read` results are trusted like the system prompt (no `<untrusted>` marker). Skills that fail the spec (bad `name`, missing `description`) are skipped with one warning; no `source`, no valid skill, or a tool already named `skill_read` (from the host or a socket registered before `skills()`, such as an MCP server; see [Tool name clashes](#tool-name-clashes)) means nothing is registered (one warning). **Opt-in**: give it a `source`. | a `SkillSource` — the read-only half of any `MemoryStore` (see below), `fsSkillSource(dir)` from `@reinsjs/brain/node` for a folder of `<name>/SKILL.md`, or `inlineSkills({ "code-review": "---\nname: code-review\ndescription: How we review PRs.\n---\n\n1. …" })` for bundled strings (Workers) — the object key must equal the frontmatter `name` |
 | `lazyTools()` | Tool discovery for large tool tables — the consumer of `Tool.lazy`. Tools marked `lazy: true` appear in the system prompt only as a menu (`name: one-line summary`, first line of the description by default); the model loads the ones a task needs with `tool_find({ names })`, which returns each tool's full description and input schema, and from the next turn on those tools are in the request's tool list. Which tools are loaded is rebuilt from the timeline (the `tool_find` calls and their non-error results), so pause / resume, later runs on the same session and process restarts agree. Calling a listed-but-unloaded tool is blocked with a pointer to `tool_find`. The menu is built from the tools bound *before* this socket — the host's and those of sockets registered earlier, e.g. `mcpTools({ override: (t, info) => info.annotations?.readOnlyHint ? { ...t, lazy: true } : false })` — so register `lazyTools()` after every socket whose tools it should hide, and before `approval()` (which stays last): sockets are asked in order and the first to block or defer decides, so behind `approval()` an unloaded tool would go to a human, or be reported unknown, instead of being pointed at `tool_find`. `lazy` tools from later sockets are never hidden, one warning names them. No `lazy` tool bound before it, or a tool already named `tool_find`: nothing registered, one warning. **Opt-in**: install it. | `summarize(tool)` to replace the default summary, `summaryChars` (160), `maxPerCall` (20), `rules`, `warn`; `groups` / `groupOf` / `collapsed` to fold groups of tools into one menu line each (see [Folding tool groups](#folding-tool-groups)) |
+| `forks({ dispatch })` | A `fork({ task })` tool that starts a **branch**: a copy of this session up to the current turn (core `forkPointOf`), with the task written into it as the next message, working in parallel while the main session goes on or ends its turn. The branch's final reply comes back later as a new message in the main session, and `fork_send({ branch, message })` adds instructions to a branch this session started. Where and when a branch runs, how it queues with other deliveries, whose budget it spends and whether stopping the main session stops it are yours: `dispatch` is asked to start a branch run (`kind: "start"`) or deliver a message (`kind: "message"`), and you deliver the reply with `branchReplyOf` + `branchReplyDraft` (see [Branches that work in parallel](#branches-that-work-in-parallel)). Branches cannot fork. runLoop path only (the TanStack AI adapter is refused at run time). **Opt-in.** | a `dispatch` that runs branch sessions; the branch shares the main session's `EventLog`, `BlobStore`, event registry and agent definition |
 | `haltOnFailure()` | Models put several calls in one reply to save round trips, and the order is often a dependency: update the item, *then* tell the team it is ready. The model cannot make the second call conditional on the first — it does not see results inside one reply. With this module, once a call in the batch has failed (or is still waiting for approval or a client result), the calls after it are not run: each gets an error result naming the earlier call and asking the model to handle it first. Tool call ids stay one-to-one, nothing is executed, nothing counts toward the `toolCalls` budget. `counts(result)` picks which failures matter, `applies(call, tool)` which later calls to hold back (e.g. let `risk: "low"` reads run). Register it **first**. **Opt-in.** | nothing |
 | `sessions({ source })` | Lets a long-lived agent look back at its own past sessions: `session_list` lists them (your `source.list` decides which and in what order), `session_read` pages through one as a transcript (core `transcriptOf` rendered by `renderTranscript`; tool calls show the `seq` of their results), `session_recall` returns one user message, reply, tool result or handoff summary verbatim by its `seq` (a spilled result is read from the `BlobStore`; media is replaced by a placeholder). `source.canRead` must return literally `true` for any session other than the current one; anything else — including a throw — reads as "no such session". All three results are `untrusted`: what the model reads is a record of past work, not instructions. `pageChars` (8000) bounds every page and recalled chunk, `listLimit` (20) the list. **Opt-in.** | a `SessionSource` (`list` and `canRead`, see below); the sessions must live in the same `EventLog` |
 | `stopAfter({ tools })` | Ends the run (`done`) at the end of a turn in which the model successfully called one of `tools` — a wrap-up tool such as `end_run({ note })` placed in the same reply as the last actions, which saves the extra request for a closing message. It does not stop if anything in that batch failed or is still pending (the model sees the failure next turn), and a call left over from a paused run does not end a resumed run that brought new user input. Register it **after `handoff()` and before `compact()` / `budget()`**: the first socket with an opinion decides the turn. **Opt-in.** | nothing |
 
 ### Tool name clashes
 
-`compact()` (`compact`, `recall`), `spill()` (`fetch_blob`), `pins()` (`pin`), `handoff()`, `memory()`, `skills()` (`skill_read`), `lazyTools()` (`tool_find`) and `sessions()` (`session_list`, `session_read`, `session_recall`) bring their own tools, and their rules and hooks refer to them by name. When a tool of the same name is already bound before the module — a host tool, or a tool from a socket registered earlier, such as an MCP server — the loop keeps the first one, so the module's rules would send the model to someone else's tool (a spilled result fetched from an MCP server, a successful MCP `handoff` call ending the session). Instead the module registers nothing for that run, its hooks stay idle, and it warns once (each of these modules takes a `warn` option): `spill()` then stops spilling, as without a `BlobStore`; `pins()` keeps the host's pins and drops only the `pin` tool, as with `tool: false`. Passing the module's own tool object in the host's `tools` is not a clash, and neither is a `beforeModel` patch that copies the tool table (`ctx.tools.map((t) => ({ ...t }))`): a copy that keeps the same `execute` function still counts as the module's tool. A same-name tool with a different or wrapped `execute` does not, and the module's hooks stay idle for it. To keep both tools, rename the other one — `mcpTools({ prefix })` does that for an MCP server — or register the MCP socket after these modules (its clashing tool is then the one dropped, and `@reinsjs/tools-mcp` warns).
+`compact()` (`compact`, `recall`), `spill()` (`fetch_blob`), `pins()` (`pin`), `handoff()`, `memory()`, `skills()` (`skill_read`), `lazyTools()` (`tool_find`), `sessions()` (`session_list`, `session_read`, `session_recall`) and `forks()` (`fork`, `fork_send`) bring their own tools, and their rules and hooks refer to them by name. When a tool of the same name is already bound before the module — a host tool, or a tool from a socket registered earlier, such as an MCP server — the loop keeps the first one, so the module's rules would send the model to someone else's tool (a spilled result fetched from an MCP server, a successful MCP `handoff` call ending the session). Instead the module registers nothing for that run, its hooks stay idle, and it warns once (each of these modules takes a `warn` option): `spill()` then stops spilling, as without a `BlobStore`; `pins()` keeps the host's pins and drops only the `pin` tool, as with `tool: false`. Passing the module's own tool object in the host's `tools` is not a clash, and neither is a `beforeModel` patch that copies the tool table (`ctx.tools.map((t) => ({ ...t }))`): a copy that keeps the same `execute` function still counts as the module's tool. A same-name tool with a different or wrapped `execute` does not, and the module's hooks stay idle for it. To keep both tools, rename the other one — `mcpTools({ prefix })` does that for an MCP server — or register the MCP socket after these modules (its clashing tool is then the one dropped, and `@reinsjs/tools-mcp` warns).
 
 ### Act, then announce
 
@@ -166,6 +167,139 @@ List entries may carry `title`, `summary` (what the agent wrote when the session
 - Register `sessions()` after `compact()`: its rules then also point the model to `recall` for what was folded out of the current session.
 - Every page and every recall reads the whole session again. Fine for sessions of normal length; very long sessions paged end to end cost quadratic reads.
 - To show past work to a model yourself (a "while you were away" note on resume), render it with `renderTranscript(transcriptOf(rows), { sessionId, pageChars })` instead of formatting it by hand: it quotes every free-text field, so recorded text cannot pose as a transcript line.
+
+### Branches that work in parallel
+
+`fork({ task })` copies the session up to just before the current turn's output, so the branch has everything the model saw when it decided to fork — not the `fork` call itself, nor the other calls of that turn. The task is written into the branch as a `user_message` with `actor: "model"` and `provenance.source: "fork.task"` (`FORK_TASK_SOURCE`); `forkTaskOf(rows)` tells a branch from any other session. A branch runs with the same agent definition as the main session (same tools and system prompt, so the provider's prompt cache from the main session is reused and no tool-change note appears), and must use the same `EventLog`, `BlobStore` and event registry: spilled results and image references are authorized by "this session referenced it", and a registry that misses an `ext.*` type refuses to read the copied history.
+
+`dispatch` must be idempotent per `deliveryId`: both tools are replayable, so a process that dies after `dispatch` and before the tool result is logged calls it again with the same id on resume. Returning means you accepted it (queueing is enough); throwing tells the model the branch could not be started. To make a fork synchronous, await the branch inside `dispatch` (and honour `signal`).
+
+With `createAgent` / the server handler, start branches, add messages and deliver replies through `agent.submit` — it takes the same slot and lease as HTTP runs, goes through `onEvent`, and dedupes by `provenance` (`source` + `ref`), so delivering twice writes once. Don't call `agent.run` for a branch yourself: it does not hold the handler's slot, so a user POST at that moment collides on `seq_conflict`. The wiring:
+
+<!-- recipe: packages/brain/src/forks/forks.recipe.test.ts#fork-host -->
+```ts
+import { createAgent } from "@reinsjs/agent"
+import { branchReplyDraft, branchReplyOf, type ForksOptions, forkMessagesOf, forks } from "@reinsjs/brain"
+import type { EventLog, Principal } from "@reinsjs/core"
+import type { AgentHandlerWithSubmit, HandlerOptions, SubmitInput } from "@reinsjs/server"
+
+type Submitter = Pick<AgentHandlerWithSubmit, "submit">
+type RetryLater = (again: () => Promise<void>) => void
+interface BranchRecord {
+  id: string
+  parent: string
+  owner?: Principal
+}
+
+/** 交一次；busy 或没写进去就交给 retryLater 稍后（退避）原样再交。只 await submit() 本身，dispatch 与 onEvent 里都能调 */
+async function submitOrRetry(agent: Submitter, input: SubmitInput, retryLater: RetryLater): Promise<void> {
+  const again = () => submitOrRetry(agent, input, retryLater)
+  const outcome = await agent.submit(input)
+  if (outcome.status === "busy") retryLater(again)
+  else if (outcome.status !== "recorded") void outcome.written.then((ok) => ok || retryLater(again))
+}
+
+/** forks({ dispatch }) 的实现：登记分支；分支以主会话的主人执行；起步只叫醒（缺省 auto），追加消息用 always */
+function forkDispatch(
+  agent: Submitter,
+  register: (branch: BranchRecord) => void | Promise<void>,
+  ownerOf: (sessionId: string) => Principal | undefined,
+  retryLater: RetryLater,
+): ForksOptions["dispatch"] {
+  return async (d) => {
+    const owner = ownerOf(d.parentSessionId)
+    const as = owner ? { principal: owner } : {}
+    if (d.kind === "start")
+      await register({ id: d.branchSessionId, parent: d.parentSessionId, ...(owner ? { owner } : {}) })
+    await submitOrRetry(
+      agent,
+      {
+        sessionId: d.branchSessionId,
+        drafts: d.kind === "start" ? [] : [d.draft],
+        ...(d.kind === "message" ? { wake: "always" as const } : {}),
+        ...as,
+      },
+      retryLater,
+    )
+  }
+}
+
+async function readRaw(log: EventLog, sessionId: string): Promise<unknown[]> {
+  const raw: unknown[] = []
+  for await (const event of log.read(sessionId)) raw.push(event)
+  return raw
+}
+
+/** 分支收尾时投回主会话：还没结束、在等外部答复的不投 */
+async function deliverBranchReply(
+  agent: Submitter,
+  log: EventLog,
+  branch: BranchRecord,
+  retryLater: RetryLater,
+): Promise<void> {
+  const reply = branchReplyOf(await readRaw(log, branch.id))
+  if (reply.status === "unknown" || (reply.status === "paused" && (reply.awaiting?.length ?? 0) > 0)) return
+  const as = branch.owner ? { principal: branch.owner } : {}
+  await submitOrRetry(
+    agent,
+    { sessionId: branch.parent, drafts: [branchReplyDraft(branch.id, reply)], ...as },
+    retryLater,
+  )
+}
+
+/** handler 的 onEvent：分支的 run 收尾（run_ended / run_paused）时投回 */
+function forkReplyHook(
+  agent: () => Submitter,
+  log: EventLog,
+  branchOf: (sessionId: string) => BranchRecord | undefined,
+  retryLater: RetryLater,
+): NonNullable<HandlerOptions["onEvent"]> {
+  return async (event, { sessionId }) => {
+    const branch = branchOf(sessionId)
+    if (branch === undefined) return
+    if (event.type === "core.run_ended" || event.type === "core.run_paused")
+      await deliverBranchReply(agent(), log, branch, retryLater)
+  }
+}
+
+/** 只在开机对每个登记过的分支调一次：先按此刻的结局投回，再交起步与追加消息，都有查重兜着 */
+async function recoverBranch(
+  agent: Submitter,
+  log: EventLog,
+  branch: BranchRecord,
+  retryLater: RetryLater,
+): Promise<void> {
+  await deliverBranchReply(agent, log, branch, retryLater)
+  const as = branch.owner ? { principal: branch.owner } : {}
+  await submitOrRetry(agent, { sessionId: branch.id, drafts: [], ...as }, retryLater)
+  const messages = forkMessagesOf(await readRaw(log, branch.parent), branch.id)
+  if (messages.length > 0)
+    await submitOrRetry(agent, { sessionId: branch.id, drafts: messages, wake: "always", ...as }, retryLater)
+}
+
+// Wiring it up (`saveBranch`, `branchOf`, `ownerOf` and `retryLater` are yours):
+const later: Submitter = { submit: (input) => agent.submit(input) }
+const agent = createAgent({
+  model,
+  store,
+  tools,
+  sockets: [...yourSockets, forks({ dispatch: forkDispatch(later, saveBranch, ownerOf, retryLater) })],
+  handler: { onEvent: forkReplyHook(() => agent, store.log, branchOf, retryLater) },
+})
+// on boot: for (const branch of await allBranches()) await recoverBranch(agent, store.log, branch, retryLater)
+```
+
+`agent` in `forkReplyHook` is a getter because the handler needs `onEvent` before it exists. Branches run, and replies are delivered, as the **session's owner** — from your own ownership table (`ownerOf`), not `d.principal`: a run resumed over HTTP by an approver runs as the approver, and using that principal would make the owner's own in-run deliveries 409. On Workers, pass `waitUntil` to `submit` (left out above). Things to know:
+
+- **Branch runs don't take a slot in your per-agent queue** — if your agent runs one turn at a time, that queue would serialize the branches. Register the branch under the agent and its main session so `sessions().canRead` and `authorizeSession` (watching a branch over HTTP) recognise it.
+- **When to deliver a reply:** not while the branch waits on someone (`awaiting` non-empty: an approval, a client tool, a sub-agent) — handle that and deliver when the branch ends again; every other outcome (done, error, handoff, a budget or host pause, a stop) right away. Don't decide by `reason`: a client-tool pause is also `"host"`. The default `wake: "auto"` delivers into a main session that is running, wakes one that finished or failed, and only records into one that was stopped, paused or handed off — the next run sees it, so a reply the model is waiting for is never lost.
+- **`fork_send` uses `wake: "always"`**: it is an instruction the main session's model just gave, so it wakes a branch the user stopped — as a new message after a stop would. It never wakes a branch waiting on an approval, and re-submitting an already-written message does not override a later stop.
+- **On boot, and only on boot,** call `recoverBranch` for every branch you registered: it delivers the reply first, then re-submits the start and the `fork_send` messages (`forkMessagesOf` rebuilds them from the main session's log exactly as they were dispatched). The order matters: waking first would start a new run, the branch would read as running, and the finished reply would never be delivered. If a branch's last run failed before any model output, re-submitting the start retries it — which is why this is a boot step, not a periodic sweep.
+- **Inside `dispatch` and `onEvent`, await `submit()` only** — never `written` or `done`, which wait for the slot to wind down, and the slot waits for its hooks and running tools. Hand `busy` and `written: false` to your retry-later path.
+- **Resume scanning:** a session with your branch-id shape that you never registered in `dispatch` is a branch the host never accepted — its task write failed (`forkTaskOf` is `undefined`; resumed without input it would redo the main session's turn, side effects included), or the run was stopped between writing the task and `dispatch`. Either way the model was told the branch did not start: discard it, don't resume it. In the wiring above `register` runs before `submit`, so a `submit` that throws leaves a registered branch the model was told failed; `recoverBranch` will start it on boot and its reply still arrives, naming the branch.
+- **The reply is `untrusted`**, written as `actor: "host"` with `provenance.source: "fork.reply"` and `ref: "<branch>#<seq>"`. Write these drafts only in-process (`runLoop` / `agent.run` input, your own `pullInput`, `agent.submit`): sent over HTTP, the server rebuilds them as the user's own message, dropping the untrusted marker and the source.
+- If the main session hands off, deciding whether to deliver to `toSessionId` is yours; `fork_send` does not work from the new session (the fork is not in its log). If the main session is itself an `asTool` sub-agent (run in-process, not in a handler slot), `submit` cannot deliver into it — use your own `pullInput`, or don't give sub-agents `forks()`.
+- A branch copies the main session's `budget_usage`, so `perception()` in a branch counts the main session's spend too; when you total usage per session, subtract events with `seq <= atSeq` (in `kind: "start"`). Branches share the agent's memory and workspace; parallel writes are kept apart by how the task is scoped, not by locks.
 
 ### Resident context that survives compaction
 

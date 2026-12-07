@@ -177,6 +177,9 @@ importers:
         specifier: workspace:*
         version: link:../core
     devDependencies:
+      '@reinsjs/server':
+        specifier: workspace:*
+        version: link:../server
       '@types/node':
         specifier: ^22.0.0
         version: 22.20.1

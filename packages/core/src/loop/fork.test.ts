@@ -3,10 +3,10 @@ import type { Event } from "../events/base.js"
 import type { CoreEvent, CoreEventOf } from "../events/core.js"
 import { InMemoryEventLog } from "../store/in-memory.js"
 import { callTool, ScriptedLowering, say, think } from "../testing/scripted-lowering.js"
-import { forkSession } from "./fork.js"
+import { forkPointOf, forkSession } from "./fork.js"
 import { runLoop } from "./run-loop.js"
 import { defineTool } from "./tools.js"
-import type { RunResult } from "./types.js"
+import type { RunResult, Socket } from "./types.js"
 
 const MODEL = { provider: "scripted", id: "scripted" }
 
@@ -180,5 +180,144 @@ describe("fork：任意 seq 分叉出新会话，两条会话独立演进", () =
     ).rejects.toMatchObject({
       code: "target_not_empty",
     })
+  })
+})
+
+describe("forkPointOf：本轮模型输出之前最后一条事件的 seq（异步分支 fork 方案第一节）", () => {
+  /** 原始行速写：只填 forkPointOf 看的字段 */
+  const raw = (seq: number, type: string, payload: unknown = {}): Event =>
+    ({
+      id: `e${seq}`,
+      sessionId: "s",
+      seq,
+      at: seq,
+      type,
+      schemaVersion: 1,
+      actor: "model",
+      trust: "model",
+      payload,
+    }) as Event
+  const call = (seq: number, id: string) =>
+    raw(seq, "core.tool_call", { toolCallId: id, name: "fork", args: {} })
+
+  it("单个调用：越过本轮输出取前一条", () => {
+    const t = [
+      raw(1, "core.tools_bound"),
+      raw(2, "core.user_message"),
+      call(3, "c1"),
+      raw(4, "core.tool_result", { toolCallId: "c1" }),
+    ]
+    expect(forkPointOf(t, "c1")).toBe(2)
+  })
+
+  it("同轮多个调用、本轮有 thinking 与 text：两个调用得到同一分叉点", () => {
+    const t = [
+      raw(1, "core.user_message"),
+      raw(2, "core.model_thinking"),
+      raw(3, "core.model_text"),
+      call(4, "a"),
+      call(5, "b"),
+      raw(6, "core.tool_result", { toolCallId: "a" }),
+    ]
+    expect(forkPointOf(t, "a")).toBe(1)
+    expect(forkPointOf(t, "b")).toBe(1)
+  })
+
+  it("同 id 多条取最后一条（落在后一轮）", () => {
+    const t = [
+      raw(1, "core.user_message"),
+      call(2, "c1"),
+      raw(3, "core.tool_result", { toolCallId: "c1" }),
+      raw(4, "core.budget_usage"),
+      call(5, "c1"),
+    ]
+    expect(forkPointOf(t, "c1")).toBe(4)
+  })
+
+  it("找不到调用、调用前没有事件 → undefined；非壳元素跳过", () => {
+    expect(forkPointOf([raw(1, "core.user_message")], "nope")).toBeUndefined()
+    expect(forkPointOf([raw(1, "core.model_text"), call(2, "c1")], "c1")).toBeUndefined()
+    const t = [
+      raw(1, "core.user_message"),
+      null,
+      { type: "core.tool_call" },
+      "x",
+      call(3, "c1"),
+    ] as unknown as Event[]
+    expect(forkPointOf(t, "c1")).toBe(1)
+  })
+
+  it("撞 id 被改写成 reins_…：按改写后的 id 找到它那一轮", async () => {
+    const log = new InMemoryEventLog()
+    await drain(
+      runLoop({
+        sessionId: "main",
+        log,
+        lowering: new ScriptedLowering([
+          { drafts: [callTool("c1", "add", { a: 1, b: 2 })] },
+          { drafts: [callTool("c1", "add", { a: 3, b: 4 })] },
+          { drafts: [say("好")] },
+        ]),
+        model: MODEL,
+        tools: [addTool],
+        input: "算",
+      }),
+    )
+    const t = await all(log, "main")
+    const calls = t.filter((e): e is CoreEventOf<"core.tool_call"> => e.type === "core.tool_call")
+    const rewritten = calls[1]?.payload.toolCallId ?? ""
+    expect(rewritten.startsWith("reins_")).toBe(true)
+    // 第二轮输出之前最后一条是第一轮的 budget_usage
+    const before = t[t.indexOf(calls[1] as CoreEvent) - 1]
+    expect(before?.type).toBe("core.budget_usage")
+    expect(forkPointOf(t, rewritten)).toBe(before?.seq)
+    expect(forkPointOf(t, "c1")).toBe(t[t.indexOf(calls[0] as CoreEvent) - 1]?.seq)
+  })
+
+  it("重试留下的 core.error(willRetry) 恰在分叉点；beforeModel 写的说明在分叉点内，afterModel 与工具阶段事件不在", async () => {
+    const log = new InMemoryEventLog()
+    let turns = 0
+    const notes: Socket = {
+      name: "notes",
+      beforeModel: (ctx) => {
+        if (turns++ === 0)
+          ctx.emit({ type: "core.system_note", actor: "system", payload: { text: "before" } })
+        return undefined
+      },
+      afterModel: (ctx) => {
+        ctx.emit({ type: "core.system_note", actor: "system", payload: { text: "after" } })
+      },
+    }
+    await drain(
+      runLoop({
+        sessionId: "main",
+        log,
+        lowering: new ScriptedLowering([
+          { drafts: [], throws: new Error("ECONNRESET") },
+          { drafts: [think("想"), callTool("c1", "add", { a: 1, b: 2 })] },
+          { drafts: [say("3")] },
+        ]),
+        model: MODEL,
+        tools: [addTool],
+        sockets: [notes],
+        retry: { sleep: async () => {} },
+        input: "算",
+      }),
+    )
+    const t = await all(log, "main")
+    expect(types(t).slice(0, 7)).toEqual([
+      "tools_bound",
+      "user_message",
+      "system_note",
+      "error",
+      "model_thinking",
+      "tool_call",
+      "system_note",
+    ])
+    expect(forkPointOf(t, "c1")).toBe(4)
+    // afterModel 的说明与工具结果都在调用之后
+    const at = t.findIndex((e) => e.type === "core.tool_call")
+    expect(t.slice(at + 1).some((e) => e.type === "core.system_note")).toBe(true)
+    expect(t.slice(at + 1).some((e) => e.type === "core.tool_result")).toBe(true)
   })
 })

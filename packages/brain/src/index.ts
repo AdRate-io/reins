@@ -15,6 +15,7 @@
  * - skills/：技能（S1）。SKILL.md 菜单进系统提示，skill_read 工具翻书，正文以 tool_result 进时间线；载体是任何 MemoryStore 的只读子集
  * - halt-on-failure/：同批前一个调用失败或挂起时拦下后面的（OnSet 建议 9）。只读 ctx.batch，opt-in
  * - stop-after/：调成功名单里的工具，本轮结束即以 done 收尾（OnSet 建议 10）。只读 ctx.batch，opt-in
+ * - forks/：异步分支（OPT-261203-1）。fork 把会话复制到本轮输出之前、写入任务、交宿主起分支 run；fork_send 追加消息；branchReplyOf / branchReplyDraft 把分支最后的回复投回主会话
  * - lazy-tools/：工具懒发现（D1）。`lazy: true` 的宿主工具只以菜单进系统提示，tool_find 取回完整 schema 后才进请求工具表；已取回集合从时间线重建
  * - shared/：memory 与 skills 共用的纯函数（根目录限定的路径规范化、带行号的文件视图）；halt-on-failure 与 stop-after 共用的 batchOf；自带工具的模块共用的撞名判定 own-tools
  *
@@ -23,6 +24,7 @@
 export * from "./approval/index.js"
 export * from "./budget/index.js"
 export * from "./compact/index.js"
+export * from "./forks/index.js"
 export * from "./halt-on-failure/index.js"
 export * from "./handoff/index.js"
 export * from "./lazy-tools/index.js"
