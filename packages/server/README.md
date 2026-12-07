@@ -244,6 +244,20 @@ Blob ids are never reused and bytes never change after `put`, so the response ca
 
 Keep the format check: `blobUsableBy` also accepts the session's own non-image blobs, such as spilled tool results, and sessions written before the image type allowlist (jpeg, png, gif, webp) may still reference an `image/svg+xml` blob. An SVG served from your origin and opened directly (a link, a new tab) runs its scripts with the viewer's credentials — for example an approver's, who could then be made to approve a pending call. Serve only raster formats from your origin, keep `nosniff` and the sandboxing `content-security-policy`, and if you must show SVGs, serve them from a separate domain that carries no credentials. With the default AG-UI encoding a client finds the ids in `metadata.reins.parts` of a user message or tool result (`@reinsjs/ui-agui`, "Images and other media").
 
+## Read-only handler
+
+A host that only replays history and streams runs started elsewhere does not need a model or a lowering. `createReadHandler` takes the store and the read-side options only:
+
+```ts
+import { createAgentHandler, createReadHandler, InMemoryRunRegistry } from "@reinsjs/server"
+
+const runs = new InMemoryRunRegistry()            // share it to see runs live
+const handler = createAgentHandler(agent, { runs, authorizeSession })
+export const GET = createReadHandler({ log: agent.log, registry: agent.registry, runs, authorizeSession })
+```
+
+`GET` behaves exactly as on `createAgentHandler` — same replay, same `end` frame with the resume state, same live tail when the session is held in a registry it shares (across instances, replay only; see below). Every other method answers `405` with `allow: GET`. Options: `log` (required), `registry` (give the one your agent uses when the session has `ext.*` events, or the replay ends in an `error` frame), `runs`, `encode` (raw events by default — pass `aguiEncoding()` when your clients expect what `createAgent` serves), `heartbeatMs`, `principal`, `authorizeSession` (called with `method: "GET"` and empty `decisions`; the same rules as above apply).
+
 ## Multiple instances
 
 The run registry is what turns a second `POST` on a busy session into `409`. The default `InMemoryRunRegistry` is a `Map` in this process, so **two instances behind a load balancer can both start a run on the same session**: the second one spends a model call and then fails with `seq_conflict` when it tries to append (the log stays correct — the seq check in the store is the last gate — but the call was wasted and the client sees an `error` frame instead of a clean `409`).

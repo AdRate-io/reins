@@ -30,6 +30,7 @@ import {
   type Event,
   type EventDraft,
   type EventLog,
+  type EventSchemaRegistry,
   isImageRef,
   isStopped,
   isSupportedImageMime,
@@ -73,12 +74,14 @@ import {
 import { encodeSseFrame, rawEncoder, SSE_HEADERS, SSE_HEARTBEAT } from "./sse.js"
 import type {
   AgentDefinition,
+  AgentHandler,
   AgentHandlerWithSubmit,
   AgentRequestBody,
   EventObserverInput,
   HandlerContext,
   HandlerOptions,
   QueuedResponse,
+  ReadHandlerOptions,
   SessionAuthzInput,
   SlotOrigin,
   StopResponse,
@@ -612,106 +615,24 @@ function mailboxFor(run: ActiveRun): Mailbox {
   return box
 }
 
-export function createAgentHandler(
-  definition: AgentDefinition,
-  options: HandlerOptions = {},
-): AgentHandlerWithSubmit {
-  const agent = withoutPerRunFields(definition)
-  const makeEncoder: StreamEncoderFactory = options.encode ?? (() => rawEncoder)
-  const deltas = options.deltas ?? true
-  const onDisconnect = options.onDisconnect ?? "continue"
-  const heartbeatMs = options.heartbeatMs ?? DEFAULT_HEARTBEAT_MS
-  const maxBodyBytes = resolveMaxBodyBytes(options.maxBodyBytes)
-  const newSessionId = options.newSessionId ?? (() => uuidv7())
-  const runs: RunRegistry = options.runs ?? new InMemoryRunRegistry()
-  const warn = options.warn ?? ((message: string) => console.warn(message))
-  const { log } = agent
-  // 补发与预校验读日志都经注册表升级（P9），与循环看到的形状一致；宿主有 ext.* 事件时在 definition 里给自己的注册表
-  const registry = agent.registry ?? createCoreRegistry()
-  /**
-   * 图片引用的预校验（媒体引用方案）：与循环同一个 `checkImageRefs`，直接收内容片段。没有图片引用时返回 ok、不读日志、不碰存储。
-   * 只把 BlobStore 抛的错包成 storage；读日志的失败（含注册表拒读）原样上抛。HTTP 与 submit 共用
-   */
-  async function imageRefProblem(
-    sessionId: string,
-    parts: readonly ContentPart[],
-  ): Promise<{ kind: "ok" } | { kind: "problem"; message: string } | { kind: "storage"; error: unknown }> {
-    if (!parts.some(isImageRef)) return { kind: "ok" }
-    const timeline = await readTimeline(log, sessionId, { registry })
-    let problem: string | undefined
-    try {
-      // 只读元信息（存储有 stat 时不下载字节）；最终裁决在循环里按 get 做，与发给厂商的字节同一次读取
-      problem = await checkImageRefs(parts, {
-        sessionId,
-        blobs: agent.blobs,
-        timeline,
-        cache: new Map(),
-        metaOnly: true,
-      })
-    } catch (error) {
-      return { kind: "storage", error }
-    }
-    return problem === undefined ? { kind: "ok" } : { kind: "problem", message: problem }
-  }
+/** 补发器的依赖：`createAgentHandler` 与 `createReadHandler` 各按自己的选项填，补发、实时推、鉴权只有这一份实现 */
+interface StreamerDeps {
+  log: EventLog
+  registry: EventSchemaRegistry
+  runs: RunRegistry
+  makeEncoder: StreamEncoderFactory
+  heartbeatMs: number
+  /** 只对发起者的流有意义；只读 handler 没有发起者，填什么都不生效 */
+  onDisconnect: "continue" | "abort"
+  authorizeSession: HandlerOptions["authorizeSession"]
+}
 
-  /**
-   * 图片引用的 HTTP 预校验：在 `deliver` 与 `runs.create` 之前做——不做的话片段数组形 input 只能拿到 200 + error 帧，
-   * 进行中投递会先回 202、再让正在跑的 run 以 error 结束。
-   * 不合规回 400（文案与循环四入口逐字相同，越权当不存在）；存储自己抛错回 503（不知道合不合规，不是客户端的错）。
-   * 读日志的失败照其它路径原样抛；循环内的校验保留为第二道。返回 undefined 即放行
-   */
-  async function rejectImageRefs(
-    sessionId: string,
-    input: LoopConfig["input"],
-  ): Promise<Response | undefined> {
-    const checked = await imageRefProblem(sessionId, inputParts(input))
-    if (checked.kind === "storage") {
-      warn(
-        `[reins/server] Checking image references failed (session ${sessionId}): ${messageOf(checked.error)}`,
-      )
-      return json(503, {
-        error: "storage_unavailable",
-        message: "could not read a referenced blob; try again later",
-      })
-    }
-    return checked.kind === "problem"
-      ? json(400, { error: "bad_request", message: checked.message })
-      : undefined
-  }
-
-  /**
-   * 进行中投递（midRunInput）：能入箱就回 202 / 429，不能（没有本进程的名额、信箱不收 HTTP、箱已关、名额已中止、
-   * 投递者不是发起人）返回 undefined，调用方落回普通路径——那里该 409 的照旧 409、名额恰好结束的起新 run。
-   * 信箱每个名额都有，所以必须显式判 `acceptsHttp`（名额发起方开了 midRunInput；submit 占的名额在第一次起 core run 时才配置）。
-   *
-   * **整个函数同步**：从 `runs.get` 到入箱之间有 await 的话，run 可能在空隙里结束，消息就入了一个已关的箱、回了 202 却必丢。
-   */
-  function deliver(
-    sessionId: string,
-    deliveryId: string,
-    draft: EventDraft,
-    principal: Principal | undefined,
-  ): Response | undefined {
-    const active = runs.get(sessionId)
-    if (active === undefined) return undefined
-    const box = mailboxes.get(active)
-    if (box === undefined || !box.acceptsHttp || box.closed || active.controller.signal.aborted)
-      return undefined
-    // 发起人校验：run 的 principal 起步时定死、工具拿到的是它；别的主事人的话不能以发起人身份被执行（匿名两边都是 undefined）
-    if (box.starterId !== principal?.id) return undefined
-    if (box.offer(deliveryId, draft) === "full") {
-      return json(
-        429,
-        {
-          error: "mailbox_full",
-          message: `the run in session ${sessionId} already holds ${MAILBOX_LIMIT} undelivered messages; retry after some are written`,
-        },
-        { [SESSION_HEADER]: sessionId },
-      )
-    }
-    const queued: QueuedResponse = { status: "queued", sessionId, deliveryId }
-    return json(202, queued, { [SESSION_HEADER]: sessionId })
-  }
+/**
+ * 补发 + 实时推 + 会话级鉴权 + GET 处理（OPT-261124-3 从 `createAgentHandler` 抽出）：GET 只读日志、挂本进程登记表里的名额，
+ * 用不到模型与降级层，所以只读 handler 与完整 handler 共用这一份，GET 行为两边逐字一致
+ */
+function createStreamer(deps: StreamerDeps) {
+  const { log, registry, runs, makeEncoder, heartbeatMs, onDisconnect } = deps
 
   /**
    * 补发结束时可交给客户端的续跑状态（AdRate 建议 8）：看**本流截至 endSeq 的最后一条 run 标记**，是带状态的 run_paused 就给。
@@ -923,10 +844,10 @@ export function createAgentHandler(
    * 拒绝一律 404 而不是 403：403 等于确认"这条会话存在，只是你不能看"（与 blob 授权同一规则）。
    */
   async function denyBySessionAuthz(input: SessionAuthzInput): Promise<Response | undefined> {
-    if (options.authorizeSession === undefined) return undefined
+    if (deps.authorizeSession === undefined) return undefined
     let allowed: boolean | undefined
     try {
-      allowed = await options.authorizeSession(input)
+      allowed = await deps.authorizeSession(input)
     } catch (err) {
       if (err instanceof Response) return err
       throw err
@@ -966,6 +887,120 @@ export function createAgentHandler(
       starter: false,
     })
   }
+
+  return { openStream, denyBySessionAuthz, handleGet }
+}
+
+export function createAgentHandler(
+  definition: AgentDefinition,
+  options: HandlerOptions = {},
+): AgentHandlerWithSubmit {
+  const agent = withoutPerRunFields(definition)
+  const makeEncoder: StreamEncoderFactory = options.encode ?? (() => rawEncoder)
+  const deltas = options.deltas ?? true
+  const onDisconnect = options.onDisconnect ?? "continue"
+  const heartbeatMs = options.heartbeatMs ?? DEFAULT_HEARTBEAT_MS
+  const maxBodyBytes = resolveMaxBodyBytes(options.maxBodyBytes)
+  const newSessionId = options.newSessionId ?? (() => uuidv7())
+  const runs: RunRegistry = options.runs ?? new InMemoryRunRegistry()
+  const warn = options.warn ?? ((message: string) => console.warn(message))
+  const { log } = agent
+  // 补发与预校验读日志都经注册表升级（P9），与循环看到的形状一致；宿主有 ext.* 事件时在 definition 里给自己的注册表
+  const registry = agent.registry ?? createCoreRegistry()
+  /**
+   * 图片引用的预校验（媒体引用方案）：与循环同一个 `checkImageRefs`，直接收内容片段。没有图片引用时返回 ok、不读日志、不碰存储。
+   * 只把 BlobStore 抛的错包成 storage；读日志的失败（含注册表拒读）原样上抛。HTTP 与 submit 共用
+   */
+  async function imageRefProblem(
+    sessionId: string,
+    parts: readonly ContentPart[],
+  ): Promise<{ kind: "ok" } | { kind: "problem"; message: string } | { kind: "storage"; error: unknown }> {
+    if (!parts.some(isImageRef)) return { kind: "ok" }
+    const timeline = await readTimeline(log, sessionId, { registry })
+    let problem: string | undefined
+    try {
+      // 只读元信息（存储有 stat 时不下载字节）；最终裁决在循环里按 get 做，与发给厂商的字节同一次读取
+      problem = await checkImageRefs(parts, {
+        sessionId,
+        blobs: agent.blobs,
+        timeline,
+        cache: new Map(),
+        metaOnly: true,
+      })
+    } catch (error) {
+      return { kind: "storage", error }
+    }
+    return problem === undefined ? { kind: "ok" } : { kind: "problem", message: problem }
+  }
+
+  /**
+   * 图片引用的 HTTP 预校验：在 `deliver` 与 `runs.create` 之前做——不做的话片段数组形 input 只能拿到 200 + error 帧，
+   * 进行中投递会先回 202、再让正在跑的 run 以 error 结束。
+   * 不合规回 400（文案与循环四入口逐字相同，越权当不存在）；存储自己抛错回 503（不知道合不合规，不是客户端的错）。
+   * 读日志的失败照其它路径原样抛；循环内的校验保留为第二道。返回 undefined 即放行
+   */
+  async function rejectImageRefs(
+    sessionId: string,
+    input: LoopConfig["input"],
+  ): Promise<Response | undefined> {
+    const checked = await imageRefProblem(sessionId, inputParts(input))
+    if (checked.kind === "storage") {
+      warn(
+        `[reins/server] Checking image references failed (session ${sessionId}): ${messageOf(checked.error)}`,
+      )
+      return json(503, {
+        error: "storage_unavailable",
+        message: "could not read a referenced blob; try again later",
+      })
+    }
+    return checked.kind === "problem"
+      ? json(400, { error: "bad_request", message: checked.message })
+      : undefined
+  }
+
+  /**
+   * 进行中投递（midRunInput）：能入箱就回 202 / 429，不能（没有本进程的名额、信箱不收 HTTP、箱已关、名额已中止、
+   * 投递者不是发起人）返回 undefined，调用方落回普通路径——那里该 409 的照旧 409、名额恰好结束的起新 run。
+   * 信箱每个名额都有，所以必须显式判 `acceptsHttp`（名额发起方开了 midRunInput；submit 占的名额在第一次起 core run 时才配置）。
+   *
+   * **整个函数同步**：从 `runs.get` 到入箱之间有 await 的话，run 可能在空隙里结束，消息就入了一个已关的箱、回了 202 却必丢。
+   */
+  function deliver(
+    sessionId: string,
+    deliveryId: string,
+    draft: EventDraft,
+    principal: Principal | undefined,
+  ): Response | undefined {
+    const active = runs.get(sessionId)
+    if (active === undefined) return undefined
+    const box = mailboxes.get(active)
+    if (box === undefined || !box.acceptsHttp || box.closed || active.controller.signal.aborted)
+      return undefined
+    // 发起人校验：run 的 principal 起步时定死、工具拿到的是它；别的主事人的话不能以发起人身份被执行（匿名两边都是 undefined）
+    if (box.starterId !== principal?.id) return undefined
+    if (box.offer(deliveryId, draft) === "full") {
+      return json(
+        429,
+        {
+          error: "mailbox_full",
+          message: `the run in session ${sessionId} already holds ${MAILBOX_LIMIT} undelivered messages; retry after some are written`,
+        },
+        { [SESSION_HEADER]: sessionId },
+      )
+    }
+    const queued: QueuedResponse = { status: "queued", sessionId, deliveryId }
+    return json(202, queued, { [SESSION_HEADER]: sessionId })
+  }
+
+  const { openStream, denyBySessionAuthz, handleGet } = createStreamer({
+    log,
+    registry,
+    runs,
+    makeEncoder,
+    heartbeatMs,
+    onDisconnect,
+    authorizeSession: options.authorizeSession,
+  })
 
   async function handlePost(
     request: Request,
@@ -1644,13 +1679,9 @@ export function createAgentHandler(
   }
 
   const handle = async (request: Request, ctx?: HandlerContext): Promise<Response> => {
-    let principal: Principal | undefined
-    try {
-      principal = await options.principal?.(request)
-    } catch (err) {
-      if (err instanceof Response) return err
-      throw err
-    }
+    const resolved = await resolvePrincipal(options.principal, request)
+    if (resolved instanceof Response) return resolved
+    const { principal } = resolved
     const url = new URL(request.url)
     if (request.method === "GET") return handleGet(request, url, principal)
     if (request.method === "POST") return handlePost(request, ctx, principal)
@@ -1661,6 +1692,48 @@ export function createAgentHandler(
     )
   }
   return Object.assign(handle, { submit: (input: SubmitInput) => submit(input) })
+}
+
+/**
+ * 只读 handler（OPT-261124-3）：只做 GET 补发与实时推，不起 run、不收投递，所以不要模型与降级层。
+ *
+ * GET 的行为与 `createAgentHandler` 逐字一致（同一个 `createStreamer`）；其它方法一律 405（`allow: GET`）——
+ * 类型上就说清"这个 handler 不能起 run"，不给完整 handler 的 POST 路径加"缺模型"分支。
+ * 要接实时推：与起 run 的 handler 共用同一个 `runs`（本进程登记表，或多实例的 `leasedRunRegistry`——跨实例只补发）
+ */
+export function createReadHandler(options: ReadHandlerOptions): AgentHandler {
+  // 构造期校验：漏传 log 时每个 GET 都会在读日志时 500，不如当场说清
+  const log = (options as Partial<ReadHandlerOptions> | undefined)?.log
+  if (typeof log?.read !== "function" || typeof log.tail !== "function")
+    throw new TypeError(`log must be an EventLog, got ${describeValue(log)}`)
+  const { handleGet } = createStreamer({
+    log,
+    registry: options.registry ?? createCoreRegistry(),
+    runs: options.runs ?? new InMemoryRunRegistry(),
+    makeEncoder: options.encode ?? (() => rawEncoder),
+    heartbeatMs: options.heartbeatMs ?? DEFAULT_HEARTBEAT_MS,
+    onDisconnect: "continue",
+    authorizeSession: options.authorizeSession,
+  })
+  return async (request: Request): Promise<Response> => {
+    const resolved = await resolvePrincipal(options.principal, request)
+    if (resolved instanceof Response) return resolved
+    if (request.method === "GET") return handleGet(request, new URL(request.url), resolved.principal)
+    return json(405, { error: "method_not_allowed", message: "only GET is accepted" }, { allow: "GET" })
+  }
+}
+
+/** 跑 `principal` 钩子：钩子 throw 的 Response 原样回给客户端（两个 handler 同一口径），其它异常上抛 */
+async function resolvePrincipal(
+  hook: HandlerOptions["principal"],
+  request: Request,
+): Promise<{ principal: Principal | undefined } | Response> {
+  try {
+    return { principal: await hook?.(request) }
+  } catch (err) {
+    if (err instanceof Response) return err
+    throw err
+  }
 }
 
 /**

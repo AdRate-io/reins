@@ -368,3 +368,16 @@ export interface HandlerOptions {
    */
   warn?: (message: string) => void
 }
+
+// ---- 只读 handler ----
+
+/**
+ * `createReadHandler` 的选项（OPT-261124-3）：只做 GET 补发与实时推的宿主用不到模型与降级层，不必为凑 `AgentDefinition`
+ * 造一个连不出去的占位模型。字段与 `AgentDefinition` / `HandlerOptions` 同名同义：
+ * - `log` / `registry`：与起 run 的 agent 用同一个存储与注册表（有 ext.* 事件时注册表必须给，否则补发读到它们即报错）
+ * - `runs`：要接实时推就与起 run 的 handler 共用同一个登记表；不给则只补发、以 end 帧收尾
+ * - `encode`：与起 run 的 handler 保持同一种编码（总包 `createAgent` 缺省 AG-UI，这里缺省 `rawEncoder`，要自己传 `aguiEncoding()`）
+ * - `authorizeSession` 收到的 `method` 恒为 "GET"、`decisions` 恒为空数组
+ */
+export type ReadHandlerOptions = Pick<AgentDefinition, "log" | "registry"> &
+  Pick<HandlerOptions, "encode" | "heartbeatMs" | "principal" | "authorizeSession" | "runs">
