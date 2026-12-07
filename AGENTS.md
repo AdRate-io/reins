@@ -135,7 +135,7 @@
                           └── @reinsjs/tools-mcp（MCP 服务器 → 一个 Socket；/node 有 stdio）
 ```
 
-脑子十四个模块：perception / compact / pins / spill / budget / approval 推荐默认；memory / handoff 不默认；skills / lazy-tools / halt-on-failure / stop-after / sessions / forks opt-in（缺省依据见全景图「核心设计决策」）。宿主：AdRate（投放工具，dogfood，经官方 CLI 与 TikTok MCP）、OnSet（多角色长期会话）、Staffcraft（Agent 当同事，规划中）。版本以各包 `package.json` / `CHANGELOG.md` 为准；最近一次发版：2026-11-30（tag `v0.25.0`，core 0.19.0 / server 0.12.0 / lowering-fetch 0.10.0 / agent 0.9.0）。
+脑子十四个模块：perception / compact / pins / spill / budget / approval 推荐默认；memory / handoff 不默认；skills / lazy-tools / halt-on-failure / stop-after / sessions / forks opt-in（缺省依据见全景图「核心设计决策」）。宿主：AdRate（投放工具，dogfood，经官方 CLI 与 TikTok MCP）、OnSet（多角色长期会话）、Staffcraft（Agent 当同事，规划中）。版本以各包 `package.json` / `CHANGELOG.md` 为准；最近一次发版：2026-12-08（tag `v0.26.0`，core 0.20.0 / brain 0.13.0 / server 0.13.0 / agent 0.10.0 / ui-agui 0.9.0）。
 
 ## 技术栈
 

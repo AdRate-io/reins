@@ -1,5 +1,15 @@
 # @reinsjs/tools-mcp
 
+## 0.5.2
+
+### Patch Changes
+
+- Updated dependencies [9106225]
+- Updated dependencies [5af71a5]
+- Updated dependencies [bb17775]
+- Updated dependencies [edb1675]
+  - @reinsjs/core@0.20.0
+
 ## 0.5.1
 
 ### Patch Changes

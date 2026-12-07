@@ -1,8 +1,0 @@
----
-"@reinsjs/core": minor
-"@reinsjs/brain": minor
----
-
-core: `forkPointOf(timeline, toolCallId)` returns the seq of the last event before the model turn that made that call — where to fork a session so the branch has everything the model saw but not the call itself or the other calls of that turn. Takes raw rows as `EventLog.read` yields them; relies on a turn's model output being contiguous in the log, which `runLoop` guarantees.
-
-brain: new opt-in module `forks({ dispatch })` lets the model hand a task to a branch of itself that works in parallel. `fork({ task })` copies the session up to `forkPointOf`, writes the task into the branch (`actor: "model"`, `provenance.source: "fork.task"`) and asks your `dispatch` to start a run on it; `fork_send({ branch, message })` asks `dispatch` to deliver more instructions to a branch this session started. You run branches (same agent definition, same `EventLog` / `BlobStore` / registry) and deliver the branch's final reply back with `branchReplyOf` + `branchReplyDraft` — an `untrusted` `user_message` with `provenance: { source: "fork.reply", ref: "<branch>#<seq>" }` — through in-process input only (`runLoop` / `agent.run`, `pullInput`, `agent.submit`): sent over HTTP it would be rebuilt as the user's own message. `dispatch` must be idempotent by `deliveryId` (both tools are replayable). `forkMessagesOf` rebuilds the `fork_send` messages from the main session's log for recovery after a crash, and `forkTaskOf` tells a branch from other sessions. Branches cannot fork; the TanStack AI adapter path is refused at run time. The README has the full host wiring for `createAgent` / the server handler.

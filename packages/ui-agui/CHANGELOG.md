@@ -1,5 +1,37 @@
 # @reinsjs/ui-agui
 
+## 0.9.0
+
+### Minor Changes
+
+- edb1675: agent: `asTool` records the task it writes into a child session as the parent model's words — `actor: "model"` (trust `model`) with `provenance: { source: SUBAGENT_TASK_SOURCE, ref: parentSessionId }` — instead of a user message from the user. `SUBAGENT_TASK_SOURCE` (`"subagent.task"`) is exported. What the child model sees is unchanged (lowerings only look at `trust: "untrusted"`); existing child sessions are not rewritten.
+
+  ui-agui: a user message not written by the user carries `metadata.reins.actor` (`"model"`, `"host"`, …) on its `TEXT_MESSAGE_START` and `TEXT_MESSAGE_END` frames. Messages from the user, including everything that arrives over HTTP, carry no `actor` and their frames are unchanged. If your client posts back the latest user message as `input`, skip messages that carry `actor`.
+
+### Patch Changes
+
+- bb17775: server: `handler.submit({ sessionId, drafts, wake?, principal?, request?, waitUntil? })` — in-process delivery for hosts behind the handler. Your drafts (`core.user_message`, `core.system_note`, `ext.*`) keep the shell fields you give them, take the same run slot, lease and `onEvent` as HTTP runs, and reach a run already going before its next model call. Each draft needs `provenance: { source, ref }`; that identity is checked against the target session's timeline while the session is held, so resubmitting is safe. Outcomes: `queued` (with `written`), `started` (with `written` and `done`), `recorded`, `busy` (`other_instance` / `unavailable`). `wake` (`"auto"` default, `"always"`, `"never"`) decides whether a run starts; a session waiting for approval, a client tool or a sub-agent is never woken, and a stop always wins. Drafts left in the mailbox when a run ends start a follow-up run in the same slot or are written without a run — they are not dropped (HTTP mid-run messages still are). New exports: `SubmitInput`, `SubmitOutcome`, `WakePolicy`, `SlotOrigin`, `AgentHandlerWithSubmit`, `IN_PROCESS_REQUEST_URL`. See "In-process delivery" in the server README.
+
+  agent: `Agent.submit` forwards to the handler's `submit`.
+
+  core: `checkPulledDrafts(value, registry, label?)` is exported; `PullInputContext` has `timeline` (the session as read for this turn, before the pull); new `lastModelOutputSeq` and `needsTurn`; `draftShellProblem` is exported, and `input` / `pullInput` drafts now have their shell fields checked (`trust`, `parentId`, `provenance`, `replay`) with the same rules the log applies on read — a bad value used to be written and then make every later read of the session fail.
+
+  Compatibility:
+
+  - Compile time: `Agent.submit` and `EventObserverInput.origin` are required — a hand-built `Agent` object (including one passed to `asTool`) or a hand-written `EventObserverInput` literal no longer compiles. `PullInputContext` gained `timeline`: literals you build yourself (for example in tests calling your own `pullInput`) need it, and tests asserting the callback argument with deep equality must change. `RunSignal` has a new `{ kind: "end" }` and `ActiveRun.drive` accepts a generator that returns `undefined`: add a branch if you switch over `RunSignal.kind`.
+  - Server behaviour: a replay `end` frame now carries the resume `state` when the last run marker is a paused run, even if messages written outside a run follow it. Every POST run (and the stop clean-up) now has a `pullInput` installed; the only visible difference is that an abort landing exactly in the pull gap pauses at the start of the turn, writing slightly less. Once a `submit` has touched a session, a live stream may end with an `end` frame (AG-UI: `RUN_FINISHED` with `replayed`), the starter's stream ends with the last run's result, and that `result` frame's `lastSeq` can be lower than the last event on the stream. `onDisconnect: "abort"` only aborts while the client's own run is going. Stop: an idle session that started a run and never finished (interrupted, no pending calls) now answers `stopping` and records `run_paused(stopped)` (it used to answer `idle`); a stop that runs into a session just taken by `submit` stops it; a stop that runs into another instance's lease or an HTTP run keeps the old answer (`idle` without pending calls, `409` with them). One held session may run several times, reusing Sockets and tools built per request — reset per-run state when a run starts. A throwing `waitUntil` is now only reported through `warn`; `onEvent` failures are reported once per held session; a run that throws is also reported through `warn`.
+  - Core: drafts with a malformed shell field are now rejected (`RangeError` at start, `error(input)` mid-run).
+
+  ui-agui: documentation and comments only — a live stream can also end with `RUN_FINISHED` (`replayed`), and the replay `state` follows the last run marker.
+
+- Updated dependencies [9106225]
+- Updated dependencies [5af71a5]
+- Updated dependencies [bb17775]
+- Updated dependencies [9ad7cd6]
+- Updated dependencies [edb1675]
+  - @reinsjs/core@0.20.0
+  - @reinsjs/server@0.13.0
+
 ## 0.8.2
 
 ### Patch Changes
