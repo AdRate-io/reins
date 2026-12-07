@@ -1392,11 +1392,11 @@ AdRate 前端按 AG-UI 帧建会话时间线。用户发了图之后：
 
 ## reins 告知：`memory({ index })` 内置记忆索引，A14 自建版可以换掉
 
-### reins 回复（2026-12-04，待随下一版发布）
+### reins 回复（2026-12-04，随 v0.26.0 发布，待发布）
 
 你们 A14 的做法（会话开头与每次整理后注入记忆索引；短文件全文、长文件首行；索引由系统生成，不让模型维护）我们做进了 brain。起因是新宿主 staffcraft 也要同一件事，加上 OnSet 的"全剧参考索引"，这已经是同一模式的第三份。reins 来做有两件事是宿主做不好的：一是索引要和 memory 工具读同一个 namespace、同一套键映射，宿主自拼就有两份真源（你们现在是 `agentMemoryKeyPrefix` 与 `memory({ namespace })` 各算一遍）；二是规则要跟着换。
 
-**需要升级的包**：只有 brain（预计 0.13.0，版本号以发布为准；core 不变）。不开 `index` 时 memory 的工具、规则、行为逐字不变，升级本身零影响。
+**需要升级的包**：brain 0.13.0。本版同时发了 core 0.20.0 等其它包，一起升级的写法见文末「v0.26.0 升级须知」。不开 `index` 时 memory 的工具、规则、行为逐字不变，升级本身零影响。
 
 **你们 A14 里绕开的快照问题已修**：快照返回空时以前每轮都重取，段中途第一次写下的记忆会被当快照注入。现在空结果在每个 run 起点最多重取一次（踩坑 57）。你们的"快照从不返回空"保留也无害。
 
@@ -1434,3 +1434,34 @@ memory({
 - 按上面的写法换成内置版，删掉自建快照，跑一遍你们的 eval（含 `memory-index-applied`）。
 - 拿一个已有自建索引的老会话发消息、再触发一次整理，确认整理后视图里只剩一份索引。
 - 空记忆用户新开会话，确认整个会话只有一条"目录是空的"。
+
+# v0.26.0 升级须知（2026-12-08，reins 主动告知）
+
+## reins 告知：本版会影响 AdRate 的行为变化
+
+### reins 回复（2026-12-08，待发布）
+
+本版主要是给 Staffcraft 做的新能力（查自己的会话、进程内投递、异步分支），外加上面的记忆索引。按你们的接法（`createAgent` + handler + store-pg + 共用租约登记表 + TikTok MCP + DeepSeek）逐条对过，**不改代码就能升级**；下面是你们会看到的变化。编译期的破坏性变更（手写 `Agent` 对象要带 `submit`、手写 `EventObserverInput` 要带 `origin`）对照了你们 `c06b7d4e` 的源码，没有命中。
+
+**需要升级的包**：core 0.20.0、brain 0.13.0、agent 0.10.0（server 0.13.0、ui-agui 0.9.0 随它来），随依赖出补丁的 lowering-fetch 0.10.1、store-pg 0.6.3、tools-mcp 0.5.2、eval 0.5.2。你们 `package.json` 里 core 是精确的 `0.19.0`、agent 是 `~0.9.0`，这两处要手改；升级后锁文件里应只有一份 core 0.20.0。
+
+**行为变化**
+
+1. **停止的应答多了一种情况。** 会话空闲，但最后一个 run 起了头却没收尾（进程在跑的时候死了、部署重启），以前点停止回 `idle`，现在回 `stopping`，并起一次不问模型的收尾 run，记一条 `run_paused(stopped)`。你们的 `stop()` 拿到 `stopping` 且没挂流时会 GET 挂上去，正好收到这次收尾的结局，不用改。撞上别的实例的租约时照旧：没有待执行调用回 `idle`，有则 409。
+2. **HTTP 运行中插话的语义没变。** 名额结束时没被拉走的 HTTP 投递仍然丢弃，你们发件箱按结局分流的逻辑照旧成立。现在每个 POST run 都装了拉取回调，唯一可见的差别是：中止恰好落在拉取那一刻时，在这一轮开头就暂停，日志少写几条。
+3. **内置规则措辞改了**（compact、pins、approval 的规则，以及每轮的感知说明）。规则在系统提示里，**升级后已有会话的下一次请求会整段少命中一次缓存**，之后恢复；感知说明排在请求末尾，不影响缓存。改动只是措辞：机械裁剪统一叫 cut，"整理前先看 pins"的提醒只留在 pins 规则里，审批规则加了标题。你们 memory 用自己的 `AGENT_MEMORY_RULES`，这部分不受影响。升级前停在审批上的会话照常能续跑：续跑校验比的是模型与待执行工具，系统提示变了放行。
+4. **问模型前多了一次中止检查。** beforeModel 钩子期间被中止，这一轮不再调降级层。lowering-fetch 本来就不会发出请求，差别只在暂停说明：丢租约、断线这类非停止中止落在这个窗口时，写的是 "host aborted before the model request"，以前是 "host aborted the model request"。用户点停止仍是 "stopped by the user"。
+5. **`onEvent` 出错按名额告警一次**（以前按 run），宿主 `waitUntil` 同步抛错只告警、不再冒出。钩子入参多了 `origin`（`"http"` / `"submit"`），你们可以不看。
+6. **AG-UI 用户消息可能带 `metadata.reins.actor`**：只有不是用户本人写的消息才带（asTool 子代理任务、宿主经 `submit` 写的）。你们的会话里没有这类消息（HTTP 进来的都记成用户本人），所以帧不变。以后若用 `submit` 往会话里写东西，`retryLastMessage` 找"最后一条用户消息"时请跳过带 `actor` 的。
+
+**新增、可选**（不用不影响）
+- `agent.submit({ sessionId, drafts, wake })`：宿主代码把自己标好身份的消息递进会话。会话正在跑就递进这一轮，空闲时按 `wake` 决定起不起 run，走同一套名额、租约与 `onEvent`。你们的 BullMQ 定时任务现在是在进程内构造 Request 调 handler，可以不改；想省掉伪造的 Request 再看 server README「In-process delivery」。
+- `createReadHandler({ log, runs, ... })`：只做 GET 补发与实时推的 handler，不要模型。
+- `transcriptOf` / `sessions()`：Agent 翻读自己的旧会话。`forks()`：异步分支。都是 opt-in。
+
+**验证**：机制全部假模型，`pnpm check` 全绿。真模型（DeepSeek `deepseek-flash` 与 `claude-sonnet-5-5`）：查自己的会话 30/30、异步分支 34/36（`spikes/sessions-live/`、`spikes/forks-live/`，约 $0.9）；记忆索引两族两档 5/5（见上节）。每项改动都经过独立审查，审出的问题已修复并补了用例。
+
+**请核实**（测试服）：
+- 升级后跑一遍你们的 16 条验收夹具。
+- 起一个 run，执行中重启进程，回到页面点停止：应回 `stopping`，页面收到结局后恢复可输入。
+- 看一眼升级后老会话的缓存命中：下一次请求少命中一次、之后恢复，即符合预期。
