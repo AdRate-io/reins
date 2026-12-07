@@ -45,11 +45,12 @@ const agent = createAgent({
 | `skills()` | [Agent Skills](https://agentskills.io) with progressive disclosure: the system prompt carries only a menu (each `SKILL.md`'s `name` + `description`); the model reads a skill, or one of its supporting files, with `skill_read({ name, path?, range? })`, and the text lands in the timeline as a `tool_result` — so compaction, `recall` and spill apply to it unchanged. Skills are host-authored, so `skill_read` results are trusted like the system prompt (no `<untrusted>` marker). Skills that fail the spec (bad `name`, missing `description`) are skipped with one warning; no `source`, no valid skill, or a tool already named `skill_read` (from the host or a socket registered before `skills()`, such as an MCP server; see [Tool name clashes](#tool-name-clashes)) means nothing is registered (one warning). **Opt-in**: give it a `source`. | a `SkillSource` — the read-only half of any `MemoryStore` (see below), `fsSkillSource(dir)` from `@reinsjs/brain/node` for a folder of `<name>/SKILL.md`, or `inlineSkills({ "code-review": "---\nname: code-review\ndescription: How we review PRs.\n---\n\n1. …" })` for bundled strings (Workers) — the object key must equal the frontmatter `name` |
 | `lazyTools()` | Tool discovery for large tool tables — the consumer of `Tool.lazy`. Tools marked `lazy: true` appear in the system prompt only as a menu (`name: one-line summary`, first line of the description by default); the model loads the ones a task needs with `tool_find({ names })`, which returns each tool's full description and input schema, and from the next turn on those tools are in the request's tool list. Which tools are loaded is rebuilt from the timeline (the `tool_find` calls and their non-error results), so pause / resume, later runs on the same session and process restarts agree. Calling a listed-but-unloaded tool is blocked with a pointer to `tool_find`. The menu is built from the tools bound *before* this socket — the host's and those of sockets registered earlier, e.g. `mcpTools({ override: (t, info) => info.annotations?.readOnlyHint ? { ...t, lazy: true } : false })` — so register `lazyTools()` after every socket whose tools it should hide, and before `approval()` (which stays last): sockets are asked in order and the first to block or defer decides, so behind `approval()` an unloaded tool would go to a human, or be reported unknown, instead of being pointed at `tool_find`. `lazy` tools from later sockets are never hidden, one warning names them. No `lazy` tool bound before it, or a tool already named `tool_find`: nothing registered, one warning. **Opt-in**: install it. | `summarize(tool)` to replace the default summary, `summaryChars` (160), `maxPerCall` (20), `rules`, `warn`; `groups` / `groupOf` / `collapsed` to fold groups of tools into one menu line each (see [Folding tool groups](#folding-tool-groups)) |
 | `haltOnFailure()` | Models put several calls in one reply to save round trips, and the order is often a dependency: update the item, *then* tell the team it is ready. The model cannot make the second call conditional on the first — it does not see results inside one reply. With this module, once a call in the batch has failed (or is still waiting for approval or a client result), the calls after it are not run: each gets an error result naming the earlier call and asking the model to handle it first. Tool call ids stay one-to-one, nothing is executed, nothing counts toward the `toolCalls` budget. `counts(result)` picks which failures matter, `applies(call, tool)` which later calls to hold back (e.g. let `risk: "low"` reads run). Register it **first**. **Opt-in.** | nothing |
+| `sessions({ source })` | Lets a long-lived agent look back at its own past sessions: `session_list` lists them (your `source.list` decides which and in what order), `session_read` pages through one as a transcript (core `transcriptOf` rendered by `renderTranscript`; tool calls show the `seq` of their results), `session_recall` returns one user message, reply, tool result or handoff summary verbatim by its `seq` (a spilled result is read from the `BlobStore`; media is replaced by a placeholder). `source.canRead` must return literally `true` for any session other than the current one; anything else — including a throw — reads as "no such session". All three results are `untrusted`: what the model reads is a record of past work, not instructions. `pageChars` (8000) bounds every page and recalled chunk, `listLimit` (20) the list. **Opt-in.** | a `SessionSource` (`list` and `canRead`, see below); the sessions must live in the same `EventLog` |
 | `stopAfter({ tools })` | Ends the run (`done`) at the end of a turn in which the model successfully called one of `tools` — a wrap-up tool such as `end_run({ note })` placed in the same reply as the last actions, which saves the extra request for a closing message. It does not stop if anything in that batch failed or is still pending (the model sees the failure next turn), and a call left over from a paused run does not end a resumed run that brought new user input. Register it **after `handoff()` and before `compact()` / `budget()`**: the first socket with an opinion decides the turn. **Opt-in.** | nothing |
 
 ### Tool name clashes
 
-`compact()` (`compact`, `recall`), `spill()` (`fetch_blob`), `pins()` (`pin`), `handoff()`, `memory()`, `skills()` (`skill_read`) and `lazyTools()` (`tool_find`) bring their own tools, and their rules and hooks refer to them by name. When a tool of the same name is already bound before the module — a host tool, or a tool from a socket registered earlier, such as an MCP server — the loop keeps the first one, so the module's rules would send the model to someone else's tool (a spilled result fetched from an MCP server, a successful MCP `handoff` call ending the session). Instead the module registers nothing for that run, its hooks stay idle, and it warns once (each of these modules takes a `warn` option): `spill()` then stops spilling, as without a `BlobStore`; `pins()` keeps the host's pins and drops only the `pin` tool, as with `tool: false`. Passing the module's own tool object in the host's `tools` is not a clash, and neither is a `beforeModel` patch that copies the tool table (`ctx.tools.map((t) => ({ ...t }))`): a copy that keeps the same `execute` function still counts as the module's tool. A same-name tool with a different or wrapped `execute` does not, and the module's hooks stay idle for it. To keep both tools, rename the other one — `mcpTools({ prefix })` does that for an MCP server — or register the MCP socket after these modules (its clashing tool is then the one dropped, and `@reinsjs/tools-mcp` warns).
+`compact()` (`compact`, `recall`), `spill()` (`fetch_blob`), `pins()` (`pin`), `handoff()`, `memory()`, `skills()` (`skill_read`), `lazyTools()` (`tool_find`) and `sessions()` (`session_list`, `session_read`, `session_recall`) bring their own tools, and their rules and hooks refer to them by name. When a tool of the same name is already bound before the module — a host tool, or a tool from a socket registered earlier, such as an MCP server — the loop keeps the first one, so the module's rules would send the model to someone else's tool (a spilled result fetched from an MCP server, a successful MCP `handoff` call ending the session). Instead the module registers nothing for that run, its hooks stay idle, and it warns once (each of these modules takes a `warn` option): `spill()` then stops spilling, as without a `BlobStore`; `pins()` keeps the host's pins and drops only the `pin` tool, as with `tool: false`. Passing the module's own tool object in the host's `tools` is not a clash, and neither is a `beforeModel` patch that copies the tool table (`ctx.tools.map((t) => ({ ...t }))`): a copy that keeps the same `execute` function still counts as the module's tool. A same-name tool with a different or wrapped `execute` does not, and the module's hooks stay idle for it. To keep both tools, rename the other one — `mcpTools({ prefix })` does that for an MCP server — or register the MCP socket after these modules (its clashing tool is then the one dropped, and `@reinsjs/tools-mcp` warns).
 
 ### Act, then announce
 
@@ -121,6 +122,50 @@ async function rememberLines(log: EventLog, sessionId: string, principalId: stri
 - With no folded group in a run (no `groups`, `collapsed` empty, or the folded groups have no tools this run) the system prompt and `tool_find`'s description, schema and messages are exactly what they are without groups, so the prompt cache and `configHash` do not change. Changing the folded set changes the system prompt once; a paused run still resumes, unless `tool_find` itself is one of the pending calls and the run switches between having folded groups and not (its schema differs, so the resume is refused as configuration drift).
 - A listing stays in the conversation, as every tool result does, until `compact()` folds it away; the menu line is still there and the model can list the group again or `recall` the listing. The saving is in sessions that never touch the folded line.
 - On Anthropic's native path (`capabilities.deferredTools`), a `tool_find` that both loads tools and lists a group puts the listing right after the tool results in the same user message instead of inside the result (recorded as lossy); the expected use, list first and load next, is unaffected.
+
+### Looking back at past sessions
+
+Which sessions count as the agent's own is your business model, so `sessions()` asks you. Decide from the session that is asking — the `sessionId` passed to both callbacks — not from `principal`: the same session may be resumed under another principal (an approver, a sub-agent run inheriting its parent's), and a check on `principal` would let the agent read the approver's sessions.
+
+<!-- recipe: packages/brain/src/sessions/sessions.recipe.test.ts -->
+```ts
+import { type SessionPage, type SessionSource, sessions } from "@reinsjs/brain"
+
+interface SessionDb {
+  /** Who the session belongs to (the teammate), or undefined if unknown */
+  ownerOf(sessionId: string): Promise<string | undefined>
+  /** One page of that owner's sessions; `after` is where the previous page stopped */
+  sessionsOf(owner: string, after: string | undefined, limit: number): Promise<SessionPage>
+}
+
+/**
+ * Decide from the session that is asking, not from `principal`: an approver may resume
+ * someone else's session under their own principal. The cursor comes back through the model,
+ * so it only says where to continue; ownership is checked again on every page.
+ */
+function teammateSessions(db: SessionDb): SessionSource {
+  return {
+    async list({ sessionId, cursor, limit }) {
+      const owner = await db.ownerOf(sessionId)
+      return owner ? db.sessionsOf(owner, cursor, limit) : { sessions: [] }
+    },
+    async canRead({ sessionId, target }) {
+      const owner = await db.ownerOf(sessionId)
+      return owner !== undefined && owner === (await db.ownerOf(target))
+    },
+  }
+}
+
+const lookBack = sessions({ source: teammateSessions(db) })
+```
+
+List entries may carry `title`, `summary` (what the agent wrote when the session ended), `startedAt`, `lastActiveAt` and a `status` you format (e.g. from `runStatusOf`). Things to know:
+
+- The current session is always readable and never sent to `canRead`. Other sessions can only be read when their id passes `isAddressableSessionId` (printable ASCII, at most 256 characters); the list marks the others `"readable": false`.
+- A sub-agent's session must be in the same `EventLog` to be readable; its id is in the `asTool` result, which the model can `session_recall`.
+- Register `sessions()` after `compact()`: its rules then also point the model to `recall` for what was folded out of the current session.
+- Every page and every recall reads the whole session again. Fine for sessions of normal length; very long sessions paged end to end cost quadratic reads.
+- To show past work to a model yourself (a "while you were away" note on resume), render it with `renderTranscript(transcriptOf(rows), { sessionId, pageChars })` instead of formatting it by hand: it quotes every free-text field, so recorded text cannot pose as a transcript line.
 
 ### Resident context that survives compaction
 

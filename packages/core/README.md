@@ -156,6 +156,23 @@ A `Socket` is the seam brain modules use — five hooks (`beforeModel`, `afterMo
 
 **Tools added by a `beforeModel` patch are not there when a resume settles pending calls.** That happens before any model turn, with the base tool table (your tools plus the sockets' static `tools`), so `beforeModel` has not run yet: a patch-added tool that paused for approval is not executed after it is approved — the model gets an error result starting with `Tool not available on resume:` — and a patch-added client-side tool is missing from `run_paused.awaiting`. Any tool that may need approval or is executed by the client must come from a socket's static `tools` contribution (which can be a function, resolved once per run), not from a `beforeModel` patch.
 
+## Reading a session as a transcript
+
+`transcriptOf(rows)` turns the raw rows of one session (what `EventLog.read` yields, in `seq` order) into conversation rows for a review page or for a teammate looking back at its own work:
+
+```ts
+import { transcriptOf } from "@reinsjs/core"
+
+const rows = []
+for await (const e of log.read(sessionId)) rows.push(e)
+const { rows: transcript, skipped } = transcriptOf(rows)
+// { kind: "message" | "reply" | "tools" | "handoff_out" | "handoff_in" | "run_end" | "unreadable", seq, ... }
+```
+
+User messages keep the author the timeline recorded (`actor`, plus `provenance.source` as `source`); a sub-agent's task written by `asTool` is `actor: "model"`, source `"subagent.task"`. All tool calls of one model turn form one `tools` row; each call carries its full arguments, the `seq` of its result and a status — `ok`, `error` (with the first line of the result as `note`), `denied` (the last approval decision was a refusal), `awaiting_approval` or `pending`. Runs that ended with an error, were stopped or paused get a `run_end` row. Thinking, notes other than a handoff summary, compactions, operational events and your `ext.*` events are left out; media is only counted. An event that cannot be upgraded or has a malformed payload becomes an `unreadable` row instead of failing the whole session, and rows without a readable `type` / `seq` are counted in `skipped`. Add a `default` branch when you switch on `kind`: new kinds may appear. To put a transcript in front of a model, render it with `renderTranscript` from `@reinsjs/brain` — it escapes every free-text field so recorded text cannot pose as a transcript line.
+
+`isAddressableSessionId(id)` says whether a session can be named by a cross-session tool: printable ASCII without spaces (`SESSION_ID_RE`, the same rule `@reinsjs/server` applies to request session ids) and at most `SESSION_ID_MAX` (256) characters.
+
 ## Guarantees worth knowing
 
 - **Append-only.** Compaction, spill and handoff are all expressed as appended events. Forking a session copies a prefix verbatim (ids and `seq` kept), so references such as `recall({ seq })` survive.

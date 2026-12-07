@@ -24,12 +24,13 @@
 | halt-on-failure | beforeTool | 无 | opt-in；推荐注册在最前 | 不依赖存储 |
 | stop-after | beforeModel（名单校验）、onTurnEnd | 无 | opt-in | 不依赖存储 |
 | lazy-tools | beforeModel、beforeTool | 工具 `tool_find`（`resultTrust: "system"`）与规则提示 `LAZY_TOOL_RULES` + 菜单（每件 `lazy: true` 的工具一行（宿主 + 注册在它之前的 Socket 贡献，2026-09-22 起）），按 `SocketSetup` 算一次的函数形态 | opt-in：装了即开（无 eval 不进 README 推荐，eval 见 `examples/eval/fixtures/tool-discovery`） | 宿主没有一件 `lazy: true` 的工具、或已有同名 `tool_find` → **工具与菜单都不注册**并告警一次 |
+| sessions（2026-12-07） | 无钩子 | 工具 `session_list` / `session_read` / `session_recall`（结果缺省 untrusted）与规则提示 `sessionsRules(withRecall)`，按 `SocketSetup` 算的函数形态 | opt-in：要给 `source`（宿主的 `SessionSource`） | 不依赖存储（读 `ctx.log`；外溢原件读 `ctx.blobs`，没有就回一句"no blob store"） |
 
 缺省开关的依据：`docs/archive/2026-10-30-决策日志DECISIONS-0.1至0.4.md` 2026-09-09 **E3** 行（spill 8k → 16k；compact / memory / handoff 不默认；perception / pins / budget / approval 推荐默认）与 2026-09-10 **E3c 结论**行（compact 含清单与 recall 后改为**推荐默认**，memory / handoff 仍不默认，其余不变），以及 `docs/待处理任务.md` 的 E3 / E3c 行。
 
 注册顺序有两处敏感（`onTurnEnd` 第一个给意见的 Socket 说了算）：handoff 应排在 compact 等可能返回 `pause` 的模块**之前**（否则回执说了交接却被别人暂停，回执撒谎）；budget 应排在 handoff **之后**（模型已决定交接就让它交接）。stop-after 排在 handoff 之后、compact / budget 之前（排在 handoff 前会吞掉已回执的交接）；halt-on-failure 建议排在**最前**（block 短路，后面的 Socket 看不到被拦的调用）。approval 建议排在 `sockets` **末尾**（至少在会 `rewrite` 入参的钩子之后），这样判定的是真正要执行的入参。
 
-十二个模块共用的几条写法约定：
+十三个模块共用的几条写法约定：
 
 - **规则提示同一形状**：带规则提示的模块（compact / pins / spill / handoff / memory / approval）都接受 `rules?: string | false`——缺省用内置文案，传字符串替换，传 `false` 则本模块完全不碰系统提示（宿主自己把导出的常量放进去）。
 - **给模型看的文字一律英文**：进的是模型上下文而不是给人看的日志，英文 token 更省、各家模型都熟；给人看的告警与构造期错误则是中文。
@@ -117,6 +118,13 @@
 | `packages/brain/src/lazy-tools/lazy-tools.test.ts` | lazy-tools 的全部用例（摘要 / 菜单 / 入参 / 重建 / 上界纯函数；静态贡献与告警；与 runLoop 集成：首轮隐藏、取回后可见、block 文案、跨 run 重建、被拦的取回不算、前置 Socket（MCP 形态）的 lazy 工具进菜单并被藏、后置 Socket 的不藏且告警顺序、前置 Socket 同名 `tool_find` 不注册、× spill；原生路径：全表 + deferLoading、取回后仍延迟、未取回直调仍 block、取回那轮被折出视图则不延迟） |
 | `packages/brain/src/lazy-tools/lazy-groups.test.ts` | 按组折叠的用例：没有折叠组时与改动前逐字相同（字面快照）；折叠组的菜单排版、全折叠省逐行一节、自定义 rules、`renderLazyToolMenu` 与模块一致、MCP 形态 Socket 的工具分组；分组版 `tool_find` 的说明 / schema、展开结果、isError 真值表、纠错句、`groups` 入参校验、按字符计的上界与 spill 不外溢；与 runLoop 集成（不展开直接按名加载、原生路径延迟名单、按 principal 折叠、`expandedLazyGroups` 跨折叠跨 run、改折叠集合续跑放行、`tool_find` pending 换形态续跑拒绝）；构造期与 setup 期校验 |
 | `packages/brain/src/lazy-tools/lazy-groups.recipe.test.ts` | README "Folding tool groups" 配方：`collapsed` 按 principal 查宿主记录、run 后读 `expandedLazyGroups` 记下，用过的线下个 run 逐行列出 |
+| `packages/brain/src/sessions/index.ts` | sessions 子模块聚合导出 |
+| `packages/brain/src/sessions/sessions.ts` | `sessions(options): Socket`：构造期四项校验；`SessionSource` / `SessionPage` / `SessionEntry` / `SessionsOptions` 类型；三件工具（都 `risk: "low"`、`replayable: true`、trust 缺省）与它们的入参解析 `parseSessionListArgs` / `parseSessionReadArgs` / `parseSessionRecallArgs`；read / recall 共用的授权与读取 `open`（本会话放行 → `isAddressableSessionId` → `canRead` 只认字面 true → 读原始行每 500 条查中止）；`session_recall` 的定位、展平（媒体换占位、`tool_reference` 用 core `renderToolReference`）、外溢原件直接读 BlobStore（`isTextMime` 复用 spill）、按 `start` 分段；撞名经 `ownToolsGuard` |
+| `packages/brain/src/sessions/render.ts` | `renderTranscript(transcript, { sessionId, fromSeq?, pageChars })`：每个调用一个单元、与其它行按 seq 排序，相邻同一 tools 行的调用并成一行，页长 ≤ pageChars，第一项放不下时二分正文长度；所有自由文本 `JSON.stringify`；`renderSessionList`（每条一行 JSON、键序固定、`current` / `readable: false`）、`minuteOf`、`SESSION_LIST_HEADER` |
+| `packages/brain/src/sessions/text.ts` | 内部小件（不经 index 导出）：`q`、`shownSessionId`（页头 / 表头里的 id 截到 80 字）、`toolNameOf`（非标识符的工具名截到 64 字再转义）、`MIN_BODY_ROOM`（带原样 id 的续读 / 下一页提示挤得正文不足 200 字时改用短句）——页长保证靠它们 |
+| `packages/brain/src/sessions/rules.ts` | 三件工具名 / 说明 / 入参 schema、规则提示 `sessionsRules`、缺省值与上限常量（pageChars 8000 / 下限 1000、listLimit 20 / 上限 100、标题 80、总结 300、状态 80、游标 1024、单行 `sessionLineChars`）、`clipText`、结果文案（不存在 / storage error / 空会话 / 列表失败 / 列表不合规） |
+| `packages/brain/src/sessions/sessions.test.ts` | 构造期校验、授权四种失败同一句与告警一次、当前会话不问、`log.read` 抛错、空会话、读取中途中止、入参校验、按主人授权；列表渲染 / 续页 / 抛错 / 不合规；渲染每种行、自由文本转义、单行截断、翻页不丢不重、恰好满页、单条超长前进、fromSeq 落在 tools 行内与夹回复、几百个调用切页、越界；recall 各类型、外溢原件四种失败、交接两种、tool_call 提示、unreadable、分段拼回原文、fork 读父 blob；同名顶掉与规则末句；与 runLoop 集成（完整链、untrusted、中文满页不被 spill 外溢、别的 log 读不到） |
+| `packages/brain/src/sessions/sessions.recipe.test.ts` | README "Looking back at past sessions" 配方：`teammateSessions(db)` 按发起会话推主人，审批人以自己的 principal 续跑时能读的不变，伪造游标翻不出别人的会话 |
 
 ## 核心流程
 
@@ -184,6 +192,14 @@
 4. 模型调 `tool_find({ names })`：`validate` 只校形状（非空字符串、去重去空白、≤ maxPerCall），`execute` 按名在菜单里找——结果是内容段数组：一段 "Loaded N tools (names); callable from your next turn on."、每件找到的工具一个 `tool_reference` 段（`toolReferenceOf`，带完整定义快照）、没找到的在尾部一段"Not on the on-request list"；一件都没找到才 isError。结果 trust=system（`Tool.resultTrust`）。降级层按能力位翻成 `tool_reference` 块（Anthropic 原生）或 `renderToolReference` 文本（其余线）。下一轮 beforeModel 重建时这几件就可见了。
 5. `beforeTool`：只看本轮被藏的名单——名字在里面 → `{ block }`，文案指向 `tool_find`（过滤路径下它不在表里、原生路径下它在全表里但模型不该看见，两种情形同一判据）；真正未知的名字不管，循环照旧回"未知工具"。续跑补齐 pending 时没有 beforeModel、`ctx.tools` 是全表，隐藏工具照常执行。
 6. 按组折叠（2026-11-30，给了 `groups` / `groupOf` 时）：run 起步先解析 `collapsed`（常量或按 setup 的函数，可异步；返回不是字符串数组即抛、未声明名忽略并告警），`lazyMenuOf` 按 `groupOf` 把菜单工具分组（返回未声明组名的按不分组列、告警），折叠组只在菜单里占一行、排在逐行菜单之后。本 run 有折叠组时 `tool_find` 换分组形态：说明多一句、schema 多可选的 `groups`、`names` / `groups` 至少给一个；`execute` 里 `names` 照旧按全部菜单工具找（折叠组里的也能直接加载），组名放错位置给纠错句，`groups` 每组出一段逐行清单；`isError = 没加载 && 没出清单`。没有折叠组时一切与不分组逐字相同。展开过哪些组只给宿主读（`expandedLazyGroups`），模块自己不用。
+
+### sessions
+
+1. run 起步：`tools` / `systemPrompt` 先过 `ownToolsGuard`（三个名字任一被占用整个不注册）；规则末句（指向本会话 `recall`）只在 `setup.tools` 里已有 `recall` 时带——sessions 要注册在 compact 之后。
+2. `session_list({ cursor? })`：调宿主 `list({ sessionId: 本会话, principal, cursor, limit, signal })`，返回值过形状校验（不合规整页拒绝、可选字段类型不对单项忽略、多给的截掉），渲染成表头 + 每条一行 JSON + `More:` / `End of list.`。
+3. `session_read` / `session_recall` 先过 `open`：本会话直接读；别的会话 id 不合 `isAddressableSessionId` 或 `canRead` 不是字面 true（含抛错，告警一次）都回同一句"不存在"；读原始行时存储抛错单独一句 storage error。
+4. read：core `transcriptOf` → `renderTranscript` 一页，页尾给下一页的 `fromSeq`。recall：按 seq 找原始行，`transcriptOf` 标了 unreadable 的拒绝；user_message / model_text / tool_result / 交接（core.handoff 与开场摘要）展平后按 `start` 切成 ≤ pageChars 的一段，超出时附续读提示；tool_call 回"结果在 seq M"；其它类型与不存在各一句。
+5. 中止：调 `canRead` / `list` 前、读取中每 500 条、回调抛错后都查 `ctx.signal`，已中止就抛 `signal.reason`，由循环收尾。
 
 ### approval
 

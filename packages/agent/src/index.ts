@@ -17,6 +17,7 @@ export {
   asTool,
   defaultChildSessionId,
   SUBAGENT_TASK_SCHEMA,
+  SUBAGENT_TASK_SOURCE,
   type SubagentOutcome,
   type SubagentTask,
   type SubagentUsage,

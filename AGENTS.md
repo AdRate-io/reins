@@ -126,7 +126,7 @@
 ```
 @reinsjs/agent（createAgent / asTool，总包）─ @reinsjs/server ─ @reinsjs/ui-agui
                           │
-                     @reinsjs/core ←── @reinsjs/brain（十二个 Socket；/node 有 fsSkillSource）
+                     @reinsjs/core ←── @reinsjs/brain（十三个 Socket；/node 有 fsSkillSource）
                           ↑           @reinsjs/lowering-pi（pi-ai）
                           ├── @reinsjs/lowering-fetch（零依赖；Chat / Anthropic Messages / Responses 三线；新宿主推荐）
                           ├── @reinsjs/store-sqlite / store-pg
@@ -135,7 +135,7 @@
                           └── @reinsjs/tools-mcp（MCP 服务器 → 一个 Socket；/node 有 stdio）
 ```
 
-脑子十二个模块：perception / compact / pins / spill / budget / approval 推荐默认；memory / handoff 不默认；skills / lazy-tools / halt-on-failure / stop-after opt-in（缺省依据见全景图「核心设计决策」）。宿主：AdRate（投放工具，dogfood，经官方 CLI 与 TikTok MCP）、OnSet（多角色长期会话）。版本以各包 `package.json` / `CHANGELOG.md` 为准；最近一次发版：2026-11-30（tag `v0.25.0`，core 0.19.0 / server 0.12.0 / lowering-fetch 0.10.0 / agent 0.9.0）。
+脑子十三个模块：perception / compact / pins / spill / budget / approval 推荐默认；memory / handoff 不默认；skills / lazy-tools / halt-on-failure / stop-after / sessions opt-in（缺省依据见全景图「核心设计决策」）。宿主：AdRate（投放工具，dogfood，经官方 CLI 与 TikTok MCP）、OnSet（多角色长期会话）。版本以各包 `package.json` / `CHANGELOG.md` 为准；最近一次发版：2026-11-30（tag `v0.25.0`，core 0.19.0 / server 0.12.0 / lowering-fetch 0.10.0 / agent 0.9.0）。
 
 ## 技术栈
 
@@ -263,6 +263,7 @@ pnpm changeset    # 改公开行为就加一条；发布前 pnpm changeset versi
 | 回填 `tool_result`：进程内起步 `input` vs HTTP `checkInput` | 两边都拒不在 pending、重复、在等审批的；HTTP 另拒回填服务端工具（只收客户端工具的结果），进程内受信代码可以替任何 pending 调用回填 |
 | 会话内 toolCallId 去重：runLoop vs TanStack 适配器 | runLoop 落 tool_call 前把撞 id / 空 id 改写成 `reins_…`；TanStack 的 tool_call 由引擎产出、调用与结果按引擎的 id 配对，适配器不改写（改了引擎配不上） |
 | MCP 注解 vs MCP spec | spec 说没写 `destructiveHint` 等于 true；我们刻意不把"没写"当破坏性（缺省 medium），要严用 `override` 或 `approval({ unmatched: "ask" })` |
+| `recall` vs `session_recall` | 前者只读本会话、恒可读、只看稳定字段、外溢原件指向 `fetch_blob`；后者跨会话、先问宿主 `canRead`（本会话除外）、过注册表加守卫（读不出的拒绝）、外溢原件直接读 BlobStore——别把两者合并 |
 
 ### fail-open 例外登记表
 
@@ -283,11 +284,13 @@ pnpm changeset    # 改公开行为就加一条；发布前 pnpm changeset versi
 | 图片引用的 blob 取不到（`not_found` / 没配 BlobStore） | 引用原样交给降级层，落 `[image unavailable]` 占位、记 lossy，run 照跑 | 被清理的一张旧图不该让整个会话卡死；其它存储错误不在此列（走模型调用失败与重试判定） |
 | TanStack 路径客户端工具的 Socket block，引擎取消集合被前面的中间件换成副本（或升级后不再共享引用） | 前端照常执行，结果照实入日志，追加一条模型不可见的 `core.error(tanstack-ai)` | 客户端工具的执行者是客户端，本库只能借引擎的取消集合拦；拦不住时如实记录比改写结果诚实（宪法二）。要硬拦用静态 `needsApproval` 或在前端拦 |
 | lowering-fetch 内置价目表过期 | 照常使用，`costUsd` 按表计（DeepSeek 存峰值价，是上限；Haiku 5.5、gpt-5.4 / 5.5 存低档价，长提示是下限） | 价目只用于报告，不影响请求正确性 |
+| `transcriptOf` 读不出的事件（升级失败、形状不合规） | 落一行 unreadable，其余照出；`session_recall` 取它仍拒绝（不透传原始行） | 一条坏事件不该让整个会话打不开；认不出壳的行只计数 |
 
 ### 循环与时间线（core）
 
 - **`pullInput` 只在调模型前拉，拉到的排在本轮 beforeModel 说明之前；补跑轮、触顶 `maxTurns`、收尾时都不拉** — 宿主须在处理到写入事件时 await 完认领再迭代，否则下一空档重复写；run 结束后宿主仍要再查一次队列。拉到后 `timeline` 整体重绑，新增读本轮时间线的代码别用旧引用。中途 user_message 会让 compact 只保附言、handoff 的 `triggerMessage` 取附言而非起步任务。
 - **`toolSpecOf` 刻意单参，别加第二个参数** — examples 里 `tools.map(toolSpecOf)`，多一参就把数组下标当参数吃进去；要带标记用 `deferredToolSpecOf(tool, deferred)`。
+- **user_message 的 actor 不等于用户本人** — asTool / fork 任务记 model，分支回复与宿主写的记 host；降级层与脑子模块不得按 actor 分支或加框注，要区分就看 `provenance.source`（"子代理任务改记 model 而模型可见逐字不变"靠这条长期成立，锁在两份降级层的 `actor-invariance.test.ts`）。
 - **`runLoop` 里的 `append` 是全包唯一分配 seq 的地方** — 任何在循环外自己 `log.append` 的代码（投影 emitted、handoff 开场）必须同步 `lastSeq`，漏一处后续整轮 `seq_conflict`。
 - **`resolveSocketContributions` 是 async，各 Socket 依次 await 不并发** — 同名去重以先到者为准，并发会让顺序不定、configHash 抖动；MCP 的 `tools/list` 就在这里发生。
 - **每个 run 以 `tools_bound`（带 `marksEnd`）开头、以恰好一条终结事件收尾：暂停是 `run_paused`，done / handoff / error 是 `run_ended`** — 断言日志开头 / 末尾 / seq / lastSeq 的测试都要算进去；`tools_bound` 排在 `run_resumed` / `approval_decision` 之前；新增任何返回出口都要落终结事件（error 走 `fail()` 与 `core.error` 同批），会话状态只经 `runStatusOf` 从"租约 + 最后一条标记"判。工具表有增删再 append 一条模型可见说明（`announceToolChanges: false` 关；一侧超 20 件只列 20 个 + 总数，断言全部名字要看 `meta.toolsChanged` 不看文本）。例外：起步时 signal 已中止的 run（空闲停止、asTool 收尾子会话）不写 tools_bound 与说明，只写 run_paused——只跳说明会让下一个真 run 比对不出变化。
@@ -324,6 +327,7 @@ pnpm changeset    # 改公开行为就加一条；发布前 pnpm changeset versi
 - **`memories` 段归记忆工具独占：skills 的 root 带它或是 `/memories` 的祖先即构造期拒绝，菜单与 `skill_read` 把带它的键当不存在；memory 的 namespace 也不许带它** — 记忆键恒为 `<namespace>/memories/…`，namespace 撞技能根时模型 `memory create` 一份 SKILL.md 下一 run 就是 system 信任的技能；判据只走 `hasMemorySegment`。工具表已有同名 `skill_read` 时 skills 整个不注册（见下条）。
 - **自带工具的模块（compact / recall、spill、pins、handoff、memory、skills、lazy-tools）见到工具表里已有同名、却不是自家对象的工具（宿主或排在前面的 Socket，如 MCP），整个不注册、钩子停手、告警一次** — core 先到者赢不改；判定只走 `shared/own-tools.ts`（`ownToolsGuard` + 钩子里 `ownsTool`），新加带工具的模块照此接入；停摆后各模块的放行语义只记在 fail-open 例外登记表。静态贡献因此是按 setup 解析的函数，断言规则文案的用例要经 `resolveSocketContributions` 取。
 - **`memory({ index })` 的索引是一份 pins 常驻快照（spec 名 `memory-index`，缺省 untrusted），由 memory 内部的 `pins()` 实例写** — 宿主别再用自己的 `pins()` 声明同名快照（新快照取代同名全部生效的旧快照，份数有上限，但会两份并存）；namespace 在工具与索引两条路径都只拿到 `{ sessionId, principal }`，多人共用会话时应按会话主人算（按请求新建 `memory()` 闭包主人，或把主人编进 sessionId）；快照函数从不抛错，读不出来（含能列不能读）一律出"自己 view"句、部分文件读失败跳过并告警一次（不沿用旧索引：上一段的"目录是空的"在本段可能已不成立），这句会留到下次整理。
+- **sessions 的 `canRead` / `list` 要按发起会话（回调里的 `sessionId`）推出主人再判，`principal` 只作参考、`cursor` 不可信** — 审批人续跑、asTool 子 run 继承时 principal 不是会话主人；规则末句指向本会话 `recall` 只在解析时工具表里已有 `recall` 时带，所以 sessions 注册在 compact 之后。
 - **memory 工具 `risk: "low"` 但 `replayable: false`，每次调用前多一条 `core.tool_started`** — 写命令不幂等，中断后续跑落"结果未知"不重放；断言日志形状的用例要算进去。namespace 返回值每次用前校验，不合规 fail-closed（isError、不碰存储、每实例告警一次）。
 - **AdRate `skills install` 落盘的 SKILL.md 是存根，正文只在 CLI 里** — 示例用 `inlineSkills` 从 CLI 的 `--json` 拼；接任何技能目录前先看一眼正文（踩坑 21）。
 - **lazy-tools 的"已取回"集合从时间线重建（`tool_find` 的 tool_call 与非 isError 的 tool_result 配对 ∩ 当前菜单），菜单按 Tool 对象同一性记** — 没取回就直接调菜单工具会被 `beforeTool` block 并指向 `tool_find`，不是"未知工具"；lazy 工具来自注册在它之后的 Socket 则不藏、告警指出顺序。

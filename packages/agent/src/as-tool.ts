@@ -22,6 +22,7 @@ import {
   createCoreRegistry,
   defineTool,
   type Event,
+  type EventDraft,
   type EventLog,
   pendingToolCalls,
   type RunResult,
@@ -91,6 +92,24 @@ export const SUBAGENT_TASK_SCHEMA: Record<string, unknown> = {
   additionalProperties: false,
 }
 
+/**
+ * 子代理任务消息的来源（真源索引；与 brain forks 的 `FORK_TASK_SOURCE` 同一用法）。2026-12-07 起 asTool 新一轮写进子会话的任务
+ * 记 `actor: "model"`、`provenance: { source: SUBAGENT_TASK_SOURCE, ref: 父会话 id }`；之前写下的旧子会话仍是 actor user，不迁移
+ */
+export const SUBAGENT_TASK_SOURCE = "subagent.task"
+
+/** 新一轮子 run 的任务草稿：父模型写的话记在模型名下 */
+function subagentTaskDraft(task: string, parentSessionId: string): EventDraft[] {
+  return [
+    {
+      type: "core.user_message",
+      actor: "model",
+      provenance: { source: SUBAGENT_TASK_SOURCE, ref: parentSessionId },
+      payload: { content: [{ type: "text", text: task }] },
+    },
+  ]
+}
+
 /** 缺省子会话 id：父会话 + 这次调用，确定性派生 */
 export function defaultChildSessionId(ctx: ToolContext): string {
   return `${ctx.sessionId}:${ctx.toolCallId}`
@@ -133,7 +152,9 @@ export function asTool(agent: Agent, opts: AsToolOptions): Tool {
 
       const run = agent.run({
         sessionId: childSessionId,
-        ...(resuming ? {} : { input: input.task }),
+        // 任务是父模型写的：如实记 actor model（宪法二），provenance 指回父会话。trust 不写，按 actor 缺省为 model；
+        // 降级层只看 untrusted 决定包不包标记，所以模型看到的字节与此前（actor user、trust principal）逐字相同
+        ...(resuming ? {} : { input: subagentTaskDraft(input.task, ctx.sessionId) }),
         // 宿主给别的会话的结论原样下传：子循环把 sessionId 等于自己的拿去校验并记事件，其余再转发给它的工具（多层嵌套）
         ...(ctx.decisions && ctx.decisions.length > 0 ? { decisions: ctx.decisions } : {}),
         ...(ctx.principal ? { principal: ctx.principal } : {}),

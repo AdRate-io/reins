@@ -209,6 +209,39 @@ describe("字段细节", () => {
     assertValidAgui(out)
   })
 
+  it("user_message 的写入者不是用户本人：START 与 END 带 metadata.reins.actor，CONTENT 不带；actor user 三帧不变", () => {
+    const plain = ev("core.user_message", SAMPLES["core.user_message"])
+    expect(plain.actor).toBe("user")
+    const base = { seq: 1, eventId: "e1", type: "core.user_message" }
+    for (const actor of ["host", "model", "system"] as const) {
+      const out = mapEvent({ ...plain, actor })
+      expect(out[0]?.metadata?.reins).toStrictEqual({ ...base, actor })
+      expect(out[1]?.metadata?.reins).toStrictEqual(base)
+      expect(out[2]?.metadata?.reins).toStrictEqual({ ...base, actor })
+      assertValidAgui(out)
+    }
+    // 子代理任务：actor 与 provenance 同带
+    const task = mapEvent({
+      ...plain,
+      actor: "model",
+      trust: "model",
+      provenance: { source: "subagent.task", ref: "p" },
+    })
+    expect(task[0]?.metadata?.reins).toStrictEqual({
+      ...base,
+      provenance: { source: "subagent.task", ref: "p" },
+      actor: "model",
+    })
+    for (const e of mapEvent(plain)) expect(e.metadata?.reins).toStrictEqual(base)
+  })
+
+  it("其余事件不带 actor（model_text 的 actor 是 model 也不带）", () => {
+    for (const type of ["core.model_text", "core.tool_call", "core.tool_result"] as const) {
+      for (const e of mapEvent(ev(type, SAMPLES[type] as never)))
+        expect(e.metadata?.reins).not.toHaveProperty("actor")
+    }
+  })
+
   it("带 provenance 的 tool_result 等其余事件：输出与不带时逐字相同（只有 user_message 带出）", () => {
     // CUSTOM 帧的 value 本就是整条事件（含 provenance），不在此列
     for (const type of ["core.tool_result", "core.model_text", "core.tool_call"] as const) {

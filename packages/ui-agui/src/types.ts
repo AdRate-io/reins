@@ -6,6 +6,8 @@
  * reins 特有的（system_note、compaction、审批、预算、暂停恢复…）一律走 CUSTOM，name = 事件 type。
  */
 
+import type { Actor } from "@reinsjs/core"
+
 export type AguiRole = "developer" | "system" | "assistant" | "user"
 
 /** 每个事件都可带的字段。metadata.reins 记来源 seq / 事件 id，客户端据此去重或定位时间线 */
@@ -76,4 +78,12 @@ export interface ReinsMetadata {
    * 不扩到其余事件——tool_result 与脑子写的事件都带 provenance，全量带出会改变线上每条 TOOL_CALL_RESULT 的形状
    */
   provenance?: { source: string; ref?: string }
+  /**
+   * 写入者（时间线的 actor）。**只在 `core.user_message` 的 TEXT_MESSAGE_START / END 上、且 actor 不是 "user" 时出现**
+   * （与 provenance 同样两帧同带）。没有这个字段 = 记为用户本人。host：宿主进程内以 actor host 写的消息（含分支回复）；
+   * model：模型写的（asTool / 分支任务、自拟的交接触发消息）。经 HTTP 进来的消息（含进行中投递）一律记为用户本人，不带此字段；
+   * 逐字取自旧会话用户消息的交接触发消息照搬原 actor。帧类型不变（仍是 role user 的消息）。
+   * 前端按 AG-UI 习惯取"最新一条 user 消息"回传 input 时要跳过带它的消息，否则别人写的话会被重新记成用户本人说的
+   */
+  actor?: Actor
 }

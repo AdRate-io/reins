@@ -23,6 +23,7 @@ import {
   STOPPED_NOT_EXECUTED_TEXT,
   STOPPED_NOTE,
   type Stores,
+  SUBAGENT_TASK_SOURCE,
   type SubagentOutcome,
   subagentOutcomesOf,
 } from "./index.js"
@@ -139,6 +140,11 @@ describe("asTool：审批冒泡", () => {
     // 子会话拿到的是父的 principal（身份下传）
     const childUser = (await all(store, childId))[1] as CoreEventOf<"core.user_message">
     expect(childUser.payload.content).toEqual([{ type: "text", text: "deploy prod" }])
+    // 任务是父模型写的：如实记 actor model、trust model，provenance 指回父会话（2026-12-07）
+    expect(childUser.actor).toBe("model")
+    expect(childUser.trust).toBe("model")
+    expect(childUser.provenance).toEqual({ source: SUBAGENT_TASK_SOURCE, ref: sid })
+    expect(SUBAGENT_TASK_SOURCE).toBe("subagent.task")
 
     // 换进程：新实例、同一存储、脚本从头（专家剩一轮：作答；编排者剩一轮：汇报）
     const l2 = lead(store, [turn(say("汇报"))], expert(store, [turn(say("deployed, all good"))]))
@@ -357,6 +363,14 @@ describe("asTool：停止（2026-11-05 停止语义）", () => {
     const childEvents = await all(store, "expert-1")
     expect(textOf(childEvents, "c1")).toBe(INTERRUPTED_NOT_EXECUTED_TEXT)
     expect(types(childEvents).filter((t) => t === "user_message")).toHaveLength(2)
+    // 同一专家新一轮（带遗留调用收尾）写的任务同样记在模型名下；收尾 run 不写任务
+    const tasks = childEvents.filter(
+      (e): e is CoreEventOf<"core.user_message"> => e.type === "core.user_message",
+    )
+    expect(tasks.map((e) => [e.actor, e.trust, e.provenance])).toEqual([
+      ["model", "model", { source: "subagent.task", ref: sid }],
+      ["model", "model", { source: "subagent.task", ref: sid }],
+    ])
     expect(types(childEvents)).not.toContain("approval_decision")
     const outcomes = subagentOutcomesOf(third.events, new Set(["ask_expert"]))
     expect(outcomes.map((o) => o.answer)).toEqual(["答二"])

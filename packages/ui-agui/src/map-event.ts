@@ -135,6 +135,8 @@ export function mapEvent(event: Event, ctx: MapContext = {}): AguiEvent[] {
         const m = meta(dropped)
         // provenance 是 server 进行中投递的对账键；只有 user_message 带出，其余事件输出不变
         if (event.provenance !== undefined) m.metadata.reins.provenance = { ...event.provenance }
+        // 写入者不是用户本人时带出（asTool / 分支任务、宿主写的、分支回复）；actor user 的三帧与此前逐字相同
+        if (event.actor !== "user") m.metadata.reins.actor = event.actor
         if (dropped.length > 0) m.metadata.reins.parts = displayPartsOf(content)
         return m
       }

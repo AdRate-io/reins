@@ -21,7 +21,7 @@
 import type { Event } from "../events/base.js"
 import type { AwaitingCall, CoreEvent } from "../events/core.js"
 import { createCoreRegistry, type EventSchemaRegistry } from "../events/registry.js"
-import { isPauseCode } from "./pause-code.js"
+import { checkRunEnded, checkRunPaused } from "./run-marker.js"
 import { isClientTool } from "./tools.js"
 import type { Interruption, PauseReason, Tool, ToolCallEvent } from "./types.js"
 
@@ -122,21 +122,6 @@ export type RunStatus =
       code?: string
     }
 
-const PAUSE_REASONS: ReadonlySet<string> = new Set<PauseReason>(["approval", "budget", "host"])
-
-const isNonEmptyString = (x: unknown): x is string => typeof x === "string" && x !== ""
-
-function isAwaitingCall(x: unknown): x is AwaitingCall {
-  if (typeof x !== "object" || x === null) return false
-  const a = x as Record<string, unknown>
-  if (!isNonEmptyString(a.toolCallId) || typeof a.name !== "string") return false
-  if (a.kind === "approval") return typeof a.requestedAt === "number" && Number.isFinite(a.requestedAt)
-  if (a.kind === "client_tool") return true
-  if (a.kind === "subagent")
-    return isNonEmptyString(a.childSessionId) && typeof a.reason === "string" && PAUSE_REASONS.has(a.reason)
-  return false
-}
-
 /**
  * 纯函数：租约 + 最后一条 run 标记 → 运行状态（真源索引）。
  * `lastMarker` 是存储读出的原始行即可：函数内过注册表 upcast，再自己做形状守卫——注册表只校验壳字段、不校验 payload。
@@ -156,38 +141,32 @@ export function runStatusOf(input: {
   } catch {
     return { state: "unknown" }
   }
-  const p = (typeof marker.payload === "object" && marker.payload !== null ? marker.payload : {}) as Record<
-    string,
-    unknown
-  >
   const { seq, at } = marker
   switch (marker.type) {
-    case "core.tools_bound":
-      return p.marksEnd === true ? { state: "interrupted", seq, startedAt: at } : { state: "unknown" }
+    case "core.tools_bound": {
+      const p = marker.payload as { marksEnd?: unknown } | null
+      return p?.marksEnd === true ? { state: "interrupted", seq, startedAt: at } : { state: "unknown" }
+    }
     case "core.run_paused": {
-      if (typeof p.reason !== "string" || !PAUSE_REASONS.has(p.reason)) return { state: "unknown" }
-      if (p.stopped !== undefined && p.stopped !== true) return { state: "unknown" }
-      if (p.awaiting !== undefined && !(Array.isArray(p.awaiting) && p.awaiting.every(isAwaitingCall)))
-        return { state: "unknown" }
-      // 原因码在场就必须合规（与写入同一个 isPauseCode）：绕过循环写进来的怪值不往下游传
-      if (p.code !== undefined && !isPauseCode(p.code)) return { state: "unknown" }
+      // 形状判据与 transcriptOf 共用（run-marker.ts）
+      const p = checkRunPaused(marker.payload)
+      if (p === undefined) return { state: "unknown" }
       return {
         state: "paused",
         seq,
         endedAt: at,
-        reason: p.reason as PauseReason,
-        stopped: p.stopped === true,
-        awaiting: p.awaiting as AwaitingCall[] | undefined,
+        reason: p.reason,
+        stopped: p.stopped,
+        awaiting: p.awaiting,
         ...(p.code !== undefined ? { code: p.code } : {}),
       }
     }
     case "core.run_ended": {
+      const p = checkRunEnded(marker.payload)
+      if (p === undefined) return { state: "unknown" }
       if (p.status === "done") return { state: "done", seq, endedAt: at }
-      if (p.status === "handoff" && isNonEmptyString(p.toSessionId))
-        return { state: "handoff", seq, endedAt: at, toSessionId: p.toSessionId }
-      if (p.status === "error" && typeof p.category === "string")
-        return { state: "error", seq, endedAt: at, category: p.category }
-      return { state: "unknown" }
+      if (p.status === "handoff") return { state: "handoff", seq, endedAt: at, toSessionId: p.toSessionId }
+      return { state: "error", seq, endedAt: at, category: p.category }
     }
     default:
       return { state: "unknown" }

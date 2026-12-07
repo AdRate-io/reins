@@ -20,6 +20,9 @@
  */
 import { type Agent, type BudgetUsagePayload, defineTool, type RunResult, type Tool, type ToolResult } from "@reinsjs/agent"
 
+/** 子代理任务消息的来源；与 @reinsjs/agent 导出的 SUBAGENT_TASK_SOURCE 同值（手写版不依赖它，照抄时可直接改用导出） */
+const SUBAGENT_TASK_SOURCE = "subagent.task"
+
 export interface ExpertToolOptions {
   /** 模型看到的工具名，如 ask_analyst */
   name: string
@@ -81,7 +84,16 @@ export function expertTool(opts: ExpertToolOptions): Tool {
     },
     async execute({ task }, ctx): Promise<ToolResult> {
       const run = opts.agent.run({
-        input: task,
+        // 任务是父模型写的，如实记在模型名下（与 asTool 同一记法）：actor model、来源 subagent.task、ref 指回父会话。
+        // 降级层只看 trust === "untrusted" 决定包不包标记，模型看到的字节与写成字符串 input 时相同
+        input: [
+          {
+            type: "core.user_message",
+            actor: "model",
+            provenance: { source: SUBAGENT_TASK_SOURCE, ref: ctx.sessionId },
+            payload: { content: [{ type: "text", text: task }] },
+          },
+        ],
         // ② 身份下传
         ...(ctx.principal ? { principal: ctx.principal } : {}),
         // ① linked 才把父的 signal 传给子

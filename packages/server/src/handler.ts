@@ -39,6 +39,7 @@ import {
   resolveSocketContributions,
   runLoop,
   SchemaError,
+  SESSION_ID_RE,
   type Tool,
   type ToolCallEvent,
   uuidv7,
@@ -145,8 +146,9 @@ function isNonNegativeInt(x: unknown): x is number {
  * 各处一致；latin1 高位字符在不同解码下有歧义，而 header 值的首尾空格会被 trim，
  * 让回写的 sessionId 与客户端给的不是同一个字符串 —— 那种不一致比直接拒绝更难查。
  * uuidv7、nanoid、hex、`user:1/sess-2` 这类实际用法一律通过。
+ *
+ * 正则本体是 core `SESSION_ID_RE`（真源，跨会话工具共用）；HTTP 入口只用正则、不加 `SESSION_ID_MAX` 长度限制（行为不变）。
  */
-const SESSION_ID_RE = /^[\x21-\x7e]+$/
 
 function isValidSessionId(x: unknown): x is string {
   return typeof x === "string" && SESSION_ID_RE.test(x)

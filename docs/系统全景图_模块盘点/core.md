@@ -10,12 +10,12 @@
 
 | 导出组 | 内容 |
 | --- | --- |
-| `events/` | 事件壳 `EventBase` / `Event`、18 种 `core.*` 载荷、`uuidv7`、schema 注册表与 upcast |
+| `events/` | 事件壳 `EventBase` / `Event`、18 种 `core.*` 载荷、`uuidv7`、schema 注册表与 upcast、会话 id 口径 |
 | `store/` | `EventLog` / `BlobStore` / `MemoryStore` / `RunLease` 四接口、内存实现、`readTimeline`（读时升级的唯一正确读法） |
 | `projection/` | 投影策略链（过滤 / 折叠 / 钉住 / 裁剪）、token 粗估、被折叠工具结果清单 |
 | `lowering/` | 降级层**接口与有损矩阵类型**，外加一份各降级线共用的 trust 标注纯函数（R9） |
 | `loop/` | `runLoop` 与它的插座（`Socket`、`Tool`）、run 状态签名与恢复校验、静态贡献解析、瞬断重试、fork |
-| `replay/` | 只凭日志重算每轮模型看到了什么 |
+| `replay/` | 只凭日志重算每轮模型看到了什么；把原始行抽成对话行（`transcriptOf`，2026-12-07） |
 | `testing/`（独立入口） | 四份存储一致性套件 + `ScriptedLowering` 脚本化降级层 |
 
 依赖方向：`package.json` 里**零 dependencies**、零 `node:*`（P5），只用 Web 标准 API（`crypto.getRandomValues`、`crypto.subtle`、`structuredClone`、`TextEncoder`）。被其余 11 个包依赖：`@reinsjs/brain`、`@reinsjs/lowering-pi`、`@reinsjs/lowering-fetch`、`@reinsjs/server`、`@reinsjs/ui-agui`、`@reinsjs/adapter-tanstack-ai`、`@reinsjs/store-sqlite`、`@reinsjs/store-pg`、`@reinsjs/eval`、`@reinsjs/tools-mcp`、`@reinsjs/agent`（总包）。core 不反向依赖其中任何一个。
@@ -68,13 +68,14 @@
 
 | 文件 | 职责 |
 | --- | --- |
-| `events/index.ts` | 汇总导出 base / core / create / id / registry |
+| `events/index.ts` | 汇总导出 base / core / create / id / registry / session-id |
 | `events/base.ts` | 事件公共壳 `EventBase`、`Event<T,P>`、`Actor`、`Trust`、`Provenance`、`ContentPart`（text / image / **video / audio**（2026-11-05，mime 前缀 + 可选 `durationSec`）/ **tool_reference**——工具定义引用，带 name / description / inputSchema 快照，L1）、`renderToolReference()`（引用段展开成文本的唯一写法）、各 actor 的默认信任 `DEFAULT_TRUST`；`ImagePart` 是判别联合 `ImageInlinePart`（`data`）| `ImageRefPart`（`blobId`，2026-11-24） |
 | `events/core.ts` | 18 种内置事件的载荷 interface（P1 加 `ToolsBoundPayload`）、`CoreEventPayloads` 映射表与可判别联合 `CoreEvent`、`ExtEvent`，以及 `contextTokensOf(usage)`（input + cacheRead + cacheWrite）与 `contextOverheadOf(timeline)`（估算不含的固定开销，非有限值回 0；阈值兜底与感知共用，2026-10-30 从 brain 搬来） |
 | `events/create.ts` | `EventDraft`（无 id/seq/at/sessionId 的草稿）与 `createEvent` / `createCoreEvent` 工厂：补齐壳字段、从注册表取 schemaVersion |
 | `events/id.ts` | 自实现 `uuidv7`（RFC 9562，只用 `crypto.getRandomValues`，不引依赖） |
 | `events/registry.ts` | `EventSchemaRegistry`：登记 type → 当前版本 + 逐级 upcaster，`read()` fail-closed（6 种 `SchemaError` code）；`CORE_SCHEMAS`（`user_message` / `tool_result` v2——图片引用形态，v1 → v2 恒等升级；其余 v1）与 `createCoreRegistry()` |
-| 测试 | `id.test.ts` 覆盖 uuidv7 格式 / 时间序 / 不重复；`registry.test.ts` 覆盖读正常路径、四类拒绝、v1→v3 升级链、登记期校验、工厂补齐；`types.test-d.ts` 是类型层断言（无运行时用例） |
+| `events/session-id.ts` | 会话 id 口径（2026-12-07 从 server `handler.ts` 挪来）：`SESSION_ID_RE`（可见 ASCII 0x21–0x7e）、`SESSION_ID_MAX`（256）、`isAddressableSessionId(x)`（字符串 + 正则 + 长度）。server 只用正则，跨会话工具（brain sessions、forks）只调后者 |
+| 测试 | `id.test.ts` 覆盖 uuidv7 格式 / 时间序 / 不重复；`registry.test.ts` 覆盖读正常路径、四类拒绝、v1→v3 升级链、登记期校验、工厂补齐；`types.test-d.ts` 是类型层断言（无运行时用例）；`session-id.test.ts` 覆盖正则边界、256 / 257 字符、非字符串 |
 
 ### `store/` — 存储接口与内存实现（T4）
 
@@ -122,7 +123,8 @@
 | `loop/types.ts` | 三组契约：`Tool`（§10 四维）与 `ToolContext`（含可选 `decisions` / `spend`，asTool 用）；`Socket` 五钩子 + 两项静态贡献 + `TurnContext`（含 `batch: ToolBatch`，2026-11-02）；`ToolCallEvent` / `ToolResultEvent`；`RunResult` 四态、`SerializedRunState`、`Interruption`（五种，含 `SubagentInterruption`）、`ApprovalDecisionInput`（可选 `sessionId`）、`LoopConfig`（全部循环开关，P1 加 `announceToolChanges`）；`StaticContribution<T>` 的函数形态可返回 Promise（P1） |
 | `loop/run-loop.ts` | `runLoop` 主体（2026-11-25 实测约 1.5k 行，去注释与空行约 1.1k）：append/pause/fail/spendInto 四个基础动作（`pause` 先签状态再写 `run_paused { reason, state, awaiting, stopped?, code?, note? }`（后两个取本次中断里 budget / host 那条，`pauseDetailOf`）；`fail` 把 `core.error` 与 `run_ended(error)` 同批写；`lastSeq + 1` 即这条事件自己的 seq，`RunResult.state` 是同一对象）、恢复与审批校验（结论按 `sessionId` 分本会话 / 转发两路）、每轮投影→钩子→模型→工具→收尾、`endTurn`（含 handoff 建新会话）、`executeToolCalls`（含 `isSubagentPause` 冒泡分支；包一层 append 把落日志的 tool_result 登记进 `ctx.batch.results`，三处挂起登记 `held`）、`inputDrafts` 归一与白名单（草稿数组逐条查）、`checkPulledDrafts`（`pullInput` 返回值：收窄白名单 + 注册表）与每轮顶部的拉取点；图片引用（2026-11-24）：起步 input / `pullInput` / 工具结果（afterTool 之后、settle 之前）三处 `checkImageRefs`，`toRequest` 前 `hydrateImageRefs`（run 级 `imageCache`，瞬断重试复用同一份）；输出触顶（2026-11-30，OPT-261125-2）：`stopReason: "length"` 时把本次响应最后一个调用的 id 经 `ExecuteDeps.truncatedCallId` 交给 `executeToolCalls`；Socket 钩子抛错（同日，OPT-261125-1）：`hookFailed`（beforeModel / afterModel / onTurnEnd 抛错 → 先 flush 留痕再 `fail()`，宿主已中止则暂停）与模块级 `socketHookError`（`core.error` 载荷的唯一写法） |
 | `loop/pause-code.ts` | 暂停原因码（2026-11-23，AdRate 建议 16）：`PAUSE_CODE_RE` / `isPauseCode`（写入与 `runStatusOf` 读取共用的格式判定；只许收紧不许放宽）、`MAX_TURNS_PAUSE_CODE`（`reins.max_turns`）、`resolveSocketPause(pause)`（Socket 的暂停意见 → `{ interruption, error? }`：补缺省 note；码不合规丢掉、reason 不在闭集按 host，有改正时给出要记的 `core.error` 载荷；永不抛错）、`pauseDetailOf(interruptions)`（→ `run_paused` 的 `{ code?, note? }`）。runLoop 与 TanStack 适配器共用 |
-| `loop/run-status.ts` | 会话运行状态（2026-11-15，AdRate 建议 11 / 12）纯函数：`RUN_MARKER_TYPES`（tools_bound / run_paused / run_ended，store-pg 绑参数用）、`lastRunMarker(events)`、`awaitingOf({ timeline, pending, tools, interruptions })`（暂停时等外部答复的调用，以时间线 pending 为准，找不到事件跳过不抛）、`RunStatus` 八态与 `runStatusOf({ held, lastMarker, registry? })`（held 优先 → 无标记 idle → 过注册表 upcast + 形状守卫，读不出 / 不合规 unknown） |
+| `loop/run-status.ts` | 会话运行状态（2026-11-15，AdRate 建议 11 / 12）纯函数：`RUN_MARKER_TYPES`（tools_bound / run_paused / run_ended，store-pg 绑参数用）、`lastRunMarker(events)`、`awaitingOf({ timeline, pending, tools, interruptions })`（暂停时等外部答复的调用，以时间线 pending 为准，找不到事件跳过不抛）、`RunStatus` 八态与 `runStatusOf({ held, lastMarker, registry? })`（held 优先 → 无标记 idle → 过注册表 upcast + 形状守卫，读不出 / 不合规 unknown）；形状守卫走 `run-marker.ts` |
+| `loop/run-marker.ts` | run 终结标记载荷的形状守卫（2026-12-07 从 `run-status.ts` 抽出）：`checkRunPaused`（reason 闭集、stopped 只许 true、awaiting 逐条、code 过 `isPauseCode`，note 是字符串才带）/ `checkRunEnded`。`runStatusOf` 与 `transcriptOf` 共用；**不进公开导出**（`loop/index.ts` 不转出） |
 | `loop/stop.ts` | 停止与重放判据（2026-11-05）：`RunStop`（停止原因，`name` 判据）/ `isStopReason` / `isStopped`、`isReplayable(tool)`（`replayable ?? risk === "low"`）、`startedToolCallIds(timeline)` / `toolStartedAt(timeline)`（toolCallId → started 的 `at`）、`outcomeUnknownText(tool, at)`（"结果未知"完整文案：工具已知且不可重放才缀开始时间，2026-11-09）/ `withStartedAt(text, at)`（纯拼接）、`stopTextsOf(reason)`（按 `RunStop.by` 取收尾文案与 note），以及模型可见文案 `STOPPED_NOT_EXECUTED_TEXT` / `STOPPED_IN_PROGRESS_TEXT` / `INTERRUPTED_NOT_EXECUTED_TEXT` / `INTERRUPTED_IN_PROGRESS_TEXT` / `OUTCOME_UNKNOWN_TEXT` 与 `STOPPED_NOTE`；runLoop、TanStack 适配器、asTool 共用。另有只给 runLoop 用的收尾文案：`MODEL_FAILED_NOT_EXECUTED_TEXT` / `MODEL_INTERRUPTED_NOT_EXECUTED_TEXT`（响应半途失败 / 被中止，#13）、`OUTPUT_LIMIT_NOT_EXECUTED_TEXT`（输出触顶的最后一个调用，OPT-261125-2）、`HOOK_FAILED_NOT_EXECUTED_TEXT` / `BEFORE_TOOL_FAILED_TEXT` / `AFTER_TOOL_FAILED_TEXT`（Socket 钩子抛错，OPT-261125-1） |
 | `loop/state.ts` | run 状态：`pendingToolCalls`、`computeConfigHash` / `computePendingDigest` / D4 的 `computeModelDigest` / `computePendingToolsDigest`（SHA-256）、`serializeRunState` / `signRunState` / `verifyRunState`（HMAC-SHA256 + 常数时间比较）、`validateResume`（状态带两个 D4 摘要且调用方给了 model / tools 时只比模型与 pending 工具定义，否则按 configHash）与 8 种 `RunStateError`；两个摘要在场即追加进签名材料；`pausedStateOf(event)`：会话末尾那条若是带合规 `state` 的 `run_paused` 就返回它，否则 undefined（不抛、不验签），server 补发的真源 |
 | `loop/static.ts` | `resolveSocketContributions`（P1 起 **async**，各 Socket 依次 await 而非并发）：宿主工具 + 各 Socket 静态工具（同名宿主优先）、系统提示按注册顺序拼接；每个 Socket 拿自己的一份 `SocketSetup`，`tools` 是到它为止已并入的工具表快照、同一 Socket 的 `tools` / `systemPrompt` 两次解析共用同一对象（2026-09-22，lazy-tools 收 MCP 工具靠它）；循环起步与 server 预校验共用，configHash 才对得上。配置带 `signal` 时（只有 runLoop 起步带，2026-11-30 BUG-261125-2）放进 `SocketSetup.signal`，并在调每个 Socket 前 `throwIfAborted`（已中止就不再对后面的服务器发起握手） |
@@ -148,9 +150,11 @@
 
 | 文件 | 职责 |
 | --- | --- |
-| `replay/index.ts` | 汇总导出 replay |
+| `replay/index.ts` | 汇总导出 event-shell / replay / transcript |
 | `replay/replay.ts` | `replayTurns(timeline, opts)`：按**模型输出类型**（不按 actor）切轮，对每轮请求前的日志前缀重跑 `project`，给出 `visible` / `stats` / `output` / `aftermath` / `usage` / `diverged`；导出 `isModelOutput` |
-| 测试 | `replay.test.ts` 覆盖三轮逐字一致、审批暂停期间事件归属、已有 compaction 时 diverged 判定、空时间线、E1 的按输出类型切轮 |
+| `replay/event-shell.ts` | `isEventShell(x)`：对象 + 字符串 type + ≥ 1 的整数 seq（比注册表 `assertBase` 宽得多，只为能按类型分流、按 seq 定位）；`transcriptOf` 与 fork 的 `forkPointOf` / `branchReplyOf` 共用 |
+| `replay/transcript.ts` | `transcriptOf(raw, { registry? })`（2026-12-07，Staffcraft 建议 1）：存储原始行 → `{ rows, skipped }`。四步：壳检查（认不出的计 skipped）与白名单（user_message / model_text / tool_call / tool_result / approval_request / approval_decision / handoff / run_paused / run_ended，以及 kind host + provenance 来源 handoff 的交接开场摘要；其余静默跳过）→ 白名单内过注册表 + 按类型核最小字段（不复用写入侧 `isContentPart`），失败落 `unreadable` → 按连续模型输出分轮（与 `replayTurns` 同口径），同轮调用合一行 `tools`，按 toolCallId 栈配对审批与结果（孤儿结果自成一行）→ 用户消息（actor / source 原样）、回复、交接转出 / 转入、run 结局（error / stopped / paused，done 与 handoff 不出行）。调用状态按序判 denied（最后一条结论是拒绝）→ ok / error（error 带结果首行，截 `TRANSCRIPT_NOTE_MAX` 200）→ awaiting_approval → pending；永不抛错 |
+| 测试 | `replay.test.ts` 覆盖三轮逐字一致、审批暂停期间事件归属、已有 compaction 时 diverged 判定、空时间线、E1 的按输出类型切轮；`transcript.test.ts` 覆盖白名单与 skipped、交接开场与 pin、升级失败 / 形状不合规落 unreadable、v1 升级、旧图片 mime、actor / source（含 `subagent.task`）、分轮与夹在中间的回复、跨暂停配对、重复 id 栈、孤儿结果、五种状态与首行截断、读不出的结果、run 结局三种与 TanStack 形状、与 runLoop 集成 |
 
 ### `testing/` — 一致性套件与脚本化降级层（T5，独立入口）
 
