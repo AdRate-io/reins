@@ -422,6 +422,11 @@ export interface PullInputContext {
   sessionId: string
   /** 将要进行的轮次（本 run 内从 1 起）：拉到的输入就给这一轮的模型看 */
   turn: number
+  /**
+   * 本轮拉取之前的时间线（与本轮投影同一次 readTimeline，已过注册表）。只读：这是循环自己的数组，改了会影响本轮投影。
+   * 宿主可据此按 provenance 查重
+   */
+  timeline: readonly Event[]
 }
 
 export interface LoopConfig {
@@ -456,7 +461,7 @@ export interface LoopConfig {
    * - 拉完发现已中止：拉到的不写，按"本轮开始前中止"暂停。
    * 宿主须在处理到写入事件时（await 完）完成认领再继续迭代，否则下一次会再拉到同一批；推荐草稿带 `provenance.ref` 记投递 id。
    * 最后一次拉取到 run 结束之间来的消息不会进本 run：run 结束后宿主仍须查一次队列。回调挂住不返回 run 就挂住，超时由宿主自带。
-   * 每次 run 的字段：不进 `AgentDefinition`（HTTP run、asTool 子 run 不拉）。
+   * 每次 run 的字段：不进 `AgentDefinition`（handler 名额里的 run 拉信箱，asTool 子 run 不拉）。
    */
   pullInput?: (ctx: PullInputContext) => MaybePromise<readonly EventDraft[]>
   principal?: Principal

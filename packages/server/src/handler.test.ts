@@ -73,7 +73,7 @@ const resultOf = (frames: Frame[]) => frames.find((f) => f.event === "result")?.
 const ids = (frames: Frame[]) => frames.filter((f) => f.id !== undefined).map((f) => Number(f.id))
 
 describe("POST：起 run 并流式推时间线", () => {
-  it("pullInput 是每次 run 的字段：即使绕过类型塞进定义，HTTP run 也不拉", async () => {
+  it("pullInput 是每次 run 的字段：即使绕过类型塞进定义，HTTP run 不拉定义里的（handler 装自己的信箱拉取）", async () => {
     let pulled = 0
     // 变量传参 / JS 宿主：类型挡不住，运行时剥掉
     const leaky = {

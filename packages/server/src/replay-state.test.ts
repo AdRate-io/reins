@@ -176,7 +176,7 @@ describe("补发带续跑状态（AdRate 建议 8）", () => {
     expect((await handler(approve(live.state))).status).toBe(409)
   })
 
-  it("已追平的客户端、末尾是未登记的 ext.* 事件：照旧正常 end，不因复核末尾变成 error 帧", async () => {
+  it("已追平的客户端、末尾是未登记的 ext.* 事件：照旧正常 end，不因复核末尾变成 error 帧，带暂停那一刻的 state", async () => {
     const { handler, log } = setup()
     const live = await pausedSession(handler)
     const seq = live.lastSeq + 1
@@ -196,7 +196,82 @@ describe("补发带续跑状态（AdRate 建议 8）", () => {
       await (await handler(getRequest({ sessionId: "s1", lastSeq: String(seq) }))).text(),
     )
     expect(frames.some((f) => f.event === "error")).toBe(false)
-    expect(endOf(frames)).toEqual({ sessionId: "s1", lastSeq: seq })
+    expect(endOf(frames)).toEqual({ sessionId: "s1", lastSeq: seq, state: live.state })
+  })
+
+  /** run 之外直接落进日志的一条用户消息（模拟名额落盘 / 宿主自己追加） */
+  const outsideMessage = (seq: number, ref = `m${seq}`) =>
+    createCoreEvent(createCoreRegistry(), {
+      type: "core.user_message",
+      actor: "host",
+      payload: { content: [{ type: "text", text: `run 外消息 ${ref}` }] },
+      provenance: { source: "app:x", ref },
+      sessionId: "s1",
+      seq,
+      at: 0,
+      id: `outside-${ref}`,
+    })
+
+  it("末尾是 run 外消息、最后一条 run 标记是 run_paused：end 带暂停那一刻的 state（从头补发与已追平两种）", async () => {
+    const { handler, log } = setup()
+    const live = await pausedSession(handler)
+    const seq = live.lastSeq + 1
+    await log.append([outsideMessage(seq)])
+    for (const query of [{ sessionId: "s1" }, { sessionId: "s1", lastSeq: String(seq) }]) {
+      const frames = parseFrames(await (await handler(getRequest(query))).text())
+      expect(frames.some((f) => f.event === "error")).toBe(false)
+      expect(endOf(frames)).toEqual({ sessionId: "s1", lastSeq: seq, state: live.state })
+    }
+    // 拿它续跑照样走到 done：终结标记之后的 run 外消息不改 pending
+    const resumed = parseFrames(await (await handler(approve(live.state))).text())
+    expect(resultOf(resumed)?.status).toBe("done")
+  })
+
+  it("run 外消息之后又起了 run（最后一条标记是新的 tools_bound）：end 不带 state", async () => {
+    const { handler, log } = setup()
+    const live = await pausedSession(handler)
+    const registry = createCoreRegistry()
+    await log.append([
+      outsideMessage(live.lastSeq + 1),
+      createCoreEvent(registry, {
+        type: "core.tools_bound",
+        actor: "system",
+        payload: { toolNames: ["deploy"], configHash: "h", marksEnd: true },
+        sessionId: "s1",
+        seq: live.lastSeq + 2,
+        at: 0,
+        id: "new-run",
+      }),
+    ])
+    const endSeq = live.lastSeq + 2
+    for (const query of [{ sessionId: "s1" }, { sessionId: "s1", lastSeq: String(endSeq) }]) {
+      const end = endOf(parseFrames(await (await handler(getRequest(query))).text()))
+      expect(end).toEqual({ sessionId: "s1", lastSeq: endSeq })
+    }
+  })
+
+  it("客户端 lastSeq 越过标记、标记之后有 40 条 run 外消息：tail(32) 找不到就翻倍到 64，找到并给 state", async () => {
+    class CountingLog extends InMemoryEventLog {
+      readonly tails: number[] = []
+      override async tail(sessionId: string, n: number): Promise<Event[]> {
+        this.tails.push(n)
+        return super.tail(sessionId, n)
+      }
+    }
+    const log = new CountingLog()
+    const { handler } = setup({ log })
+    const live = await pausedSession(handler)
+    await log.append(Array.from({ length: 40 }, (_, i) => outsideMessage(live.lastSeq + 1 + i)))
+    const endSeq = live.lastSeq + 40
+
+    log.tails.length = 0
+    const frames = parseFrames(
+      await (await handler(getRequest({ sessionId: "s1", lastSeq: String(endSeq) }))).text(),
+    )
+    expect(frames.filter((f) => f.id !== undefined)).toEqual([])
+    expect(endOf(frames)).toEqual({ sessionId: "s1", lastSeq: endSeq, state: live.state })
+    // 钳末尾的 tail(1)、找标记的 32 → 64、最后复核末尾的 tail(1)
+    expect(log.tails).toEqual([1, 32, 64, 1])
   })
 
   it("从没暂停过的会话（跑完 / 没有）：end 不带 state", async () => {

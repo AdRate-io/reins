@@ -32,7 +32,7 @@ import type {
 } from "../events/core.js"
 import { createEvent, type EventDraft } from "../events/create.js"
 import { uuidv7 } from "../events/id.js"
-import { createCoreRegistry, type EventSchemaRegistry } from "../events/registry.js"
+import { createCoreRegistry, draftShellProblem, type EventSchemaRegistry } from "../events/registry.js"
 import { type LoweringOutcome, type LoweringStreamContext, lossesOf } from "../lowering/types.js"
 import { estimateTotal, roughTokenEstimate } from "../projection/estimate.js"
 import { isModelInvisibleByDefault } from "../projection/filter.js"
@@ -183,9 +183,25 @@ function checkInputDraft(draft: EventDraft): EventDraft {
       `input draft actor must be user, model, tool, system or host, got ${String(draft.actor)}`,
     )
   }
+  // 壳字段（trust / parentId / provenance / replay）与读侧 assertBase 同一判定：写进去读不出来的草稿会让会话永久打不开
+  const shell = draftShellProblem(draft as unknown as Record<string, unknown>)
+  if (shell !== undefined) {
+    const value = (draft as unknown as Record<string, unknown>)[shell.field]
+    throw new RangeError(`input draft field ${shell.field} must be ${shell.expect}, got ${shownValue(value)}`)
+  }
   const problem = corePayloadProblem(draft)
   if (problem !== undefined) throw new RangeError(`input draft ${draft.type}: ${problem}`)
   return draft
+}
+
+/** 报错里展示一个任意值：不用 JSON.stringify（对象里可能有循环引用） */
+function shownValue(v: unknown): string {
+  if (v === null) return "null"
+  if (typeof v === "function") return "a function"
+  if (Array.isArray(v)) return "an array"
+  if (typeof v === "object") return "an object"
+  if (typeof v === "bigint" || typeof v === "symbol") return typeof v
+  return String(v)
 }
 
 /**
@@ -222,22 +238,29 @@ const PULLED_DRAFT_TYPES: ReadonlySet<string> = new Set(["core.user_message", "c
 
 /**
  * 校验 `pullInput` 的返回值：是数组 → 逐条过收窄白名单与 `checkInputDraft` → 逐条查注册表。
- * 全部通过才返回；不合规抛 RangeError（循环据此以 error 结束，这一批一条不写）
+ * 全部通过才返回；不合规抛 RangeError（循环据此以 error 结束，这一批一条不写）。
+ * 进行中草稿白名单的真源（真源索引）：server `submit` 用同一个函数校验宿主交的草稿。
+ * `label` 只改它自己三句错误文案的开头（缺省 "pullInput"，循环内不传、文案逐字不变）；server submit 传 "submit"。
+ * 内部调的 `checkInputDraft` 文案仍以 `input draft …` 开头
  */
-function checkPulledDrafts(value: unknown, registry: EventSchemaRegistry): EventDraft[] {
+export function checkPulledDrafts(
+  value: unknown,
+  registry: EventSchemaRegistry,
+  label = "pullInput",
+): EventDraft[] {
   if (!Array.isArray(value)) {
-    throw new RangeError(`pullInput must return an array of event drafts, got ${describe(value)}`)
+    throw new RangeError(`${label} must return an array of event drafts, got ${describe(value)}`)
   }
   return value.map((raw: unknown) => {
     const draft = (typeof raw === "object" && raw !== null ? raw : {}) as EventDraft
     const type = draft.type
     if (typeof type !== "string" || (!PULLED_DRAFT_TYPES.has(type) && !type.startsWith("ext."))) {
       throw new RangeError(
-        `pullInput draft rejects event type ${String(type)}: only core.user_message, core.system_note or ext.* are accepted`,
+        `${label} draft rejects event type ${String(type)}: only core.user_message, core.system_note or ext.* are accepted`,
       )
     }
     checkInputDraft(draft)
-    if (!registry.has(type)) throw new RangeError(`pullInput draft type ${type} is not registered`)
+    if (!registry.has(type)) throw new RangeError(`${label} draft type ${type} is not registered`)
     return draft
   })
 }
@@ -437,7 +460,7 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
     // 起步解析输给了中止（BUG-261125-2）：手里只有宿主工具，按这张表签的 configHash / 工具摘要与真实配置对不上，
     // 拿它续跑必撞 config_mismatch（Socket 贡献的工具在等审批时尤其如此）。所以不签新状态：pending 与上一条带状态的
     // run_paused 签的一致时，原样沿用它的状态与 awaiting——那份凭据本来就仍然有效（validateResume 只要求它的
-    // lastSeq 不超过日志、pending 与配置对得上），这里只是让它重新成为会话末尾、补发能交出去。对不上（停止收尾清空了
+    // lastSeq 不超过日志、pending 与配置对得上），这里只是让它重新成为最后一条 run 标记、补发能交出去。对不上（停止收尾清空了
     // pending、或回填改变了 pending）才退回按手头这张表签：停止后没有可续跑的东西，回填改变 pending 的边角只能靠新消息重新发起
     const carried = abortedWhileResolving
       ? await carriedPauseOf(timeline, await computePendingDigest(pending))
@@ -631,7 +654,7 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
       let raw: unknown = []
       let thrown: { value: unknown } | undefined
       try {
-        raw = await cfg.pullInput({ sessionId, turn: turns + 1 })
+        raw = await cfg.pullInput({ sessionId, turn: turns + 1, timeline })
       } catch (err) {
         thrown = { value: err }
       }

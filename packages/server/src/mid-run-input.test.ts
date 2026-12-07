@@ -652,7 +652,7 @@ describe("落回普通路径", () => {
     await run?.done
   })
 
-  it("停止收尾 run 进行中 POST：409（没有信箱）", async () => {
+  it("停止收尾 run 进行中 POST：409（信箱不收 HTTP）", async () => {
     const appendGate = gate()
     let reached!: () => void
     const atAppend = new Promise<void>((r) => {
@@ -724,7 +724,7 @@ describe("落回普通路径", () => {
     expect(refsIn(await logged(log, "s1"))).toEqual([])
   })
 
-  it("共用 runs：发起的 handler 没开 midRunInput → 409（run 没有信箱）；收投递的 handler 没开 → 409", async () => {
+  it("共用 runs：发起的 handler 没开 midRunInput → 409（acceptsHttp 为 false）；收投递的 handler 没开 → 409", async () => {
     const w1 = waitTool()
     const a = setup(WAIT_THEN_ANSWER, [w1.tool], { midRunInput: false })
     const onA = createAgentHandler(a.agent, { heartbeatMs: 0, midRunInput: true, runs: a.runs })

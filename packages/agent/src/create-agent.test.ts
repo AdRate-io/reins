@@ -315,4 +315,46 @@ describe("createAgent", () => {
     expect(ok.status).toBe(200)
     await ok.text()
   })
+
+  it("agent.submit 转调 handler.submit：空闲会话 started、草稿壳字段原样；带 runLease 时 submit 占的名额占租约、结束释放", async () => {
+    const runLease = new InMemoryRunLease()
+    const store = { ...memoryStore(), runLease }
+    const agent = createAgent({
+      model: scripted(),
+      tools: [add],
+      store,
+      handler: { heartbeatMs: 0, encode: () => rawEncoder },
+    })
+    // 先由"别的实例"占住租约：submit 回 busy(other_instance)
+    expect(await runLease.acquire("s1", "elsewhere", 60_000)).toBe(true)
+    const draft = {
+      type: "core.user_message",
+      actor: "host",
+      trust: "untrusted",
+      provenance: { source: "test:job", ref: "j1" },
+      payload: { content: [{ type: "text", text: "2+3" }] },
+    } as const
+    expect(await agent.submit({ sessionId: "s1", drafts: [draft] })).toEqual({
+      status: "busy",
+      sessionId: "s1",
+      reason: "other_instance",
+    })
+    await runLease.release("s1", "elsewhere")
+
+    const outcome = await agent.submit({ sessionId: "s1", drafts: [draft] })
+    expect(outcome.status).toBe("started")
+    if (outcome.status !== "started") throw new Error("unreachable")
+    // 名额占着时租约在本实例手里
+    expect(runLease.holderOf("s1")).toBeDefined()
+    expect(runLease.holderOf("s1")).not.toBe("elsewhere")
+    expect(await outcome.written).toBe(true)
+    await outcome.done
+    expect(runLease.holderOf("s1")).toBeUndefined()
+    const user = (await store.log.tail("s1", 20)).find((e) => e.type === "core.user_message")
+    expect(user).toMatchObject({
+      actor: "host",
+      trust: "untrusted",
+      provenance: { source: "test:job", ref: "j1" },
+    })
+  })
 })

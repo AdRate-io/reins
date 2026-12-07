@@ -32,7 +32,7 @@ Replay a recorded session without a key — the timeline is the only source of t
 node examples/minimal/replay.ts examples/minimal/recordings/weather-deploy.jsonl --html /tmp/replay.html
 ```
 
-Observing a run needs no hook in-process: `agent.run()` is an async generator that yields every event as it is appended, so `for await (const event of agent.run({ input }))` is the observer. Over HTTP the handler consumes that generator for you and exposes the same stream as `onEvent(event, { sessionId, principal, request })` — see `@reinsjs/server`'s README, "Observability".
+Observing a run needs no hook in-process: `agent.run()` is an async generator that yields every event as it is appended, so `for await (const event of agent.run({ input }))` is the observer. Over HTTP the handler consumes that generator for you and exposes the same stream as `onEvent(event, { sessionId, principal, request, origin })` — see `@reinsjs/server`'s README, "Observability".
 
 ## Packages
 
@@ -216,6 +216,8 @@ would confirm that the session exists. Throwing a `Response` returns it verbatim
 loudly, not wave a stranger through quietly.
 
 **One instance is not many.** The "one run per session" guard (`409 run_in_progress`) is kept in an in-process registry by default. Behind a load balancer, two instances can both start a run on the same session; the second wastes a model call and then hits `seq_conflict` — the log stays correct, the call does not. Share a `RunLease` through the store to make the guard span processes: `pgStores()` provides one and `createAgent` installs it automatically; with `@reinsjs/server` directly, pass `runs: leasedRunRegistry(store.runLease)`. A `GET` reconnect that lands on another instance replays the log and ends — use sticky sessions for a live tail.
+
+**`submit` is an in-process API.** `handler.submit` / `agent.submit` write your host's drafts with the shell fields you give them and skip `principal` and `authorizeSession`: never forward a network request body (or its drafts) to it, or a client could write messages with system trust.
 
 **Request bodies are capped.** A `POST` body over 16 MiB answers `413 payload_too_large` without being read to the end or parsed — on a single instance, one oversized request would otherwise take the process and every session on it down. The limit counts bytes as they arrive, so a missing or understated `Content-Length` does not get around it. Change it with `maxBodyBytes` (a positive integer, or `Infinity` for no limit); images sent by reference keep bodies small.
 

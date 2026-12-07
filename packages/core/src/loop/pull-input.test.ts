@@ -8,9 +8,10 @@ import { describe, expect, it } from "vitest"
 import type { Event } from "../events/base.js"
 import type { CoreEvent } from "../events/core.js"
 import type { EventDraft } from "../events/create.js"
+import { createCoreRegistry } from "../events/registry.js"
 import { InMemoryEventLog } from "../store/in-memory.js"
 import { callTool, ScriptedLowering, type ScriptedTurn, say } from "../testing/scripted-lowering.js"
-import { runLoop } from "./run-loop.js"
+import { checkPulledDrafts, runLoop } from "./run-loop.js"
 import { RunStop, STOPPED_NOTE } from "./stop.js"
 import { defineTool } from "./tools.js"
 import type { LoopConfig, PullInputContext, RunResult, Socket, Tool } from "./types.js"
@@ -101,7 +102,7 @@ describe("pullInput 拉取点", () => {
     }
     const { result } = await drain(runLoop({ ...base, input: "go", pullInput, sockets: [perception] }))
     expect(result.status).toBe("done")
-    expect(calls).toEqual([
+    expect(calls.map(({ sessionId, turn }) => ({ sessionId, turn }))).toEqual([
       { sessionId: SESSION, turn: 1 },
       { sessionId: SESSION, turn: 2 },
     ])
@@ -148,6 +149,61 @@ describe("pullInput 拉取点", () => {
     expect(await all(b.log)).toEqual(await all(a.log))
   })
 
+  it("ctx.timeline 与该轮拉取前的日志逐条相同（id / seq）", async () => {
+    const { log, base } = setup()
+    const seen: { turn: number; ids: string[]; seqs: number[]; logIds: string[] }[] = []
+    const { result } = await drain(
+      runLoop({
+        ...base,
+        input: "go",
+        pullInput: async ({ turn, timeline }) => {
+          const logIds = (await all(log)).map((e) => e.id)
+          seen.push({
+            turn,
+            ids: timeline.map((e) => e.id),
+            seqs: timeline.map((e) => e.seq),
+            logIds,
+          })
+          return []
+        },
+      }),
+    )
+    expect(result.status).toBe("done")
+    expect(seen).toHaveLength(2)
+    for (const s of seen) {
+      expect(s.ids).toEqual(s.logIds)
+      expect(s.seqs).toEqual(s.seqs.map((_, i) => i + 1))
+    }
+  })
+
+  for (const [label, makeAbort] of [
+    ["起步前 signal 已中止", "start"],
+    ["模型调用中途中止", "mid"],
+  ] as const) {
+    it(`返回空数组与不传 pullInput：${label}时日志去掉 id / at 后逐字相同（server 一律装 pullInput 的对照）`, async () => {
+      const arm = async (withPull: boolean) => {
+        const controller = new AbortController()
+        if (makeAbort === "start") controller.abort()
+        const { log, base } = setup((_input, turn) => {
+          if (turn === 1) controller.abort()
+          return turn === 0
+            ? { drafts: [callTool("c1", "look", {})] }
+            : { drafts: [say("late")], outcome: { stopReason: "aborted" } }
+        })
+        await drain(
+          runLoop({
+            ...base,
+            input: "go",
+            signal: controller.signal,
+            ...(withPull ? { pullInput: () => [] } : {}),
+          }),
+        )
+        return (await all(log)).map(({ id: _id, at: _at, ...rest }) => rest)
+      }
+      expect(await arm(true)).toEqual(await arm(false))
+    })
+  }
+
   it("补跑 pending 的那轮不拉：拉到的输入落在补出的 tool_result 之后", async () => {
     const approvalTool = defineTool<Record<string, never>>({
       name: "look",
@@ -168,7 +224,9 @@ describe("pullInput 拉取点", () => {
     )
     expect(result.status).toBe("done")
     // 补跑轮不计轮次也不拉；补齐后的第一个模型轮才拉，turn = 1
-    expect(calls).toEqual([{ sessionId: SESSION, turn: 1 }])
+    expect(calls.map(({ sessionId, turn }) => ({ sessionId, turn }))).toEqual([
+      { sessionId: SESSION, turn: 1 },
+    ])
     const tl = await all(log)
     const resultSeq = tl.find((e) => e.type === "core.tool_result")?.seq ?? 0
     const pulledSeq = tl.filter((e) => e.type === "core.user_message").at(-1)?.seq ?? 0
@@ -358,6 +416,10 @@ describe("pullInput 中止与失败", () => {
     ],
     ["非法 actor", [{ type: "core.user_message", actor: "boss", payload: { content: [] } }]],
     ["未登记的 ext.*", [{ type: "ext.unknown", actor: "host", payload: {} }]],
+    [
+      "壳字段 trust 拼错",
+      [{ type: "core.user_message", actor: "host", trust: "trusted", payload: { content: [] } }],
+    ],
     ["合规的后面跟一条不合规", [user("ok"), { type: "core.compaction", actor: "model", payload: {} }]],
   ]
   for (const [label, value] of invalid) {
@@ -382,4 +444,78 @@ describe("pullInput 中止与失败", () => {
       expect(tl.at(-1)?.payload).toEqual({ status: "error", category: "input" })
     })
   }
+})
+
+describe("checkPulledDrafts 导出与草稿壳字段", () => {
+  const registry = createCoreRegistry()
+  const messageOf = (fn: () => unknown) => {
+    try {
+      fn()
+    } catch (err) {
+      expect(err).toBeInstanceOf(RangeError)
+      return (err as Error).message
+    }
+    throw new Error("应当抛出")
+  }
+
+  it("缺省 label 与循环内文案逐字相同；传 label 只换三句开头，input draft … 不变", () => {
+    expect(messageOf(() => checkPulledDrafts(null, registry))).toBe(
+      "pullInput must return an array of event drafts, got null",
+    )
+    expect(messageOf(() => checkPulledDrafts(null, registry, "submit"))).toBe(
+      "submit must return an array of event drafts, got null",
+    )
+    const compaction = [{ type: "core.compaction", actor: "model", payload: {} }]
+    expect(messageOf(() => checkPulledDrafts(compaction, registry, "submit"))).toBe(
+      "submit draft rejects event type core.compaction: only core.user_message, core.system_note or ext.* are accepted",
+    )
+    const ghost = [{ type: "ext.ghost", actor: "host", payload: {} }]
+    expect(messageOf(() => checkPulledDrafts(ghost, registry, "submit"))).toBe(
+      "submit draft type ext.ghost is not registered",
+    )
+    const badActor = [{ type: "core.user_message", actor: "boss", payload: { content: [] } }]
+    expect(messageOf(() => checkPulledDrafts(badActor, registry, "submit"))).toBe(
+      "input draft actor must be user, model, tool, system or host, got boss",
+    )
+  })
+
+  it("壳字段不合规：文案按 field / expect / 值的展示规则", () => {
+    const one = (shell: Record<string, unknown>) =>
+      messageOf(() =>
+        checkPulledDrafts(
+          [{ type: "core.user_message", actor: "host", payload: { content: [] }, ...shell }],
+          registry,
+        ),
+      )
+    expect(one({ trust: "trusted" })).toBe(
+      "input draft field trust must be principal|system|model|untrusted, got trusted",
+    )
+    expect(one({ parentId: 3 })).toBe("input draft field parentId must be a string or undefined, got 3")
+    expect(one({ provenance: { ref: "x" } })).toBe(
+      "input draft field provenance must be { source: string }, got an object",
+    )
+    expect(one({ replay: null })).toBe("input draft field replay must be an object or undefined, got null")
+    expect(one({ trust: () => 1 })).toBe(
+      "input draft field trust must be principal|system|model|untrusted, got a function",
+    )
+    expect(one({ parentId: [1] })).toBe(
+      "input draft field parentId must be a string or undefined, got an array",
+    )
+    expect(one({ parentId: 1n })).toBe("input draft field parentId must be a string or undefined, got bigint")
+  })
+
+  it("起步 input 的草稿壳字段不合规：抛 RangeError，一条不写", async () => {
+    const { log, base } = setup()
+    const gen = runLoop({
+      ...base,
+      input: {
+        type: "core.user_message",
+        actor: "host",
+        trust: "trusted",
+        payload: { content: [] },
+      } as never,
+    })
+    await expect(drain(gen)).rejects.toThrow(RangeError)
+    expect(await all(log)).toEqual([])
+  })
 })

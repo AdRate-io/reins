@@ -16,7 +16,14 @@ import { createCoreRegistry } from "../events/registry.js"
 import { InMemoryEventLog } from "../store/in-memory.js"
 import { callTool, ScriptedLowering, type ScriptedTurn, say } from "../testing/scripted-lowering.js"
 import { runLoop } from "./run-loop.js"
-import { awaitingOf, lastRunMarker, RUN_MARKER_TYPES, runStatusOf } from "./run-status.js"
+import {
+  awaitingOf,
+  lastModelOutputSeq,
+  lastRunMarker,
+  needsTurn,
+  RUN_MARKER_TYPES,
+  runStatusOf,
+} from "./run-status.js"
 import { pendingToolCalls } from "./state.js"
 import { RunStop } from "./stop.js"
 import { subagentPause } from "./subagent.js"
@@ -580,5 +587,62 @@ describe("runStatusOf / lastRunMarker", () => {
     expect(lastRunMarker([...timeline.slice(0, 2)])?.type).toBe("core.tools_bound")
     expect(lastRunMarker([])).toBeUndefined()
     expect(status(lastRunMarker(timeline))).toMatchObject({ state: "done" })
+  })
+})
+
+describe("lastModelOutputSeq / needsTurn", () => {
+  let seq = 0
+  const ev = (type: string, payload: unknown = {}): Event =>
+    ({
+      id: `e${++seq}`,
+      sessionId: SESSION,
+      seq,
+      at: 1000 + seq,
+      type,
+      schemaVersion: 1,
+      actor: "system",
+      trust: "system",
+      payload,
+    }) as Event
+  const tl = (...types: [string, unknown?][]): Event[] => {
+    seq = 0
+    return types.map(([t, p]) => ev(t, p ?? {}))
+  }
+  const bound = (marksEnd = true): [string, unknown] => [
+    "core.tools_bound",
+    { toolNames: [], configHash: "h", ...(marksEnd ? { marksEnd: true } : {}) },
+  ]
+  const ended = (status = "done"): [string, unknown] => ["core.run_ended", { status }]
+  const user: [string] = ["core.user_message"]
+
+  it("lastModelOutputSeq：无输出 0；thinking / text / tool_call 各算", () => {
+    expect(lastModelOutputSeq(tl(user, ["core.system_note"]))).toBe(0)
+    expect(lastModelOutputSeq(tl(user, ["core.model_thinking"], ["core.system_note"]))).toBe(2)
+    expect(lastModelOutputSeq(tl(user, ["core.model_text"]))).toBe(2)
+    expect(lastModelOutputSeq(tl(user, ["core.model_text"], ["core.tool_call"], ["core.tool_result"]))).toBe(
+      3,
+    )
+  })
+
+  it("needsTurn 逐格", () => {
+    expect(needsTurn([])).toBe(false)
+    expect(needsTurn(tl(user))).toBe(true) // 无标记只有 user_message
+    expect(needsTurn(tl(["core.system_note"]))).toBe(false) // 无标记只有 system_note
+    expect(needsTurn(tl(user, ["core.model_text"], bound()))).toBe(true) // 最后标记是带 marksEnd 的 tools_bound
+    expect(needsTurn(tl(user, ["core.model_text"], bound(false)))).toBe(false) // 不带 marksEnd
+    expect(needsTurn(tl(bound(), user, ["core.model_text"], ended()))).toBe(false) // done 后无事件
+    expect(needsTurn(tl(bound(), user, ["core.model_text"], ended(), user))).toBe(true) // done 后 user_message
+    expect(needsTurn(tl(bound(), user, ["core.model_text"], ended(), ["core.system_note"], ["ext.x"]))).toBe(
+      false,
+    ) // done 后只有 system_note / ext.*
+    expect(needsTurn(tl(["core.run_paused", { reason: "host", stopped: true, awaiting: [] }]))).toBe(false) // 起步即中止
+    // user_message 被拉进 run 后模型尚未输出就预算暂停
+    expect(
+      needsTurn(
+        tl(bound(), user, ["core.model_text"], user, ["core.run_paused", { reason: "budget", awaiting: [] }]),
+      ),
+    ).toBe(true)
+    expect(needsTurn(tl(bound(), user, ["core.model_text"], user, ["core.model_text"], ended()))).toBe(false) // 模型已回应
+    expect(needsTurn(tl(bound(), user, ["core.model_thinking"], ended()))).toBe(false) // 只有思考的回应
   })
 })

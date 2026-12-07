@@ -21,6 +21,7 @@
 import type { Event } from "../events/base.js"
 import type { AwaitingCall, CoreEvent } from "../events/core.js"
 import { createCoreRegistry, type EventSchemaRegistry } from "../events/registry.js"
+import { isModelOutput } from "../replay/replay.js"
 import { checkRunEnded, checkRunPaused } from "./run-marker.js"
 import { isClientTool } from "./tools.js"
 import type { Interruption, PauseReason, Tool, ToolCallEvent } from "./types.js"
@@ -143,10 +144,8 @@ export function runStatusOf(input: {
   }
   const { seq, at } = marker
   switch (marker.type) {
-    case "core.tools_bound": {
-      const p = marker.payload as { marksEnd?: unknown } | null
-      return p?.marksEnd === true ? { state: "interrupted", seq, startedAt: at } : { state: "unknown" }
-    }
+    case "core.tools_bound":
+      return isUnfinishedStart(marker) ? { state: "interrupted", seq, startedAt: at } : { state: "unknown" }
     case "core.run_paused": {
       // 形状判据与 transcriptOf 共用（run-marker.ts）
       const p = checkRunPaused(marker.payload)
@@ -171,4 +170,41 @@ export function runStatusOf(input: {
     default:
       return { state: "unknown" }
   }
+}
+
+/**
+ * 带 marksEnd 的 core.tools_bound：run 起了步、承诺以终结事件收尾。它是最后一条 run 标记 ⟺ 上一个 run 没收尾（或刚复制出的分支）。
+ * runStatusOf 判 interrupted 与 needsTurn 共用这一个判断
+ */
+function isUnfinishedStart(e: Event): boolean {
+  return e.type === "core.tools_bound" && (e.payload as { marksEnd?: unknown } | null)?.marksEnd === true
+}
+
+/**
+ * 最后一条模型输出（replay 的 isModelOutput：core.model_thinking / core.model_text / core.tool_call）的 seq；没有为 0。
+ * 只有思考、没有正文的一次输出也算（真源索引"会话是否有待回应输入"：server 的叫醒与停止判定、宿主的续跑扫描共用）
+ */
+export function lastModelOutputSeq(timeline: readonly Event[]): number {
+  for (let i = timeline.length - 1; i >= 0; i--) {
+    const e = timeline[i]
+    if (e !== undefined && isModelOutput(e)) return e.seq
+  }
+  return 0
+}
+
+/**
+ * 会话里有没有"新 run 该回应"的东西：最后一条 run 标记（lastRunMarker）是带 marksEnd 的 core.tools_bound（与 runStatusOf 判 interrupted
+ * 同一条件：上一个 run 起了步没收尾，或刚复制出的分支）→ true；否则有 seq 大于 lastModelOutputSeq 的 core.user_message → true。
+ * 只看 type / seq / marksEnd；system_note 与 ext.* 不算（循环与模块自己写 system_note）。不判状态是否允许起 run——那是调用方结合 runStatusOf 的事
+ */
+export function needsTurn(timeline: readonly Event[]): boolean {
+  const marker = lastRunMarker(timeline)
+  if (marker !== undefined && isUnfinishedStart(marker)) return true
+  const out = lastModelOutputSeq(timeline)
+  for (let i = timeline.length - 1; i >= 0; i--) {
+    const e = timeline[i]
+    if (e === undefined || e.seq <= out) break
+    if (e.type === "core.user_message") return true
+  }
+  return false
 }

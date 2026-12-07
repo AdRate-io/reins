@@ -165,16 +165,33 @@ function assertBase(raw: unknown): EventBase {
   if (!Number.isInteger(r.schemaVersion) || (r.schemaVersion as number) < 1)
     fail("schemaVersion", "an integer >= 1")
   if (typeof r.actor !== "string" || !ACTORS.has(r.actor)) fail("actor", "user|model|tool|system|host")
-  if (typeof r.trust !== "string" || !TRUSTS.has(r.trust)) fail("trust", "principal|system|model|untrusted")
-  if (r.parentId !== undefined && typeof r.parentId !== "string") fail("parentId", "a string or undefined")
+  // trust 在读侧必须在场（草稿可以不带，由 createEvent 按 actor 补缺省）；其余四个壳字段与写侧草稿校验同一判定
+  if (typeof r.trust !== "string") fail("trust", TRUST_EXPECT)
+  const shell = draftShellProblem(r)
+  if (shell !== undefined) fail(shell.field, shell.expect)
+  return r as unknown as EventBase
+}
+
+const TRUST_EXPECT = "principal|system|model|untrusted"
+
+/**
+ * 草稿可选的四个壳字段的形状判定（真源索引：读侧 `assertBase` 与写侧 `checkInputDraft` 同一判定）。
+ * 按 trust → parentId → provenance → replay 的顺序，返回第一个不合规的字段与期望（与 `assertBase` 报错的实参逐字相同）；全合规返回 undefined。
+ * trust 不在场时不算问题（草稿可省略；读侧另判必须在场）。不看 actor / type / payload
+ */
+export function draftShellProblem(r: Record<string, unknown>): { field: string; expect: string } | undefined {
+  if (r.trust !== undefined && (typeof r.trust !== "string" || !TRUSTS.has(r.trust)))
+    return { field: "trust", expect: TRUST_EXPECT }
+  if (r.parentId !== undefined && typeof r.parentId !== "string")
+    return { field: "parentId", expect: "a string or undefined" }
   if (r.provenance !== undefined) {
     const p = r.provenance as Record<string, unknown> | null
     if (typeof p !== "object" || p === null || typeof p.source !== "string")
-      fail("provenance", "{ source: string }")
+      return { field: "provenance", expect: "{ source: string }" }
   }
   if (r.replay !== undefined && (typeof r.replay !== "object" || r.replay === null))
-    fail("replay", "an object or undefined")
-  return r as unknown as EventBase
+    return { field: "replay", expect: "an object or undefined" }
+  return undefined
 }
 
 /** 恒等升级：载荷形状不变、只是新版本可能带旧代码不认识的写法 */

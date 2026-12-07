@@ -2,15 +2,19 @@
  * createAgentHandler：把 runLoop 装进一个 Web 标准 handler（技术方案 §12）。
  *
  *   POST  body: { sessionId?, input?, lastSeq?, resume?, decisions? }
- *         → 补发 (lastSeq, 末尾] 的事件 → 起一个 run → 实时推每条刚 append 的事件 → result 帧 → 关闭
+ *         → 补发 (lastSeq, 末尾] 的事件 → 占名额、起一个 run → 实时推每条刚 append 的事件 → result 帧 → 关闭
  *   POST  body: { sessionId, stop: true } → 停止（JSON 应答，不开流；见 AgentRequestBody.stop）
- *   POST  body: { sessionId, input, deliveryId? } 打在本进程正在跑的 run 上且开了 midRunInput
- *         → 入这个 run 的信箱，回 202 JSON（不开流）；run 在下一次调模型前写进时间线（见 HandlerOptions.midRunInput）
+ *   POST  body: { sessionId, input, deliveryId? } 打在本进程收 HTTP 投递的名额上（发起方开了 midRunInput）
+ *         → 入名额的信箱，回 202 JSON（不开流）；run 在下一次调模型前写进时间线（见 HandlerOptions.midRunInput）
  *   GET   ?sessionId=…&lastSeq=N   （或 Last-Event-ID 头，EventSource 重连时自动带）
- *         → 补发 (N, 末尾] → 若本进程正有该会话的 run 在跑则继续实时推到 result；否则 end 帧 → 关闭
+ *         → 补发 (N, 末尾] → 若本进程正有该会话的名额则继续实时推到 result / end；否则 end 帧 → 关闭
+ *   handler.submit({ sessionId, drafts, wake? … })（进程内方法，网络上碰不到）
+ *         → 宿主自己的草稿原样进会话：入已有名额的信箱，或自己占名额按叫醒策略起 run / 只记录（2026-12-07 方案）
  *
+ * 名额（`RunRegistry` 里一个会话的登记项）由名额事件流 `slotEvents` 驱动：第一段 core run（HTTP 发起者的那段）之后循环判定——
+ * 信箱里还有 submit 草稿就续一段 run 或在 run 之外落盘，停止后按 `stopNeeded` 补记一笔；HTTP 投递仍随名额收尾丢弃。
  * 事件的 SSE `id:` 就是 seq，所以"重连补发"不需要任何额外状态：客户端记住最后一个 id，服务端从日志读。
- * 同一会话同时只允许一个 run（409）；发起者断开缺省不中止 run，日志照常写，重连即接上。
+ * 同一会话同时只允许一个名额（409）；发起者断开缺省不中止 run，日志照常写，重连即接上。
  * 登记表缺省只在进程内（`InMemoryRunRegistry`）；多实例部署传 `runs: leasedRunRegistry(store.runLease)`。
  */
 import {
@@ -19,18 +23,22 @@ import {
   awaitingOf,
   type ContentPart,
   checkImageRefs,
+  checkPulledDrafts,
   computeConfigHash,
   createCoreRegistry,
+  createEvent,
   type Event,
   type EventDraft,
   type EventLog,
   isImageRef,
+  isStopped,
   isSupportedImageMime,
   type LoopConfig,
   lastRunMarker,
   type Principal,
   pausedStateOf,
   pendingToolCalls,
+  RUN_MARKER_TYPES,
   type RunResult,
   RunStateError,
   RunStop,
@@ -40,12 +48,20 @@ import {
   runLoop,
   SchemaError,
   SESSION_ID_RE,
+  type SerializedRunState,
   type Tool,
   type ToolCallEvent,
   uuidv7,
   validateResume,
 } from "@reinsjs/core"
-import { claiming, MAILBOX_LIMIT, Mailbox, USER_DELIVERY_SOURCE } from "./mailbox.js"
+import {
+  claiming,
+  claimKeyOf,
+  deliveredKeysOf,
+  MAILBOX_LIMIT,
+  Mailbox,
+  USER_DELIVERY_SOURCE,
+} from "./mailbox.js"
 import {
   type ActiveRun,
   type Channel,
@@ -57,18 +73,23 @@ import {
 import { encodeSseFrame, rawEncoder, SSE_HEADERS, SSE_HEARTBEAT } from "./sse.js"
 import type {
   AgentDefinition,
-  AgentHandler,
+  AgentHandlerWithSubmit,
   AgentRequestBody,
   EventObserverInput,
   HandlerContext,
   HandlerOptions,
   QueuedResponse,
   SessionAuthzInput,
+  SlotOrigin,
   StopResponse,
   StreamEncoder,
   StreamEncoderFactory,
   StreamItem,
+  SubmitInput,
+  SubmitOutcome,
+  WakePolicy,
 } from "./types.js"
+import { decideWake, type SlotAction, type SlotSignal, stopNeeded } from "./wake.js"
 
 export const DEFAULT_HEARTBEAT_MS = 15_000
 
@@ -124,6 +145,9 @@ async function readBodyText(request: Request, limit: number): Promise<string | t
 
 /** 会话 id 回在响应头里，客户端不必等 start 帧就能拿到（新会话时尤其有用） */
 export const SESSION_HEADER = "x-reins-session"
+
+/** submit 占名额时缺省交给 `onEvent` 的占位请求的 URL（method POST）；区分名额由谁占看 `EventObserverInput.origin` */
+export const IN_PROCESS_REQUEST_URL = "https://in-process.reins.invalid/"
 
 function json(status: number, body: unknown, headers: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(body), {
@@ -471,45 +495,86 @@ function lastSeqOf(request: Request, url: URL): number | string {
   return isNonNegativeInt(n) ? n : "lastSeq must be a non-negative integer"
 }
 
+/** 报错与告警里展示任意抛出值 */
+function messageOf(err: unknown): string {
+  return err instanceof Error ? err.message : String(err)
+}
+
+/** submit 入参报错里展示一个值：字符串加引号、null 写 null、其余写 typeof */
+function describeValue(v: unknown): string {
+  if (typeof v === "string") return JSON.stringify(v)
+  if (v === null) return "null"
+  return typeof v
+}
+
+const MARKER_SET: ReadonlySet<string> = new Set(RUN_MARKER_TYPES)
+
+const WAKE_POLICIES: ReadonlySet<unknown> = new Set<WakePolicy>(["auto", "always", "never"])
+
+/** 名额 signal 的三态：没中止 / 用户停止（core isStopped）/ 其它中止 */
+function signalOf(signal: AbortSignal): SlotSignal {
+  if (!signal.aborted) return "live"
+  return isStopped(signal) ? "stopped" : "aborted"
+}
+
+/** 名额第一次判定的结论（submit 发起方据此决定返回什么）；读日志失败时带 error */
+type FirstDecision = { action: SlotAction; error?: unknown }
+
 /**
- * 旁路观测（`HandlerOptions.onEvent`）：把 run 追加的每条事件依次交给钩子，不改事件、不挡 run。
+ * 旁路观测（`HandlerOptions.onEvent`）的观测器，每个名额一个：把名额里每段追加的事件依次交给钩子，不改事件、不挡 run。
  *
  * - **先 yield 再调钩子**：yield 出去的事件由 `ActiveRun.drive` 广播给 SSE 订阅者，钩子在那之后才跑，SSE 时延不受观测者影响。
  * - **异步返回值按事件顺序串成一条链**，但拉下一条事件不等它——观测是旁路，宿主的日志服务慢不该拖慢模型。
- *   `finally` 里等整条链结束：生成器返回之后 `drive` 才 `finish`，所以 result 帧与 `run.done` 都排在最后一次观测之后，
- *   Workers 的 `waitUntil(run.done)` 就能覆盖到观测者的收尾写入。
- * - **钩子出错一律不上抛**：throw（同步）与 reject（异步）都进同一个 catch，经 `warn` 报出，一次 run 只报一次
- *   （观测者若每条事件都失败，刷屏没有信息量）。run 本身照常跑到底。
+ * - **按段等链**：`observe` 包一段（一段 core run 或一次落盘），段结束时 `finally` 里等这段的整条链。于是名额每次判定发生时，
+ *   这个名额此前的钩子已全部跑完；最后一次判定之后到名额结束之间没有任何宿主代码在跑——submit 在那里等名额让出不会与钩子互等。
+ *   生成器返回之后 `drive` 才 `finish`，所以 result 帧与 `run.done` 都排在最后一次观测之后，`waitUntil(run.done)` 覆盖得到。
+ * - **钩子出错一律不上抛**：throw（同步）与 reject（异步）都进同一个 catch，经 `warn` 报出，每个名额只报一次。
  *
  * 为什么包在生成器外面而不是塞进 `runLoop`：runLoop 是可整个复制的普通生成器，观测本就是"消费者拿到每条 yield"这件事；
- * 进程内 `agent.run()` 的宿主 `for await` 就是观测，只有 HTTP 路径的消费者是 handler 自己，才需要这个口子。
+ * 进程内 `agent.run()` 的宿主 `for await` 就是观测，只有 handler 驱动的名额的消费者是 handler 自己，才需要这个口子。
+ * onEvent 没配时 observe 原样转发
  */
-async function* observed(
-  gen: AsyncGenerator<Event, RunResult>,
-  hook: NonNullable<HandlerOptions["onEvent"]>,
-  input: EventObserverInput,
-  warn: (message: string) => void,
-): AsyncGenerator<Event, RunResult> {
-  let chain: Promise<void> = Promise.resolve()
-  let warned = false
-  const report = (event: Event, err: unknown) => {
-    if (warned) return
-    warned = true
-    const reason = err instanceof Error ? err.message : String(err)
-    warn(
-      `[reins/server] The onEvent hook threw (session ${input.sessionId}, event #${event.seq} ${event.type}): ${reason}. The run is unaffected; further errors in this run are not reported.`,
-    )
-  }
-  try {
-    while (true) {
-      const step = await gen.next()
-      if (step.done) return step.value
-      const event = step.value
-      yield event
-      chain = chain.then(() => hook(event, input)).catch((err: unknown) => report(event, err))
+interface SlotObserver {
+  observe<R>(gen: AsyncGenerator<Event, R>): AsyncGenerator<Event, R>
+}
+
+/** 名额：`RunRegistry` 里一个会话的登记项与它的信箱、观测器、判定状态（方案 4.3） */
+interface Slot {
+  run: ActiveRun
+  box: Mailbox
+  sessionId: string
+  principal: Principal | undefined
+  origin: SlotOrigin
+  observer: SlotObserver
+  /** submit 占的名额第一次起 core run 时配置 HTTP 收件（HTTP / 停止收尾名额在开箱时已配置，这里为 undefined） */
+  httpOnFirstRun?: { acceptsHttp: boolean; starterId: string | undefined } | undefined
+  /** 第一段（HTTP 发起者的那段）的 runLoop 已返回：之后发起者断线不再中止名额 */
+  firstDone: boolean
+  /** 本名额已处理过停止（收尾段跑过，或判定时无须再记） */
+  stopSettled: boolean
+  /** 本名额在停止生效时或之后落过盘 */
+  flushedUnderStop: boolean
+  /** 名额第一次判定时调一次（submit 发起方据此决定返回什么） */
+  onFirstDecision?: ((first: FirstDecision) => void) | undefined
+}
+
+/** 调一次 slot.onFirstDecision 并置 undefined */
+function fireFirst(slot: Slot, action: SlotAction, error?: unknown): void {
+  const fn = slot.onFirstDecision
+  if (fn === undefined) return
+  slot.onFirstDecision = undefined
+  fn(error !== undefined ? { action, error } : { action })
+}
+
+/** 包一个生成器：它 return 的那一刻（在外层观测器等钩子链之前）同步调 fn */
+async function* onReturn<R>(gen: AsyncGenerator<Event, R>, fn: () => void): AsyncGenerator<Event, R> {
+  while (true) {
+    const step = await gen.next()
+    if (step.done) {
+      fn()
+      return step.value
     }
-  } finally {
-    await chain
+    yield step.value
   }
 }
 
@@ -523,18 +588,34 @@ interface StreamPlan {
   begin?: () => void
   /** 本连接是 run 的发起者：断开时按 onDisconnect 处理 */
   starter: boolean
+  /** 发起者断开且 onDisconnect 为 "abort" 时调（只在第一段 runLoop 返回前中止名额） */
+  onStarterDisconnect?: () => void
 }
 
 /**
- * 开了 midRunInput 的 handler 起的普通 POST run → 它的信箱。**模块级**而不是每个 handler 一份（AdRate 建议 7）：
+ * 名额 → 它的信箱（每个名额一个，`mailboxFor` 按需建）。**模块级**而不是每个 handler 一份（AdRate 建议 7）：
  * 能拿到这个 ActiveRun 的（共用同一个 `runs` 的任一 handler）就能投递，与停止请求同一条路——按会话装配工具、
  * 每个请求新建 handler 的宿主靠这个。WeakMap 而不挂在 ActiveRun 上：ActiveRun 是公开形状、宿主自定义登记表也会构造它；
  * 以对象同一性为键，不共用 `runs` 的 handler 根本拿不到别人的 ActiveRun，不会串。
- * 进程里装了两份本包时各有一张表，查不到就落回 409（安全）。
+ * 进程里装了两份本包时各有一张表：HTTP 投递查不到就落回 409（安全）；submit 进到另一份建的信箱没人处理，到名额结束才得到 false。
+ * HTTP `deliver` 与 `handleStop` 只 `get`、不新建
  */
 const mailboxes = new WeakMap<ActiveRun, Mailbox>()
 
-export function createAgentHandler(definition: AgentDefinition, options: HandlerOptions = {}): AgentHandler {
+/** 取名额的信箱，没有就新建、登记名额结束即关箱，同步完成 */
+function mailboxFor(run: ActiveRun): Mailbox {
+  const existing = mailboxes.get(run)
+  if (existing !== undefined) return existing
+  const box = new Mailbox()
+  mailboxes.set(run, box)
+  run.onFinish(() => box.close())
+  return box
+}
+
+export function createAgentHandler(
+  definition: AgentDefinition,
+  options: HandlerOptions = {},
+): AgentHandlerWithSubmit {
   const agent = withoutPerRunFields(definition)
   const makeEncoder: StreamEncoderFactory = options.encode ?? (() => rawEncoder)
   const deltas = options.deltas ?? true
@@ -547,27 +628,15 @@ export function createAgentHandler(definition: AgentDefinition, options: Handler
   const { log } = agent
   // 补发与预校验读日志都经注册表升级（P9），与循环看到的形状一致；宿主有 ext.* 事件时在 definition 里给自己的注册表
   const registry = agent.registry ?? createCoreRegistry()
-  /** 普通路径登记到 run 之后**同步**开箱；run 结束（收尾钩子同步跑）即关箱，之后的 POST 一定落回普通路径 */
-  function openMailbox(run: ActiveRun, principal: Principal | undefined, startDeliveryId?: string): Mailbox {
-    const box = new Mailbox(principal?.id, startDeliveryId)
-    mailboxes.set(run, box)
-    run.onFinish(() => box.close())
-    return box
-  }
-
   /**
-   * 图片引用的 HTTP 预校验（媒体引用方案）：与循环同一个 `checkImageRefs`，在 `deliver` 与 `runs.create` 之前做——
-   * 不做的话片段数组形 input 只能拿到 200 + error 帧，进行中投递会先回 202、再让正在跑的 run 以 error 结束。
-   * 不合规回 400（文案与循环四入口逐字相同，越权当不存在）；存储自己抛错回 503（不知道合不合规，不是客户端的错）。
-   * 没有图片引用时不读日志、不碰存储；循环内的校验保留为第二道。返回 undefined 即放行
+   * 图片引用的预校验（媒体引用方案）：与循环同一个 `checkImageRefs`，直接收内容片段。没有图片引用时返回 ok、不读日志、不碰存储。
+   * 只把 BlobStore 抛的错包成 storage；读日志的失败（含注册表拒读）原样上抛。HTTP 与 submit 共用
    */
-  async function rejectImageRefs(
+  async function imageRefProblem(
     sessionId: string,
-    input: LoopConfig["input"],
-  ): Promise<Response | undefined> {
-    const parts = inputParts(input)
-    if (!parts.some(isImageRef)) return undefined
-    // 读日志的失败（含注册表拒读）照其它路径原样抛；只有校验时 BlobStore 抛的才算存储故障回 503
+    parts: readonly ContentPart[],
+  ): Promise<{ kind: "ok" } | { kind: "problem"; message: string } | { kind: "storage"; error: unknown }> {
+    if (!parts.some(isImageRef)) return { kind: "ok" }
     const timeline = await readTimeline(log, sessionId, { registry })
     let problem: string | undefined
     try {
@@ -579,21 +648,41 @@ export function createAgentHandler(definition: AgentDefinition, options: Handler
         cache: new Map(),
         metaOnly: true,
       })
-    } catch (err) {
+    } catch (error) {
+      return { kind: "storage", error }
+    }
+    return problem === undefined ? { kind: "ok" } : { kind: "problem", message: problem }
+  }
+
+  /**
+   * 图片引用的 HTTP 预校验：在 `deliver` 与 `runs.create` 之前做——不做的话片段数组形 input 只能拿到 200 + error 帧，
+   * 进行中投递会先回 202、再让正在跑的 run 以 error 结束。
+   * 不合规回 400（文案与循环四入口逐字相同，越权当不存在）；存储自己抛错回 503（不知道合不合规，不是客户端的错）。
+   * 读日志的失败照其它路径原样抛；循环内的校验保留为第二道。返回 undefined 即放行
+   */
+  async function rejectImageRefs(
+    sessionId: string,
+    input: LoopConfig["input"],
+  ): Promise<Response | undefined> {
+    const checked = await imageRefProblem(sessionId, inputParts(input))
+    if (checked.kind === "storage") {
       warn(
-        `[reins/server] Checking image references failed (session ${sessionId}): ${err instanceof Error ? err.message : String(err)}`,
+        `[reins/server] Checking image references failed (session ${sessionId}): ${messageOf(checked.error)}`,
       )
       return json(503, {
         error: "storage_unavailable",
         message: "could not read a referenced blob; try again later",
       })
     }
-    return problem === undefined ? undefined : json(400, { error: "bad_request", message: problem })
+    return checked.kind === "problem"
+      ? json(400, { error: "bad_request", message: checked.message })
+      : undefined
   }
 
   /**
-   * 进行中投递（midRunInput）：能入箱就回 202 / 429，不能（没有本进程的 run、run 没有信箱、箱已关、run 已中止、
-   * 投递者不是发起人）返回 undefined，调用方落回普通路径——那里该 409 的照旧 409、run 恰好结束的起新 run。
+   * 进行中投递（midRunInput）：能入箱就回 202 / 429，不能（没有本进程的名额、信箱不收 HTTP、箱已关、名额已中止、
+   * 投递者不是发起人）返回 undefined，调用方落回普通路径——那里该 409 的照旧 409、名额恰好结束的起新 run。
+   * 信箱每个名额都有，所以必须显式判 `acceptsHttp`（名额发起方开了 midRunInput；submit 占的名额在第一次起 core run 时才配置）。
    *
    * **整个函数同步**：从 `runs.get` 到入箱之间有 await 的话，run 可能在空隙里结束，消息就入了一个已关的箱、回了 202 却必丢。
    */
@@ -606,7 +695,8 @@ export function createAgentHandler(definition: AgentDefinition, options: Handler
     const active = runs.get(sessionId)
     if (active === undefined) return undefined
     const box = mailboxes.get(active)
-    if (box === undefined || box.closed || active.controller.signal.aborted) return undefined
+    if (box === undefined || !box.acceptsHttp || box.closed || active.controller.signal.aborted)
+      return undefined
     // 发起人校验：run 的 principal 起步时定死、工具拿到的是它；别的主事人的话不能以发起人身份被执行（匿名两边都是 undefined）
     if (box.starterId !== principal?.id) return undefined
     if (box.offer(deliveryId, draft) === "full") {
@@ -624,23 +714,53 @@ export function createAgentHandler(definition: AgentDefinition, options: Handler
   }
 
   /**
-   * 补发结束时可交给客户端的续跑状态（AdRate 建议 8）：补发读完后**再取一次日志末尾**，末尾 seq 正是本次 end 的 lastSeq
-   * 且是带状态的 run_paused 才给——读完之后又落了事件（续跑、停止收尾）就不给，end 的 lastSeq 与 state 永远说同一刻。
-   * 客户端 lastSeq 已在末尾、一条没补发时 lastReplayed 为空，从 tail 读出再过注册表。判据只走 core 的 `pausedStateOf`。
-   * 只对 run_paused 过注册表：末尾是未登记的 ext.* 时，已追平的客户端以前正常收到 end，不能因为这里多读一次就变成 error 帧；
-   * run_paused 自己读不出来（未来版本）时也只是不给状态——不给是保守的那一边
+   * 补发结束时可交给客户端的续跑状态（AdRate 建议 8）：看**本流截至 endSeq 的最后一条 run 标记**，是带状态的 run_paused 就给。
+   * 末尾跟着 run 之外的事件（落盘的投递、宿主追加的 ext.*）也给——`validateResume` 只拒"日志落后于状态"与 pending 对不上，
+   * 终结标记之后的 run 外消息不改 pending；新 run 一起步就写 tools_bound，最后一条标记随之变了。状态仍是暂停那一刻签的，不在这里重算。
+   * - knownMarker：本流补发与实时转发途中记下的最后一条标记（已过注册表）；为空且本流从 seq 1 起补发过 → 不给；
+   *   为空且没从头补发：从末尾往前读 `tail(n)`（n 从 32 起翻倍），只认 seq ≤ endSeq 的标记，找到或读到会话开头即止。
+   * - tail 读出的 run_paused 只对这一条过注册表（SchemaError 当不给）；末尾的 run 外事件（含未登记的 ext.*）不读，不会因此变成 error 帧。
+   * - **最后**再取一次日志末尾：末尾 seq 不等于 endSeq（补发之后又落了事件）就不给，end 的 lastSeq 与 state 永远说同一刻。
+   * 已知窗口：起步即中止的停止收尾 run 不写 tools_bound，收尾 pending 的结果与 run_paused(stopped) 是两次 append；两次之间到达的
+   * GET 拿到的是上一条等审批暂停的状态，用它续跑会被 pending_mismatch 拒（安全一侧）。判据只走 core 的 `pausedStateOf`
    */
-  async function resumableTailState(sessionId: string, endSeq: number, lastReplayed: Event | undefined) {
+  async function resumableTailState(
+    sessionId: string,
+    endSeq: number,
+    knownMarker: Event | undefined,
+    coveredFromStart: boolean,
+  ): Promise<SerializedRunState | undefined> {
+    let marker = knownMarker
+    let fromTail = false
+    if (marker === undefined) {
+      if (coveredFromStart || endSeq < 1) return undefined
+      for (let n = 32; ; n *= 2) {
+        const rows = await log.tail(sessionId, n)
+        for (let i = rows.length - 1; i >= 0; i--) {
+          const row = rows[i]
+          if (row !== undefined && row.seq <= endSeq && MARKER_SET.has(row.type)) {
+            marker = row
+            break
+          }
+        }
+        if (marker !== undefined || rows.length < n) break
+      }
+      fromTail = true
+    }
+    if (marker?.type !== "core.run_paused") return undefined
+    let state: SerializedRunState | undefined
+    if (fromTail) {
+      try {
+        state = pausedStateOf(registry.read(marker))
+      } catch (err) {
+        if (err instanceof SchemaError) return undefined
+        throw err
+      }
+    } else state = pausedStateOf(marker)
+    if (state === undefined) return undefined
     const tail = (await log.tail(sessionId, 1))[0]
     if (tail === undefined || tail.seq !== endSeq) return undefined
-    if (lastReplayed?.seq === endSeq) return pausedStateOf(lastReplayed)
-    if (tail.type !== "core.run_paused") return undefined
-    try {
-      return pausedStateOf(registry.read(tail))
-    } catch (err) {
-      if (err instanceof SchemaError) return undefined
-      throw err
-    }
+    return state
   }
 
   /** 组装 SSE 响应。补发 + （可选）实时推，全部在 ReadableStream 内部异步进行，Response 立刻返回 */
@@ -686,17 +806,25 @@ export function createAgentHandler(definition: AgentDefinition, options: Handler
           emit({ kind: "start", sessionId: plan.sessionId, fromSeq, live: plan.run !== undefined })
 
           let maxSeq = fromSeq - 1
-          let lastReplayed: Event | undefined
+          /** 本流见过的最后一条 run 标记（补发与实时转发都记）；补发结束帧按它给续跑状态 */
+          let knownMarker: Event | undefined
+          const coveredFromStart = fromSeq === 1
           for await (const e of readEvents(log, plan.sessionId, { registry, fromSeq })) {
             if (closed) break
             emit({ kind: "event", event: e, replay: true })
             maxSeq = e.seq
-            lastReplayed = e
+            if (MARKER_SET.has(e.type)) knownMarker = e
           }
-          if (plan.run === undefined || sub === undefined) {
-            const state = closed ? undefined : await resumableTailState(plan.sessionId, maxSeq, lastReplayed)
+          /** end 帧（只补发，或名额一段 core run 都没跑就结束）：带本流截至 maxSeq 的续跑状态 */
+          const finishWithEnd = async () => {
+            const state = closed
+              ? undefined
+              : await resumableTailState(plan.sessionId, maxSeq, knownMarker, coveredFromStart)
             emit({ kind: "end", sessionId: plan.sessionId, lastSeq: maxSeq, ...(state ? { state } : {}) })
             close()
+          }
+          if (plan.run === undefined || sub === undefined) {
+            await finishWithEnd()
             return
           }
           // run 是 POST 到达时就决定要跑的：补发期间客户端走了也照样开跑（onDisconnect 决定是否随即中止）
@@ -708,22 +836,29 @@ export function createAgentHandler(definition: AgentDefinition, options: Handler
           // 挂上那一刻模型可能正流到块中间，前半截的增量本流没收到，转发后半截会让客户端拿到截断的块；
           // 降级层整次响应流完才提交，所以下一个事件信号之后的增量必定属于新的一次响应，从头完整
           let dropDeltas = !plan.starter
-          const forward = (sig: RunSignal): boolean => {
+          /** 转发一个信号："more" 继续，"close" 已发最终帧，"end" 名额没跑 core run 就结束（交给 finishWithEnd 异步收尾） */
+          const forward = (sig: RunSignal): "more" | "close" | "end" => {
             switch (sig.kind) {
               case "event":
                 dropDeltas = false
                 // 补发时已经从日志读到的事件不再推第二遍
-                if (sig.event.seq > maxSeq) emit({ kind: "event", event: sig.event, replay: false })
-                return true
+                if (sig.event.seq > maxSeq) {
+                  emit({ kind: "event", event: sig.event, replay: false })
+                  maxSeq = sig.event.seq
+                  if (MARKER_SET.has(sig.event.type)) knownMarker = sig.event
+                }
+                return "more"
               case "delta":
                 if (!dropDeltas) emit({ kind: "delta", delta: sig.delta })
-                return true
+                return "more"
               case "result":
                 emit({ kind: "result", result: sig.result })
-                return false
+                return "close"
+              case "end":
+                return "end"
               case "error":
                 emit({ kind: "error", code: sig.code, message: sig.message })
-                return false
+                return "close"
             }
           }
           // 补发期间攒下的：事件去重后推，增量丢弃并关上闸门——丢掉的是某个块的前半截，
@@ -733,14 +868,24 @@ export function createAgentHandler(definition: AgentDefinition, options: Handler
               dropDeltas = true
               continue
             }
-            if (!forward(sig)) {
+            const step = forward(sig)
+            if (step === "end") {
+              await finishWithEnd()
+              return
+            }
+            if (step === "close") {
               close()
               return
             }
           }
           for await (const sig of sub) {
             if (closed) return
-            if (!forward(sig)) break
+            const step = forward(sig)
+            if (step === "end") {
+              await finishWithEnd()
+              return
+            }
+            if (step === "close") break
           }
           close()
         }
@@ -762,8 +907,9 @@ export function createAgentHandler(definition: AgentDefinition, options: Handler
         closed = true
         if (heartbeat !== undefined) clearInterval(heartbeat)
         if (sub !== undefined && plan.run !== undefined) plan.run.unsubscribe(sub)
-        // 发起者断开：abort 模式下中止 run（还没开跑也没关系，runLoop 拿到的是已中止的 signal → paused(host)）
-        if (plan.starter && plan.run !== undefined && onDisconnect === "abort") plan.run.controller.abort()
+        // 发起者断开：abort 模式下只在第一段 runLoop 返回前中止名额（还没开跑也没关系，runLoop 拿到的是已中止的 signal → paused(host)）；
+        // 发起者那段跑完之后断开，不中止宿主投递触发的续跑
+        if (plan.starter && plan.run !== undefined && onDisconnect === "abort") plan.onStarterDisconnect?.()
       },
     })
 
@@ -968,40 +1114,475 @@ export function createAgentHandler(definition: AgentDefinition, options: Handler
       }
       throw err
     }
-    // 客户端断开后 run 继续；Workers 需要 waitUntil 才不会在响应结束时被回收
-    ctx?.waitUntil?.(run.done)
-    // 登记与开箱之间隔着 runs.create 的 await：那个空隙里到达的投递查不到信箱、落回普通路径 409（安全，README 不承诺）。
+    // 登记到名额之后同步开箱：登记与开箱之间隔着 runs.create 的 await，那个空隙里到达的 HTTP 投递查不到收 HTTP 的信箱、
+    // 落回普通路径 409（安全，README 不承诺）；同一空隙里 submit 入箱的草稿在 own 时按本 handler 的注册表复查。
     // 补发期间、begin 之前到达的在第 1 轮拉到，排在起步 input 之后
-    const mailbox = options.midRunInput === true ? openMailbox(run, principal, body.deliveryId) : undefined
+    const slot = openSlot(run, "http", principal, { sessionId, principal, request, origin: "http" })
+    slot.box.configureHttp({
+      acceptsHttp: options.midRunInput === true,
+      starterId: principal?.id,
+      ...(body.deliveryId !== undefined && body.input !== undefined
+        ? { startDeliveryId: body.deliveryId }
+        : {}),
+    })
+    // 客户端断开后名额继续；Workers 需要 waitUntil 才不会在响应结束时被回收。宿主的 waitUntil 同步抛也不能留下没人驱动的名额
+    callWaitUntil(ctx, run, sessionId)
 
-    const begin = () => {
-      const gen = runLoop({
-        ...agent,
-        sessionId,
-        signal: run.controller.signal,
-        ...(input !== undefined ? { input } : {}),
-        ...(body.resume !== undefined ? { resume: body.resume } : {}),
-        ...(body.decisions !== undefined ? { decisions: body.decisions } : {}),
-        ...(principal !== undefined ? { principal } : {}),
-        ...(deltas ? { onDelta: (delta) => run.broadcast({ kind: "delta", delta }) } : {}),
-        // 快照不删；写进时间线由 claiming 认领（取出即删会让"拉完发现已中止"的消息凭空消失）
-        ...(mailbox !== undefined ? { pullInput: () => mailbox.snapshot() } : {}),
-      })
-      drive(run, mailbox !== undefined ? claiming(gen, mailbox) : gen, { sessionId, principal, request })
-    }
-    return openStream({ sessionId, fromSeq, log, run, begin, starter: true })
+    const begin = () =>
+      void run.drive(
+        slotEvents(slot, coreRun(slot, { input, resume: body.resume, decisions: body.decisions })),
+      )
+    return openStream({
+      sessionId,
+      fromSeq,
+      log,
+      run,
+      begin,
+      starter: true,
+      onStarterDisconnect: () => {
+        if (!slot.firstDone) run.controller.abort()
+      },
+    })
   }
 
-  /** 驱动 run 消费生成器；旁路观测只包 live 的 run，补发走 readEvents 不经这里 */
-  function drive(run: ActiveRun, gen: AsyncGenerator<Event, RunResult>, input: EventObserverInput): void {
-    const onEvent = options.onEvent
-    void run.drive(onEvent !== undefined ? observed(gen, onEvent, input, warn) : gen)
+  /** 宿主的 waitUntil：同步抛错只 warn，名额照常驱动（fail-open 例外登记表） */
+  function callWaitUntil(ctx: HandlerContext | undefined, run: ActiveRun, sessionId: string): void {
+    try {
+      ctx?.waitUntil?.(run.done)
+    } catch (err) {
+      warn(`[reins/server] waitUntil threw (session ${sessionId}): ${messageOf(err)}`)
+    }
+  }
+
+  // ---- 名额驱动（HTTP POST、停止收尾、submit 三处共用，方案第四节） ----
+
+  /** 每个名额一个观测器；告警每个名额只报一次（见模块级 SlotObserver 注释） */
+  function createObserver(input: EventObserverInput): SlotObserver {
+    const hook = options.onEvent
+    let warned = false
+    const report = (event: Event, err: unknown) => {
+      if (warned) return
+      warned = true
+      warn(
+        `[reins/server] The onEvent hook threw (session ${input.sessionId}, event #${event.seq} ${event.type}): ${messageOf(err)}. The run is unaffected; further errors while this session is held are not reported.`,
+      )
+    }
+    async function* observedSegment<R>(
+      gen: AsyncGenerator<Event, R>,
+      fn: NonNullable<HandlerOptions["onEvent"]>,
+    ): AsyncGenerator<Event, R> {
+      let chain: Promise<void> = Promise.resolve()
+      try {
+        while (true) {
+          const step = await gen.next()
+          if (step.done) return step.value
+          const event = step.value
+          yield event
+          chain = chain.then(() => fn(event, input)).catch((err: unknown) => report(event, err))
+        }
+      } finally {
+        await chain
+      }
+    }
+    return {
+      observe: <R>(gen: AsyncGenerator<Event, R>) => (hook === undefined ? gen : observedSegment(gen, hook)),
+    }
+  }
+
+  /** 名额里的一次 runLoop。不包认领（由 segment 包）；extra 三项逐个条件展开进 runLoop 配置 */
+  function coreRun(
+    slot: Slot,
+    extra: {
+      input?: LoopConfig["input"] | undefined
+      resume?: SerializedRunState | undefined
+      decisions?: ApprovalDecisionInput[] | undefined
+    },
+  ): AsyncGenerator<Event, RunResult> {
+    const { run, box, sessionId, principal } = slot
+    return runLoop({
+      ...agent,
+      sessionId,
+      signal: run.controller.signal,
+      ...(extra.input !== undefined ? { input: extra.input } : {}),
+      ...(extra.resume !== undefined ? { resume: extra.resume } : {}),
+      ...(extra.decisions !== undefined ? { decisions: extra.decisions } : {}),
+      ...(principal !== undefined ? { principal } : {}),
+      ...(deltas ? { onDelta: (delta) => run.broadcast({ kind: "delta", delta }) } : {}),
+      // 名额里的 run 都从信箱拉（返回空数组时一条不写）。快照不删；写进时间线由 claiming 认领（取出即删会让"拉完发现已中止"的消息凭空消失）。
+      // 拉取前按本轮时间线查重：已在时间线里的 submit 草稿落定已写入、不再给
+      pullInput: ({ timeline }) => {
+        box.settleDelivered(deliveredKeysOf(timeline))
+        dropInvalidSubmit(slot)
+        return box.snapshot()
+      },
+    })
+  }
+
+  /** 一段 = 观测（按段等钩子链）包着认领 */
+  function segment<R>(slot: Slot, gen: AsyncGenerator<Event, R>): AsyncGenerator<Event, R> {
+    return slot.observer.observe(claiming(gen, slot.box))
   }
 
   /**
-   * 停止请求（D3）：不等 run 结束，立即回 JSON。正在跑的 run 以 RunStop 中止（循环在暂停时把 pending 收尾成"没执行"等结果）；
-   * 空闲但有 pending 的会话起一个 signal 预先停止的 run，它在一轮开头就进入暂停、只收尾不问模型——没有流驱动它，
-   * 所以这里自己 drive，并 waitUntil(run.done)，否则 Workers 上收尾 run 可能被回收
+   * 按本 handler（占名额方）的注册表逐条复查信箱里的 submit 草稿，不过的判失败并 warn。
+   * 正常情况下草稿在入箱前已按占名额方的注册表验过，这里是纵深：注册表不一致的宿主草稿不能把整批（含同批 HTTP 投递）拖成 error(input)。
+   * 图片引用不在这里复查
+   */
+  function dropInvalidSubmit(slot: Slot): void {
+    for (const { key, draft } of slot.box.pendingSubmit()) {
+      try {
+        checkPulledDrafts([draft], registry, "submit")
+      } catch (err) {
+        slot.box.settleFailed([key])
+        warn(
+          `[reins/server] A submitted draft is not accepted by the handler holding session ${slot.sessionId} and was dropped: ${messageOf(err)}`,
+        )
+      }
+    }
+  }
+
+  /** runs.create 之后同步调用：建 / 取信箱、登记占名额方、复查登记到开箱之间别人入箱的 submit 草稿、建 slot */
+  function openSlot(
+    run: ActiveRun,
+    origin: SlotOrigin,
+    principal: Principal | undefined,
+    observerInput: EventObserverInput,
+  ): Slot {
+    const box = mailboxFor(run)
+    box.own({ origin, registry })
+    const slot: Slot = {
+      run,
+      box,
+      sessionId: observerInput.sessionId,
+      principal,
+      origin,
+      observer: createObserver(observerInput),
+      firstDone: false,
+      stopSettled: false,
+      flushedUnderStop: false,
+    }
+    dropInvalidSubmit(slot)
+    return slot
+  }
+
+  /**
+   * 名额事件流（方案 4.4）：先跑第一段（HTTP 发起者的那段，submit 占的没有），再循环判定——每次判定前读一次时间线、
+   * 按认领键查重，交 `decideWake` 定起一段 core run、落盘、补收尾段、判失败或结束。
+   * 返回名额里最后一段 core run 的结果；一段都没跑 → undefined → end 帧。
+   * 判定循环必然终止：每次判定取走全部叫醒请求；信箱里的草稿在 run / stop 之后的下一次判定必被落盘或判失败；
+   * 判 done 只在信箱为空时；起 run 至少要取到一个请求，请求只来自 submit 调用
+   */
+  async function* slotEvents(
+    slot: Slot,
+    first?: AsyncGenerator<Event, RunResult>,
+  ): AsyncGenerator<Event, RunResult | undefined> {
+    try {
+      let result: RunResult | undefined
+      if (first !== undefined)
+        result = yield* segment(
+          slot,
+          onReturn(first, () => {
+            slot.firstDone = true
+          }),
+        )
+      slot.firstDone = true
+      for (;;) {
+        const stopPending =
+          slot.box.hadSubmitWork && isStopped(slot.run.controller.signal) && !slot.stopSettled
+        if (!slot.box.hasSubmitWork() && !stopPending) {
+          // 同步判定 + 封口，中间无 await：之后到达的 submit 等名额让出再占新名额
+          slot.box.stopAcceptingSubmit()
+          fireFirst(slot, "done")
+          return result
+        }
+        let timeline: readonly Event[]
+        try {
+          timeline = await readTimeline(log, slot.sessionId, { registry })
+        } catch (err) {
+          warn(
+            `[reins/server] Reading the timeline to settle submitted drafts failed (session ${slot.sessionId}): ${messageOf(err)}. Queued drafts were not written; resubmit them.`,
+          )
+          slot.box.settleFailed(slot.box.pendingSubmit().map((p) => p.key))
+          slot.box.takeWakeRequests(false)
+          // 只在已停止时置位，否则 stopPending 永真、死循环；未停止时信箱已清空，名额随即结束
+          if (isStopped(slot.run.controller.signal)) slot.stopSettled = true
+          fireFirst(slot, "fail", err)
+          continue
+        }
+        const delivered = deliveredKeysOf(timeline)
+        slot.box.settleDelivered(delivered)
+        const signal = signalOf(slot.run.controller.signal)
+        const action = decideWake({
+          timeline,
+          registry,
+          pending: new Set(slot.box.pendingSubmit().map((p) => p.key)),
+          delivered,
+          requests: slot.box.takeWakeRequests(signal !== "aborted"),
+          signal,
+          stopSettled: slot.stopSettled,
+          flushedUnderStop: slot.flushedUnderStop,
+        })
+        fireFirst(slot, action)
+        switch (action) {
+          case "run":
+            if (slot.httpOnFirstRun !== undefined) {
+              slot.box.configureHttp(slot.httpOnFirstRun)
+              slot.httpOnFirstRun = undefined
+            }
+            result = yield* segment(slot, coreRun(slot, {}))
+            break
+          case "stop":
+            // signal 已中止：runLoop 走"起步前已中止"路径，只收尾 pending、写 run_paused(stopped)
+            result = yield* segment(slot, coreRun(slot, {}))
+            slot.stopSettled = true
+            break
+          case "flush": {
+            const wrote = yield* slot.observer.observe(flushSegment(slot, timeline))
+            // 真写了事件才算；停止在判定时已生效、或落在落盘途中（含它的钩子期间）都算
+            if (wrote && isStopped(slot.run.controller.signal)) slot.flushedUnderStop = true
+            break
+          }
+          case "fail":
+            warn(
+              `[reins/server] Session ${slot.sessionId} was aborted with submitted drafts still queued; they were not written. Resubmit them.`,
+            )
+            slot.box.settleFailed(slot.box.pendingSubmit().map((p) => p.key))
+            break
+          case "done":
+            if (signal === "stopped") slot.stopSettled = true
+            break
+        }
+      }
+    } catch (err) {
+      // 第一段或续跑段的 runLoop 抛错：写过 tools_bound 的会话停在 interrupted，与进程死同一类；照 ActiveRun.drive 现有处理冒成 error 帧
+      warn(
+        `[reins/server] A run in session ${slot.sessionId} threw; if it had started writing, the session is left interrupted: ${messageOf(err)}`,
+      )
+      throw err
+    }
+  }
+
+  /**
+   * 落盘：把信箱里的 submit 草稿按到达顺序在 run 之外一次 append。名额期间没有别的写入者，seq 接在刚读的时间线之后
+   * （runLoop 之外唯一分配 seq 的地方）。先认领（等待者在钩子跑之前就得到 true）再逐条 yield（经观测器、广播给挂着的流）。
+   * 返回是否真写了事件。写入失败只 warn 并判这些草稿失败，不抛：名额里的 core run 已正常结束，结果帧不能因此变成 error。
+   * 不复查图片引用：submit 时已对当时的时间线校验过，"本会话引用过"只增不减、blob 写后不改
+   */
+  async function* flushSegment(slot: Slot, timeline: readonly Event[]): AsyncGenerator<Event, boolean> {
+    dropInvalidSubmit(slot)
+    const items = slot.box.pendingSubmit()
+    if (items.length === 0) return false
+    const now = agent.now ?? Date.now
+    const newId = agent.newId ?? uuidv7
+    let events: Event[]
+    try {
+      const at = now()
+      const last = timeline.at(-1)?.seq ?? 0
+      events = items.map((it, i) =>
+        createEvent(registry, {
+          ...it.draft,
+          sessionId: slot.sessionId,
+          seq: last + 1 + i,
+          at,
+          id: newId(at),
+        }),
+      )
+      await log.append(events)
+    } catch (err) {
+      warn(
+        `[reins/server] Writing submitted drafts failed (session ${slot.sessionId}): ${messageOf(err)}. They were not written; resubmit them.`,
+      )
+      slot.box.settleFailed(items.map((it) => it.key))
+      return false
+    }
+    for (const it of items) slot.box.claim(it.key)
+    for (const e of events) yield e
+    return true
+  }
+
+  // ---- 进程内投递（submit，方案第五节） ----
+
+  /**
+   * 宿主代码直接调用的进程内投递：校验（全同步，有图片引用时才 await 一次）→ 进本进程已有名额的信箱（queued），
+   * 或自己占名额按第一次判定返回 started / recorded，别的实例占着或存储暂时不可用回 busy。
+   * 不经 `principal` / `authorizeSession`：调用者是宿主代码，归属由宿主保证（同 `agent.run`）
+   */
+  async function submit(input: SubmitInput): Promise<SubmitOutcome> {
+    const { sessionId } = input
+    // 1～3：壳校验
+    if (!isValidSessionId(sessionId))
+      throw new RangeError(
+        `submit sessionId must be a non-empty printable ASCII string with no spaces, got ${describeValue(sessionId)}`,
+      )
+    if (!Array.isArray(input.drafts))
+      throw new RangeError(
+        `submit drafts must be an array of event drafts, got ${describeValue(input.drafts)}`,
+      )
+    if (input.wake !== undefined && !WAKE_POLICIES.has(input.wake))
+      throw new RangeError(`submit wake must be auto, always or never, got ${describeValue(input.wake)}`)
+    const wake: WakePolicy = input.wake ?? "auto"
+    // 4：JSON 往返复制——存储写入时序列化必抛的值（BigInt、循环引用）提前到入箱前拒，信箱里的草稿与日志同形
+    let drafts: EventDraft[]
+    try {
+      drafts = JSON.parse(JSON.stringify(input.drafts)) as EventDraft[]
+    } catch (err) {
+      throw new RangeError(
+        `submit drafts must be JSON-serializable, got a value that cannot be serialized (${messageOf(err)})`,
+      )
+    }
+    // 5：与 pullInput 同一白名单（含壳字段、core 载荷形状、注册表）
+    checkPulledDrafts(drafts, registry, "submit")
+    // 6～8：身份，逐条规则各过一遍全部草稿（同时有几处错时先报的规则与方案的编号顺序一致）
+    const provOf = (draft: EventDraft) =>
+      (typeof draft.provenance === "object" && draft.provenance !== null ? draft.provenance : {}) as {
+        source?: unknown
+        ref?: unknown
+      }
+    const keyed = drafts.map((draft, i) => {
+      const key = claimKeyOf(draft)
+      if (key === undefined) {
+        const prov = provOf(draft)
+        throw new RangeError(
+          `submit drafts[${i}] must carry provenance with non-empty source and ref, got source ${describeValue(prov.source)} and ref ${describeValue(prov.ref)}`,
+        )
+      }
+      return key
+    })
+    drafts.forEach((draft, i) => {
+      if (provOf(draft).source === USER_DELIVERY_SOURCE)
+        throw new RangeError(`submit drafts[${i}] must not use the reserved source ${USER_DELIVERY_SOURCE}`)
+    })
+    const keys = new Set<string>()
+    keyed.forEach((key, i) => {
+      if (keys.has(key)) {
+        const prov = provOf(drafts[i] as EventDraft)
+        throw new RangeError(
+          `submit drafts carry duplicate provenance ${JSON.stringify({ source: prov.source, ref: prov.ref })}`,
+        )
+      }
+      keys.add(key)
+    })
+    const busy = (reason: "other_instance" | "unavailable"): SubmitOutcome => ({
+      status: "busy",
+      sessionId,
+      reason,
+    })
+    // 9：图片引用（只在有图片引用时读日志；不能把草稿数组交给 inputParts——它把数组当内容片段，会整个放行）
+    const parts = drafts.flatMap((d) =>
+      d.type === "core.user_message" ? (d.payload as { content: ContentPart[] }).content : [],
+    )
+    if (parts.some(isImageRef)) {
+      let checked: Awaited<ReturnType<typeof imageRefProblem>>
+      try {
+        checked = await imageRefProblem(sessionId, parts)
+      } catch (err) {
+        if (err instanceof SchemaError) throw err
+        checked = { kind: "storage", error: err }
+      }
+      if (checked.kind === "problem") throw new RangeError(checked.message)
+      if (checked.kind === "storage") {
+        warn(
+          `[reins/server] Checking image references of submitted drafts failed (session ${sessionId}): ${messageOf(checked.error)}`,
+        )
+        return busy("unavailable")
+      }
+    }
+
+    let misses = 0
+    for (;;) {
+      const active = runs.get(sessionId)
+      if (active !== undefined) {
+        const box = mailboxFor(active)
+        if (box.acceptingSubmit) {
+          // 按占名额那个 handler 的注册表再验一遍（共用 runs 的 handler 注册表不一致时同步拒，不进信箱）；还没 own 的在 own 时复查
+          if (box.owner !== undefined && box.owner.registry !== registry)
+            checkPulledDrafts(drafts, box.owner.registry, "submit")
+          // 正在非停止中止的名额照样收：written 随名额结束落 false。不回 busy、不等——它的钩子可能正 await 这次 submit。
+          // 从 runs.get 到这里同步
+          return { status: "queued", sessionId, written: box.offerSubmit(drafts, wake) }
+        }
+        // 名额已过最后一次判定、钩子都已跑完，正在让出：等它让出再来。不经任何宿主代码，不会与钩子互等
+        if (box.closed && ++misses >= 2) return busy("other_instance") // 已关仍登记：自定义登记表异常
+        await box.gone
+        continue
+      }
+      let run: ActiveRun
+      try {
+        run = await runs.create(sessionId)
+      } catch (err) {
+        if (err instanceof RunConflictError) {
+          // lease：别的实例；process 且此刻又查不到：刚结束，下一圈重来；连续两次查不到按别的实例（自定义登记表跨实例冲突不带 heldBy 时缺省 process）
+          if (err.heldBy === "lease" || (runs.get(sessionId) === undefined && ++misses >= 2))
+            return busy("other_instance")
+          continue
+        }
+        warn(
+          `[reins/server] Could not take the session for submitted drafts (session ${sessionId}): ${messageOf(err)}`,
+        )
+        return busy("unavailable")
+      }
+      return startSlot(run, input, drafts, wake)
+    }
+  }
+
+  /** submit 占到名额之后：开箱、入箱、驱动判定循环，按名额第一次判定决定返回什么 */
+  async function startSlot(
+    run: ActiveRun,
+    input: SubmitInput,
+    drafts: readonly EventDraft[],
+    wake: WakePolicy,
+  ): Promise<SubmitOutcome> {
+    const { sessionId } = input
+    let firstDecision: Promise<FirstDecision>
+    let written: Promise<boolean>
+    // 整段同步；抛错时名额不能登记了却没人驱动
+    try {
+      let resolveFirst!: (first: FirstDecision) => void
+      firstDecision = new Promise<FirstDecision>((resolve) => {
+        resolveFirst = resolve
+      })
+      const slot = openSlot(run, "submit", input.principal, {
+        sessionId,
+        principal: input.principal,
+        request: input.request ?? new Request(IN_PROCESS_REQUEST_URL, { method: "POST" }),
+        origin: "submit",
+      })
+      // 信箱的 acceptsHttp 保持 false，第一次起 core run 时才按本 handler 的 midRunInput 配置
+      slot.httpOnFirstRun = { acceptsHttp: options.midRunInput === true, starterId: input.principal?.id }
+      slot.onFirstDecision = resolveFirst
+      written = slot.box.offerSubmit(drafts, wake)
+      void run.drive(slotEvents(slot))
+    } catch (err) {
+      run.abandon("submit_failed", messageOf(err))
+      throw err
+    }
+    try {
+      input.waitUntil?.(run.done)
+    } catch (err) {
+      warn(`[reins/server] waitUntil threw (session ${sessionId}): ${messageOf(err)}`)
+    }
+    // 名额第一次判定只等存储读、不经宿主代码；与 done 赛跑是兜底，名额不经判定就结束时不挂住
+    const first = await Promise.race([
+      firstDecision,
+      run.done.then((): FirstDecision => ({ action: "fail" })),
+    ])
+    if (first.action === "run") return { status: "started", sessionId, written, done: run.done }
+    // 日志读不出（注册表拒读）是永久错误，宿主再交也不会好
+    if (first.action === "fail" && first.error instanceof SchemaError) throw first.error
+    // 落盘在钩子跑之前就认领、查重同步落定，不等宿主代码
+    const ok = await written
+    return ok ? { status: "recorded", sessionId } : { status: "busy", sessionId, reason: "unavailable" }
+  }
+
+  /**
+   * 停止请求（D3）：不等 run 结束，立即回 JSON。
+   * 1. 本进程有名额：信箱还收 submit（或没有信箱）→ 以 RunStop 中止它（循环在暂停时把 pending 收尾成"没执行"等结果；
+   *    名额的判定循环之后按 `stopNeeded` 补记一笔），回 stopping；已封口、正在让出 → 第一圈等它让出后重做这一步，第二圈回 stopping（极窄窗口，不再追）。
+   * 2. 没有：读日志按 `stopNeeded(timeline, false)` 判——会话已停稳（done / error / handoff / 暂停、无 pending）回 idle、不记；
+   * 3. 否则（有 pending，或中断）起收尾名额：一个 signal 预先停止的 runLoop，在一轮开头就进入暂停、只收尾不问模型、写 run_paused(stopped)——
+   *    没有流驱动它，所以这里自己 drive，并 waitUntil(run.done)，否则 Workers 上收尾 run 可能被回收；
+   * 4. 去占名额撞上冲突：撞上的是读日志期间被 submit 占的名额 → 停掉它回 stopping；其余（别的实例的租约、HTTP 占的、刚登记还没开箱的）
+   *    回到原来的答复：无 pending 回 idle、有回 409
    */
   async function handleStop(
     request: Request,
@@ -1019,16 +1600,19 @@ export function createAgentHandler(definition: AgentDefinition, options: Handler
     })
     if (denied !== undefined) return denied
     const stopping: StopResponse = { status: "stopping", sessionId }
-    const active = runs.get(sessionId)
-    if (active !== undefined) {
-      active.controller.abort(new RunStop())
-      return json(200, stopping)
+    const idle: StopResponse = { status: "idle", sessionId }
+    for (let round = 0; ; round++) {
+      const active = runs.get(sessionId)
+      if (active === undefined) break
+      const box = mailboxes.get(active)
+      if (box === undefined || box.acceptingSubmit || round >= 1) {
+        active.controller.abort(new RunStop())
+        return json(200, stopping)
+      }
+      await box.gone
     }
     const timeline = await readTimeline(log, sessionId, { registry })
-    if (pendingToolCalls(timeline).length === 0) {
-      const idle: StopResponse = { status: "idle", sessionId }
-      return json(200, idle)
-    }
+    if (!stopNeeded(timeline, false)) return json(200, idle)
     const controller = new AbortController()
     controller.abort(new RunStop())
     let run: ActiveRun
@@ -1036,25 +1620,30 @@ export function createAgentHandler(definition: AgentDefinition, options: Handler
       run = await runs.create(sessionId, controller)
     } catch (err) {
       if (err instanceof RunConflictError) {
+        const other = runs.get(sessionId)
+        if (
+          err.heldBy === "process" &&
+          other !== undefined &&
+          mailboxes.get(other)?.owner?.origin === "submit"
+        ) {
+          // 读日志期间被 submit 占了：停掉它，名额的判定循环按 stopNeeded 补记
+          other.controller.abort(new RunStop())
+          return json(200, stopping)
+        }
+        if (pendingToolCalls(timeline).length === 0) return json(200, idle)
         return json(409, { error: err.code, message: err.message }, { [SESSION_HEADER]: sessionId })
       }
       throw err
     }
-    ctx?.waitUntil?.(run.done)
-    drive(
-      run,
-      runLoop({
-        ...agent,
-        sessionId,
-        signal: controller.signal,
-        ...(principal !== undefined ? { principal } : {}),
-      }),
-      { sessionId, principal, request },
-    )
+    const slot = openSlot(run, "http", principal, { sessionId, principal, request, origin: "http" })
+    slot.box.configureHttp({ acceptsHttp: false, starterId: principal?.id })
+    // 先驱动再 waitUntil：宿主的 waitUntil 同步抛也不能留下没人驱动的名额
+    void run.drive(slotEvents(slot, coreRun(slot, {})))
+    callWaitUntil(ctx, run, sessionId)
     return json(200, stopping)
   }
 
-  return async (request, ctx) => {
+  const handle = async (request: Request, ctx?: HandlerContext): Promise<Response> => {
     let principal: Principal | undefined
     try {
       principal = await options.principal?.(request)
@@ -1071,6 +1660,7 @@ export function createAgentHandler(definition: AgentDefinition, options: Handler
       { allow: "GET, POST" },
     )
   }
+  return Object.assign(handle, { submit: (input: SubmitInput) => submit(input) })
 }
 
 /**

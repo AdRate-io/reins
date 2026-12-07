@@ -3,7 +3,8 @@
  *
  * - POST 起 run，SSE 实时推时间线事件（`id:` = seq），结束给 result 帧（paused 时含可回传的 state）
  * - GET 带 lastSeq / Last-Event-ID 重连，从 EventLog 补发，撞上本进程正在跑的 run 则继续实时推
- * - 进行中投递（`midRunInput`）：run 跑着时再 POST 用户消息，入这个 run 的信箱、回 202，下一次调模型前写进时间线
+ * - 进行中投递（`midRunInput`）：run 跑着时再 POST 用户消息，入名额的信箱、回 202，下一次调模型前写进时间线
+ * - 进程内投递（`handler.submit`）：宿主自己的草稿原样进会话，与 HTTP run 同一名额、租约与 onEvent；按 provenance 查重，叫醒策略宿主选
  * - 同会话同时只允许一个 run：缺省进程内登记；多实例传 `runs: leasedRunRegistry(store.runLease)`（D4）
  * - 编码可换：缺省原样推事件；AG-UI 编码器见 @reinsjs/ui-agui
  * - 零运行时私有依赖：Node / Bun / Workers / Deno 同一份代码
@@ -12,6 +13,7 @@ export {
   createAgentHandler,
   DEFAULT_HEARTBEAT_MS,
   DEFAULT_MAX_BODY_BYTES,
+  IN_PROCESS_REQUEST_URL,
   SESSION_HEADER,
 } from "./handler.js"
 export { type LeasedRunRegistryOptions, leasedRunRegistry } from "./leased-runs.js"

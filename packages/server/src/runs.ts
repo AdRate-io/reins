@@ -1,9 +1,9 @@
 /**
- * 进程内正在跑的 run 的登记处。
+ * 进程内的名额登记处：一个会话同时至多一个名额（`ActiveRun`），占着即持有租约。
  *
- * 一个 run 只被驾驭一次（消费 runLoop 生成器），但可以有任意多个订阅者：发起它的 POST 连接、
- * 中途带 lastSeq 重连的 GET 连接、以及零个（客户端全走了，run 仍在后台跑完）。
- * 订阅者各自有一个小队列，谁慢谁自己攒；run 结束时最终信号（result 或 error）推给所有人并关闭队列。
+ * 一个名额只被驾驭一次（handler 的名额事件流：零到多段 core run，与 run 之外的落盘），但可以有任意多个订阅者：
+ * 发起它的 POST 连接、中途带 lastSeq 重连的 GET 连接、以及零个（客户端全走了，名额仍在后台跑完）。
+ * 订阅者各自有一个小队列，谁慢谁自己攒；名额结束时最终信号（result、end 或 error）推给所有人并关闭队列。
  *
  * `RunRegistry` 是登记表的接口：`InMemoryRunRegistry` 只管本进程；多实例部署用 `leasedRunRegistry`（./leased-runs.ts）
  * 在它外面套一层跨进程租约。无论哪种，EventLog 的 seq 连续性校验（append 报 seq_conflict）都是最后一道闸。
@@ -13,7 +13,10 @@ import type { Event, LoweringDelta, RunResult } from "@reinsjs/core"
 export type RunSignal =
   | { kind: "event"; event: Event }
   | { kind: "delta"; delta: LoweringDelta }
+  /** 名额里最后一段 core run 的结果 */
   | { kind: "result"; result: RunResult }
+  /** 名额结束，期间没有跑任何一段 core run（submit 只记录、落盘） */
+  | { kind: "end" }
   | { kind: "error"; code: string; message: string }
 
 /** 单生产者多消费者里"每个消费者一份"的异步队列：push 不阻塞，for await 逐条取，close 后取完即结束 */
@@ -74,14 +77,14 @@ export class ActiveRun {
   private resolveDone!: () => void
   private readonly finalizers: (() => void | Promise<void>)[] = []
   /**
-   * run 结束（result 或 error）**且收尾钩子都跑完**才 resolve；Workers 用它做 waitUntil。
+   * 名额结束（result、end 或 error）**且收尾钩子都跑完**才 resolve；Workers 用它做 waitUntil。覆盖名额里的全部段。
    * 收尾钩子里有租约释放这类要写存储的动作，不等它们 `waitUntil` 就覆盖不到。
    */
   readonly done: Promise<void>
 
   constructor(
     readonly sessionId: string,
-    /** 宿主可用它中止 run（客户端断开且 onDisconnect="abort"） */
+    /** 中止整个名额（用户停止、客户端在第一段里断开且 onDisconnect="abort"、丢租约） */
     readonly controller: AbortController,
   ) {
     this.done = new Promise<void>((resolve) => {
@@ -128,15 +131,16 @@ export class ActiveRun {
   }
 
   /**
-   * 消费生成器直到返回。生成器抛出（恢复校验不过、存储冲突、宿主 bug）算 error 信号 ——
+   * 消费名额的生成器直到返回：返回 RunResult 给 result 信号，返回 undefined（名额里一段 core run 都没跑）给 end 信号。
+   * 生成器抛出（恢复校验不过、存储冲突、宿主 bug）算 error 信号 ——
    * 这时日志里未必有 core.error（runLoop 只把降级层失败记进日志），所以要单独告诉客户端。
    */
-  async drive(gen: AsyncGenerator<Event, RunResult>): Promise<void> {
+  async drive(gen: AsyncGenerator<Event, RunResult | undefined>): Promise<void> {
     try {
       while (true) {
         const step = await gen.next()
         if (step.done) {
-          this.finish({ kind: "result", result: step.value })
+          this.finish(step.value === undefined ? { kind: "end" } : { kind: "result", result: step.value })
           return
         }
         this.broadcast({ kind: "event", event: step.value })

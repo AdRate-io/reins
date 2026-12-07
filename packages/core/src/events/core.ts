@@ -218,7 +218,7 @@ export interface RunPausedPayload {
   stateRef?: string
   /**
    * 暂停那一刻签好的可续跑状态，与 `RunResult.state` 是同一份（AdRate 建议 8）。模型不可见（投影过滤 run_paused）。
-   * 补发结束时若这条事件就是会话末尾，server 在 end 帧带出它，关页 / 换设备回来也能续跑；判据只走 `pausedStateOf`。
+   * 补发结束时若这条是最后一条 run 标记（其后只有 run 之外的消息也算），server 在 end 帧带出它，关页 / 换设备回来也能续跑；判据只走 `pausedStateOf`。
    * 配置摘要反映暂停那一刻，绝不在读取时重算（否则暂停后改过的工具也会被签成一致）。TanStack 适配器写的 run_paused 不带
    */
   state?: SerializedRunState
@@ -246,7 +246,7 @@ export type AwaitingCall =
 /**
  * run 的终结记号（暂停之外，会话运行状态）。写入方承诺收尾（tools_bound 带 `marksEnd`）的 run 恰好以一条终结事件收尾：
  * 暂停是 core.run_paused，其余三种结局是这条。模型不可见。
- * 暂停不写这条：server 补发判"末尾是带状态的 run_paused"才交出续跑凭据，暂停后再落一条会让关页回来的客户端拿不到 state。
+ * 暂停不写这条：server 补发判"最后一条 run 标记是带状态的 run_paused"才交出续跑凭据，暂停后再落一条标记会让关页回来的客户端拿不到 state。
  */
 export type RunEndedPayload =
   | { status: "done" }

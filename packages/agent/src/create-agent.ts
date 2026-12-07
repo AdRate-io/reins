@@ -24,6 +24,8 @@ import {
   createAgentHandler,
   type HandlerOptions,
   leasedRunRegistry,
+  type SubmitInput,
+  type SubmitOutcome,
 } from "@reinsjs/server"
 import { aguiEncoding } from "@reinsjs/ui-agui"
 
@@ -60,8 +62,14 @@ export interface Agent {
   readonly definition: AgentDefinition
   /** Web 标准 handler：POST 起 run、GET 补发，见 @reinsjs/server */
   readonly handler: AgentHandler
-  /** 不经 HTTP 直接跑一次：yield 每条刚 append 的事件，返回 RunResult 四态 */
+  /** 不经 HTTP 直接跑一次：yield 每条刚 append 的事件，返回 RunResult 四态。不占 handler 的名额与租约、不经 `onEvent` */
   run(options?: RunOptions): AsyncGenerator<Event, RunResult>
+  /**
+   * 进程内投递（转调 `handler.submit`）：把宿主自己的草稿（壳字段原样）交进会话——会话在本进程有名额就入它的信箱、
+   * 下一次调模型前写进时间线；没有就占名额（与 HTTP run 同一租约、同一 `onEvent`），按叫醒策略起 run 或只记录。
+   * 草稿按 provenance `source + ref` 对目标会话查重，重复交是安全的。见 @reinsjs/server README "In-process delivery"
+   */
+  submit(input: SubmitInput): Promise<SubmitOutcome>
 }
 
 export function createAgent(options: CreateAgentOptions): Agent {
@@ -96,6 +104,7 @@ export function createAgent(options: CreateAgentOptions): Agent {
   return {
     definition,
     handler,
+    submit: (input) => handler.submit(input),
     run(runOptions = {}) {
       const { sessionId, ...perRun } = runOptions
       return runLoop({ ...definition, ...stripUndefined(perRun), sessionId: sessionId ?? uuidv7() })

@@ -204,7 +204,8 @@ export function assertRunStateShape(raw: unknown): asserts raw is SerializedRunS
 
 /**
  * 一条事件里可续跑的暂停状态（AdRate 建议 8）：是 `core.run_paused` 且带合规形状的 `state` 才返回，否则 undefined（不抛）。
- * 调用方传的必须是**会话末尾**那条事件——末尾之后有任何事件（续跑、停止收尾、新 run）这份状态就已过时。
+ * 调用方传的必须是**最后一条 run 标记**（`lastRunMarker`）——其后又有 run 标记（续跑、停止收尾、新 run）这份状态就已过时；
+ * 标记之后只有 run 之外的消息（宿主落盘的投递、宿主追加的 ext.*）不影响：它们不改 pending，`validateResume` 照常放行。
  * server 补发判"end 帧带不带 state"只走这里（真源）。返回的状态续跑时照常过 `validateResume`，这里不验签
  */
 export function pausedStateOf(event: Event | undefined): SerializedRunState | undefined {

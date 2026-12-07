@@ -189,3 +189,80 @@ describe("跨包：终结事件先于释放租约（pgRunStates 无空档）", (
     expect(states.get("err")).toMatchObject({ state: "error", category: "provider" })
   })
 })
+
+describe("跨包：submit 与跨实例租约（2026-12-07 handler 进程内投递）", () => {
+  it("A 经 submit 起 run 占租约；B 对同会话 submit 得 busy(other_instance)、停止撞租约回原答复；释放后再交同一草稿 recorded、新草稿 started", async () => {
+    const store = await pgStores(pglite)
+    await pglite.query("TRUNCATE reins_events, reins_blobs, reins_memory, reins_runs")
+    const lease = store.runLease
+    if (lease === undefined) throw new Error("pgStores 应带 runLease")
+    // 第一次模型调用卡在闸门上：此刻时间线是"起了步、没收尾、无 pending"（中断）
+    const g = gate()
+    let entered!: () => void
+    const reached = new Promise<void>((r) => {
+      entered = r
+    })
+    class GatedLowering extends ScriptedLowering {
+      override async *stream(...args: Parameters<ScriptedLowering["stream"]>) {
+        if (args[0].payload.turn === 0) {
+          entered()
+          await g.wait()
+        }
+        return yield* super.stream(...args)
+      }
+    }
+    const lowering = new GatedLowering((_i, turn) => ({ drafts: [say(`回答 ${turn}`)] }))
+    const mk = (owner: string) =>
+      createAgentHandler(
+        { log: store.log, lowering, model: MODEL, tools: [] },
+        { heartbeatMs: 0, runs: leasedRunRegistry(lease, { owner, ttlMs: 30_000, warn: () => {} }) },
+      )
+    const a = mk("A")
+    const b = mk("B")
+    const job = (ref: string) => ({
+      type: "core.user_message",
+      actor: "host" as const,
+      trust: "untrusted" as const,
+      provenance: { source: "app:job", ref },
+      payload: { content: [{ type: "text", text: `job ${ref}` }] },
+    })
+
+    const started = await a.submit({ sessionId: "s1", drafts: [job("1")] })
+    expect(started.status).toBe("started")
+    await reached
+    expect((await pglite.query("SELECT owner FROM reins_runs WHERE session_id = $1", ["s1"])).rows).toEqual([
+      { owner: "A" },
+    ])
+    expect(await b.submit({ sessionId: "s1", drafts: [job("2")] })).toEqual({
+      status: "busy",
+      sessionId: "s1",
+      reason: "other_instance",
+    })
+    // 会话此刻在 A 上跑（时间线看是中断、无 pending）：B 停止要补记、去占名额撞租约，回原答复 idle
+    expect(await (await b(post({ sessionId: "s1", stop: true }))).json()).toEqual({
+      status: "idle",
+      sessionId: "s1",
+    })
+
+    g.open()
+    if (started.status === "started") await started.done
+    expect((await pglite.query("SELECT count(*)::int AS n FROM reins_runs")).rows).toEqual([{ n: 0 }])
+
+    expect(await b.submit({ sessionId: "s1", drafts: [job("1")] })).toEqual({
+      status: "recorded",
+      sessionId: "s1",
+    })
+    const fresh = await b.submit({ sessionId: "s1", drafts: [job("2")] })
+    expect(fresh.status).toBe("started")
+    if (fresh.status === "started") await fresh.done
+    const refs = (
+      await pglite.query<{ ref: string | null }>(
+        "SELECT data::json->'provenance'->>'ref' AS ref FROM reins_events WHERE session_id = $1 ORDER BY seq",
+        ["s1"],
+      )
+    ).rows
+      .map((r) => r.ref)
+      .filter((r) => r !== null)
+    expect(refs).toEqual(["1", "2"])
+  })
+})

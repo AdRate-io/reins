@@ -2,7 +2,13 @@ import { describe, expect, it } from "vitest"
 import type { Event } from "./base.js"
 import type { CoreEventOf } from "./core.js"
 import { createCoreEvent, createEvent } from "./create.js"
-import { CORE_SCHEMAS, createCoreRegistry, EventSchemaRegistry, SchemaError } from "./registry.js"
+import {
+  CORE_SCHEMAS,
+  createCoreRegistry,
+  draftShellProblem,
+  EventSchemaRegistry,
+  SchemaError,
+} from "./registry.js"
 
 const registry = createCoreRegistry()
 
@@ -82,6 +88,32 @@ describe("EventSchemaRegistry.read — fail-closed", () => {
     expectCode(rawToolCall({ schemaVersion: 0 }), "malformed_base")
     expectCode(rawToolCall({ provenance: { ref: "x" } }), "malformed_base")
     expectCode(rawToolCall({ replay: "sig" }), "malformed_base")
+  })
+
+  it("壳字段的读侧文案逐字不变（改调 draftShellProblem 之后）", () => {
+    const messageOf = (raw: unknown) => {
+      try {
+        registry.read(raw)
+      } catch (err) {
+        return (err as Error).message
+      }
+      throw new Error("应当抛出")
+    }
+    expect(messageOf(rawToolCall({ trust: undefined }))).toBe(
+      "[malformed_base] field trust must be principal|system|model|untrusted",
+    )
+    expect(messageOf(rawToolCall({ trust: "whatever" }))).toBe(
+      "[malformed_base] field trust must be principal|system|model|untrusted",
+    )
+    expect(messageOf(rawToolCall({ parentId: 3 }))).toBe(
+      "[malformed_base] field parentId must be a string or undefined",
+    )
+    expect(messageOf(rawToolCall({ provenance: { ref: "x" } }))).toBe(
+      "[malformed_base] field provenance must be { source: string }",
+    )
+    expect(messageOf(rawToolCall({ replay: null }))).toBe(
+      "[malformed_base] field replay must be an object or undefined",
+    )
   })
 
   it("SchemaError 带 code 与上下文，便于排查", () => {
@@ -229,5 +261,39 @@ describe("createEvent / createCoreEvent", () => {
     expect(() =>
       createEvent(registry, { type: "ext.nope", payload: {}, sessionId: "s", seq: 1, actor: "host" }),
     ).toThrow(/unknown_type/)
+  })
+})
+
+describe("draftShellProblem（写侧草稿与读侧 assertBase 同一判定）", () => {
+  it("四个可选壳字段逐项：合规返回 undefined，不合规给出 field / expect", () => {
+    expect(draftShellProblem({})).toBeUndefined()
+    expect(
+      draftShellProblem({
+        trust: "untrusted",
+        parentId: "p",
+        provenance: { source: "s", ref: "r" },
+        replay: {},
+      }),
+    ).toBeUndefined()
+    expect(draftShellProblem({ trust: "trusted" })).toEqual({
+      field: "trust",
+      expect: "principal|system|model|untrusted",
+    })
+    expect(draftShellProblem({ parentId: 1 })).toEqual({ field: "parentId", expect: "a string or undefined" })
+    expect(draftShellProblem({ provenance: { ref: "x" } })).toEqual({
+      field: "provenance",
+      expect: "{ source: string }",
+    })
+    expect(draftShellProblem({ provenance: null })).toEqual({
+      field: "provenance",
+      expect: "{ source: string }",
+    })
+    expect(draftShellProblem({ replay: null })).toEqual({ field: "replay", expect: "an object or undefined" })
+  })
+
+  it("按 trust → parentId → provenance → replay 的顺序报第一个", () => {
+    expect(draftShellProblem({ replay: null, parentId: 1, trust: "x" })?.field).toBe("trust")
+    expect(draftShellProblem({ replay: null, provenance: 1, parentId: 1 })?.field).toBe("parentId")
+    expect(draftShellProblem({ replay: null, provenance: 1 })?.field).toBe("provenance")
   })
 })
