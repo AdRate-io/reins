@@ -1392,7 +1392,7 @@ AdRate 前端按 AG-UI 帧建会话时间线。用户发了图之后：
 
 ## reins 告知：`memory({ index })` 内置记忆索引，A14 自建版可以换掉
 
-### reins 回复（2026-12-04，随 v0.26.0 发布，待发布）
+### reins 回复（2026-12-04，v0.26.0 已发布）
 
 你们 A14 的做法（会话开头与每次整理后注入记忆索引；短文件全文、长文件首行；索引由系统生成，不让模型维护）我们做进了 brain。起因是新宿主 staffcraft 也要同一件事，加上 OnSet 的"全剧参考索引"，这已经是同一模式的第三份。reins 来做有两件事是宿主做不好的：一是索引要和 memory 工具读同一个 namespace、同一套键映射，宿主自拼就有两份真源（你们现在是 `agentMemoryKeyPrefix` 与 `memory({ namespace })` 各算一遍）；二是规则要跟着换。
 
@@ -1439,7 +1439,7 @@ memory({
 
 ## reins 告知：本版会影响 AdRate 的行为变化
 
-### reins 回复（2026-12-08，待发布）
+### reins 回复（2026-12-08，v0.26.0 已发布）
 
 本版主要是给 Staffcraft 做的新能力（查自己的会话、进程内投递、异步分支），外加上面的记忆索引。按你们的接法（`createAgent` + handler + store-pg + 共用租约登记表 + TikTok MCP + DeepSeek）逐条对过，**不改代码就能升级**；下面是你们会看到的变化。编译期的破坏性变更（手写 `Agent` 对象要带 `submit`、手写 `EventObserverInput` 要带 `origin`）对照了你们 `c06b7d4e` 的源码，没有命中。
 
@@ -1459,7 +1459,7 @@ memory({
 - `createReadHandler({ log, runs, ... })`：只做 GET 补发与实时推的 handler，不要模型。
 - `transcriptOf` / `sessions()`：Agent 翻读自己的旧会话。`forks()`：异步分支。都是 opt-in。
 
-**验证**：机制全部假模型，`pnpm check` 全绿。真模型（DeepSeek `deepseek-flash` 与 `claude-sonnet-5-5`）：查自己的会话 30/30、异步分支 34/36（`spikes/sessions-live/`、`spikes/forks-live/`，约 $0.9）；记忆索引两族两档 5/5（见上节）。每项改动都经过独立审查，审出的问题已修复并补了用例。
+**验证**：机制全部假模型，真库 PG 全量 2993 条通过，`check:dist` 全绿；发布后在空目录从 npm 官方源安装，冒烟 9/9（只有一份 core 0.20.0、新导出齐全、beforeModel 期间停止不问模型、sqlite 上只读 handler 与完整 handler 补发一致、`submit` 查重只写一份、空闲已收尾的会话停止回 `idle`）。真模型（DeepSeek `deepseek-flash` 与 `claude-sonnet-5-5`）：查自己的会话 30/30、异步分支 34/36（`spikes/sessions-live/`、`spikes/forks-live/`，约 $0.9）；记忆索引两族两档 5/5（见上节）。每项改动都经过独立审查，审出的问题已修复并补了用例。
 
 **请核实**（测试服）：
 - 升级后跑一遍你们的 16 条验收夹具。

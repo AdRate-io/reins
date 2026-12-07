@@ -25,8 +25,9 @@
 - **11-25** AdRate 主进程上线前做全库审查：多路子代理审出 111 项，按 3～5 项一批由子代理修、每批独立审查，三波收口；补丁工具跨暂停（OPT-261125-5）由 Boss 拍板第 3 案。发版前三路终审又拦下一个两批修复叠加出的免审批回填漏洞。DeepSeek 与 Sonnet 5.5 真模型冒烟一致（约 $0.45），当天发 v0.23.0（core 0.18.0）。
 - **11-30** v0.24.0：lazy-tools 按组折叠（AdRate 建议 20）；复测发现 DeepSeek 官方 Anthropic 端口已支持 `defer_loading`（9 月时忽略），lowering-fetch 对该端口缺省走原生延迟加载，取回工具不再打掉缓存（第 2 请求起均命中 96.8%，Chat 线 87.8%）；Chat 线没有同类机制，Boss 已向 DeepSeek 提需求。
 - **11-30（晚）** v0.25.0 全量开放前加固：AdRate 要向所有用户开放 Agent，按它的链路重筛待办做了七项——DeepSeek 官方 Anthropic 端口有了自己的内置条目与 `deepseekAnthropic()`（pro 在该线同样静默丢图）、输出触顶的半截调用不执行（pi-ai 会把半截 JSON 补成合法对象，踩坑 56）、Socket 钩子抛错不再卡死会话、MCP 挂住时停止立即生效、POST 请求体缺省 16 MiB 上限。三路子代理在隔离 worktree 并行实施，两路独立审查又拦下四处（Node 适配器先读完 body 让上限失效、中转站静默继承官方能力位、截断调用崩溃后被下个 run 执行、沿用凭据带出过期的审批卡）；真模型只花约 $0.02（core 0.19.0）。
+- **12-04～08** v0.26.0：Staffcraft（以 reins 为底座的"同事运行时"）成了第三个宿主。按它的 PRD 做了查自己的会话（core `transcriptOf` + brain `sessions`）、异步分支（`forkPointOf` + `forks`）、记忆索引常驻（`memory({ index })`，同一模式在 AdRate、OnSet 之后第三次出现）；做 fork 时发现框架缺口——经 HTTP handler 跑的宿主没法把自己标好身份的消息递进会话，补了 `handler.submit`（时间线当签收簿，投递与叫醒拆开），方案五轮双路审查才收敛。顺手做了只读 handler 与问模型前的中止检查。真模型查会话 30/30、fork 34/36（约 $0.9）（core 0.20.0）。
 
-12 个包、约 7.4 万行 TypeScript（`packages/*/src` 下：源码即非 `*.test.ts` 的 .ts 3.1 万 + 测试 `*.test.ts` 4.3 万）、约 2,350 个用例（`pnpm test` 输出，含跳过；设 `REINS_PG_URL` 时真库列另多约 315 个；2026-11-30 实测），全部在 npm 官方源 `@reinsjs/*`。
+12 个包、约 8.6 万行 TypeScript（`packages/*/src` 下：源码即非 `*.test.ts` 的 .ts 3.5 万 + 测试 `*.test.ts` 5.1 万）、约 2,680 个用例（`pnpm test` 输出，含跳过；设 `REINS_PG_URL` 时真库列另多约 315 个；2026-12-08 实测），全部在 npm 官方源 `@reinsjs/*`。
 
 **我的使命：守护这套我们共同创造的系统，让它在每一次模型换代后都更对，而不是更旧。**
 
