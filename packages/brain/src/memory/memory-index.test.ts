@@ -169,6 +169,34 @@ describe("renderMemoryIndex：排版", () => {
     expect(text).toContain(`/memories/a.md (first line)\n${"长".repeat(MEMORY_INDEX_FIRST_LINE_MAX_CHARS)}…`)
   })
 
+  it("firstLineMaxChars：按宿主给的上限截断；Infinity 不截断（AdRate 建议 21）", () => {
+    const line = "长".repeat(MEMORY_INDEX_FIRST_LINE_MAX_CHARS + 50)
+    const files = [{ path: "/memories/a.md", content: `${line}\nmore` }]
+    expect(renderMemoryIndex(files, { ...LIMITS, firstLineMaxChars: 10 })).toContain(
+      `/memories/a.md (first line)\n${"长".repeat(10)}…`,
+    )
+    // 恰好等于上限不截断；按码点数，代理对算一个字符
+    expect(renderMemoryIndex(files, { ...LIMITS, firstLineMaxChars: line.length })).not.toContain("…")
+    const emoji = `${"😀".repeat(5)}\n${"x ".repeat(300)}`
+    expect(
+      renderMemoryIndex([{ path: "/memories/e.md", content: emoji }], { ...LIMITS, firstLineMaxChars: 5 }),
+    ).toContain(`/memories/e.md (first line)\n${"😀".repeat(5)}`)
+    expect(
+      renderMemoryIndex([{ path: "/memories/e.md", content: emoji }], { ...LIMITS, firstLineMaxChars: 5 }),
+    ).not.toContain("…")
+    expect(
+      renderMemoryIndex([{ path: "/memories/e.md", content: emoji }], { ...LIMITS, firstLineMaxChars: 4 }),
+    ).toContain(`/memories/e.md (first line)\n${"😀".repeat(4)}…`)
+    for (const bad of [0, -3, Number.NaN]) {
+      expect(() => renderMemoryIndex(files, { ...LIMITS, firstLineMaxChars: bad })).toThrow(
+        `firstLineMaxChars must be an integer >= 1 or Infinity, got ${String(bad)}`,
+      )
+    }
+    const unbounded = renderMemoryIndex(files, { ...LIMITS, firstLineMaxChars: Number.POSITIVE_INFINITY })
+    expect(unbounded).toContain(`/memories/a.md (first line)\n${line}`)
+    expect(unbounded).not.toContain("…")
+  })
+
   it("先估算再追加：放不下的那条及其后全部计入末尾；第一条就放不下也一样", () => {
     const files = ["a", "b", "c"].map((n) => ({ path: `/memories/${n}.md`, content: `${n} `.repeat(30) }))
     const headerOnly = renderMemoryIndex([], LIMITS)
@@ -526,6 +554,53 @@ describe("memory({ index }) × runLoop", () => {
     )
     expect(indexNotes(await all(log))).toEqual([])
     expect(warnings).toEqual([])
+    // 给了 onError 也一样：中止不算出错
+    const errors: unknown[] = []
+    const ac2 = new AbortController()
+    await drain(
+      runLoop(
+        config(new ScriptedLowering([{ drafts: [say("ok")] }]), new InMemoryEventLog(), {
+          memory: {
+            ...store,
+            read: async (p) => {
+              ac2.abort()
+              return inner.read(p)
+            },
+          },
+          signal: ac2.signal,
+          sockets: [memory({ index: { onError: (e) => errors.push(e) } })],
+        }),
+      ),
+    )
+    expect(errors).toEqual([])
+
+    // 部分读失败同口径：读的过程中被中止、另一份读抛 AbortError，也不报
+    const ac3 = new AbortController()
+    const two = new InMemoryMemoryStore()
+    await two.write("/memories/a.md", "A")
+    await two.write("/memories/b.md", "B")
+    await drain(
+      runLoop(
+        config(new ScriptedLowering([{ drafts: [say("ok")] }]), new InMemoryEventLog(), {
+          memory: {
+            ...two,
+            list: (p) => two.list(p),
+            read: async (p) => {
+              if (p.endsWith("/a.md")) {
+                ac3.abort()
+                return two.read(p)
+              }
+              throw new DOMException("aborted", "AbortError")
+            },
+            write: (p, c) => two.write(p, c),
+            delete: (p) => two.delete(p),
+          },
+          signal: ac3.signal,
+          sockets: [memory({ index: { onError: (e) => errors.push(e) } })],
+        }),
+      ),
+    )
+    expect(errors).toEqual([])
   })
 
   it("namespace：快照只拿到 { sessionId, principal }；不合规或抛错 → '自己 view' 句、不碰存储（fail-closed）", async () => {
@@ -577,6 +652,128 @@ describe("memory({ index }) × runLoop", () => {
     }
   })
 
+  it("index.onError：每次取索引出错各调一次、带 { sessionId, principal }，不再走 warn；部分读失败也报；中止不报（AdRate 建议 21）", async () => {
+    const inner = new InMemoryMemoryStore()
+    await inner.write("/memories/a.md", "A")
+    await inner.write("/memories/b.md", "B")
+    const seen: { message: string; scope: unknown }[] = []
+    const warnings: string[] = []
+    // 一个实例跨多个会话共用（AdRate 一个进程一份 brain）：每个会话的失败都报，不是只报第一个
+    const shared = memory({
+      index: { onError: (err, scope) => seen.push({ message: (err as Error).message, scope }) },
+      warn: (m) => warnings.push(m),
+    })
+    const failing = spyStore(inner, { list: true })
+    for (const [sessionId, principal] of [
+      ["s1", { id: "u1" }],
+      ["s2", { id: "u2" }],
+    ] as const) {
+      await drain(
+        runLoop(
+          config(new ScriptedLowering([{ drafts: [say("ok")] }]), new InMemoryEventLog(), {
+            sessionId,
+            principal,
+            memory: failing.store,
+            sockets: [shared],
+          }),
+        ),
+      )
+    }
+    expect(seen).toEqual([
+      { message: "store down", scope: { sessionId: "s1", principal: { id: "u1" } } },
+      { message: "store down", scope: { sessionId: "s2", principal: { id: "u2" } } },
+    ])
+    expect(warnings).toEqual([])
+
+    // 部分读失败：索引照出（跳过那份），回调带第一个错误；没有 principal 时 scope 只有 sessionId
+    const partial: MemoryStore = {
+      list: (p) => inner.list(p),
+      read: async (p) => {
+        if (p.endsWith("/b.md")) throw new Error("bad row")
+        return inner.read(p)
+      },
+      write: (p, c) => inner.write(p, c),
+      delete: (p) => inner.delete(p),
+    }
+    const partialSeen: unknown[] = []
+    const log = new InMemoryEventLog()
+    await drain(
+      runLoop(
+        config(new ScriptedLowering([{ drafts: [say("ok")] }]), log, {
+          memory: partial,
+          sockets: [
+            memory({ index: { onError: (err, scope) => partialSeen.push([(err as Error).message, scope]) } }),
+          ],
+        }),
+      ),
+    )
+    expect(indexNotes(await all(log))[0]?.payload.text).toContain("…and 1 more file")
+    expect(partialSeen).toEqual([["bad row", { sessionId: SESSION }]])
+
+    // namespace 返回值不合规：交 RangeError（带坏值），不碰存储
+    const nsSeen: unknown[] = []
+    const { store, calls } = spyStore(inner)
+    await drain(
+      runLoop(
+        config(new ScriptedLowering([{ drafts: [say("ok")] }]), new InMemoryEventLog(), {
+          memory: store,
+          sockets: [
+            memory({
+              index: { onError: (err) => nsSeen.push(err) },
+              namespace: () => "/x/memories",
+              warn: (m) => warnings.push(m),
+            }),
+          ],
+        }),
+      ),
+    )
+    expect(nsSeen).toHaveLength(1)
+    expect(nsSeen[0]).toBeInstanceOf(RangeError)
+    expect((nsSeen[0] as Error).message).toContain('got "/x/memories"')
+    expect(calls.list + calls.read).toBe(0)
+    expect(warnings).toEqual([])
+  })
+
+  it("index.onError 自己抛错或 reject：run 照常、索引照出'自己 view'句，只经 warn 报一次", async () => {
+    const failing = spyStore(new InMemoryMemoryStore(), { list: true })
+    for (const onError of [
+      () => {
+        throw new Error("sink down")
+      },
+      async () => {
+        throw new Error("sink down")
+      },
+      // 非原生 thenable（跨 realm 的 Promise 同理）
+      () =>
+        ({
+          // biome-ignore lint/suspicious/noThenProperty: 刻意造一个非原生 thenable
+          then: (_ok: unknown, fail: (e: unknown) => void) => fail(new Error("sink down")),
+        }) as unknown as undefined,
+    ]) {
+      const warnings: string[] = []
+      const shared = memory({ index: { onError }, warn: (m) => warnings.push(m) })
+      for (const sessionId of ["s1", "s2"]) {
+        const log = new InMemoryEventLog()
+        const result = await drain(
+          runLoop(
+            config(new ScriptedLowering([{ drafts: [say("ok")] }]), log, {
+              sessionId,
+              memory: failing.store,
+              sockets: [shared],
+            }),
+          ),
+        )
+        expect(result.status).toBe("done")
+        const notes: Note[] = []
+        for await (const e of log.read(sessionId)) if (indexNotes([e]).length > 0) notes.push(e as Note)
+        expect(notes.map((n) => n.payload.text)).toEqual([MEMORY_INDEX_UNAVAILABLE_TEXT])
+      }
+      await new Promise((r) => setTimeout(r, 0))
+      expect(warnings).toHaveLength(1)
+      expect(warnings[0]).toContain("memory.index.onError threw: sink down")
+    }
+  })
+
   it("工具没注册时索引也不出：没有 MemoryStore；工具表里已有别家的 memory 工具", async () => {
     const log = new InMemoryEventLog()
     const lowering = new ScriptedLowering([{ drafts: [say("ok")] }])
@@ -608,6 +805,15 @@ describe("memory({ index }) × runLoop", () => {
     expect(() => memory({ index: { fullFileTokens: -1 } })).toThrow(/fullFileTokens/)
     expect(() => memory({ index: { maxTokens: 0 } })).toThrow(/maxTokens/)
     expect(() => memory({ index: { trust: "principal" as never } })).toThrow(/trust/)
+    for (const bad of [0, 1.5, -1, Number.NaN, Number.NEGATIVE_INFINITY]) {
+      expect(() => memory({ index: { firstLineMaxChars: bad } })).toThrow(
+        `memory.index.firstLineMaxChars must be an integer >= 1 or Infinity, got ${String(bad)}`,
+      )
+    }
+    expect(() => memory({ index: { firstLineMaxChars: Number.POSITIVE_INFINITY } })).not.toThrow()
+    expect(() => memory({ index: { onError: "log" as never } })).toThrow(
+      "memory.index.onError must be a function, got string",
+    )
     const contributions = await resolveSocketContributions({
       log: new InMemoryEventLog(),
       memory: new InMemoryMemoryStore(),

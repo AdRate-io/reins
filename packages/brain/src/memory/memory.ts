@@ -32,10 +32,13 @@ import {
   parseMemoryCommand,
 } from "./commands.js"
 import {
+  assertFirstLineMaxChars,
   DEFAULT_MEMORY_INDEX_FULL_FILE_TOKENS,
   DEFAULT_MEMORY_INDEX_MAX_TOKENS,
   loadMemoryIndex,
+  MEMORY_INDEX_FIRST_LINE_MAX_CHARS,
   MEMORY_INDEX_PIN_NAME,
+  type MemoryIndexLimits,
 } from "./memory-index.js"
 import { hasMemorySegment, MEMORY_ROOT, resolveMemoryPath } from "./paths.js"
 import {
@@ -66,6 +69,20 @@ export interface MemoryIndexOptions {
    * "system"：宿主确认记忆只存用户明说的偏好与指令、要模型照着做时显式给，宿主自担
    */
   trust?: SnapshotTrust
+  /**
+   * 长文件首行最多保留几个字符（码点），超过截断加 "…"。缺省 300；`Infinity` 不截断。
+   * 不截断时注意：索引按路径顺序逐条追加，放不下的那条及其后全部省略——一份整篇只有一行的大文件会挤掉排在它后面的所有文件
+   */
+  firstLineMaxChars?: number
+  /**
+   * 取索引出错时的回调（不给则经 `warn` 每个 memory() 实例只告警一次）：整份读不出来（列举失败、namespace 抛错或返回值不合规、
+   * 一个文件都没读成功）与部分文件读失败都算，每次取索引最多调一次，带这次的第一个错误。索引通常每段只取一次；
+   * 例外是取出的文字与视图里已有的那份相同（不追加）、而本段模型还没出声 run 就中断了（模型调用失败、问模型前被停止），
+   * 下一个 run 会再取一次——那是又一次真实的读存储，失败照报。`scope` 与 `namespace` 收到的同一份（`{ sessionId, principal }`），归属由宿主从中取。
+   * 给了它，索引的这几类失败不再走 `warn`（memory 工具路径的告警不变）；宿主中止不算出错。
+   * 回调同步执行、不等它返回的 Promise；抛错或 reject 只经 `warn` 报一次，不影响 run
+   */
+  onError?: (error: unknown, scope: MemoryScope) => void
 }
 
 export interface MemoryOptions {
@@ -99,8 +116,9 @@ export interface MemoryOptions {
   /** 规则提示：缺省内置英文文案（开了 `index` 用 `MEMORY_INDEX_RULES`）；传字符串替换；false 则不碰系统提示 */
   rules?: string | false
   /**
-   * 告警出口（各自每个 memory() 实例只告警一次）：没有 MemoryStore；namespace 返回值不合规；工具表里已有别家的 memory 工具
-   * （宿主或排在前面的 Socket，如 MCP，此时本模块整个不注册）；索引读取失败。缺省 console.warn
+   * 告警出口（各自每个 memory() 实例只告警一次）：没有 MemoryStore；namespace 返回值不合规（给了 `index.onError` 时索引路径上的改由它报，工具路径照旧告警）；工具表里已有别家的 memory 工具
+   * （宿主或排在前面的 Socket，如 MCP，此时本模块整个不注册）；索引读取失败（给了 `index.onError` 时改由它逐次报）；
+   * `index.onError` 自己抛错。缺省 console.warn
    */
   warn?: (message: string) => void
 }
@@ -130,11 +148,10 @@ export function memory(opts: MemoryOptions = {}): Socket {
    * 工具与索引两条路径都只交 `{ sessionId, principal }`：形状一致，宿主不可能在两条路径上算出不同的前缀
    * （索引列一块、工具读另一块）。namespace 是方法签名，读别的字段的旧写法照样编译，但拿到的就是 undefined
    */
-  const namespace = (sessionId: string, principal: Principal | undefined): string => {
-    if (!hostNamespace) return ""
-    const scope: MemoryScope = principal ? { sessionId, principal } : { sessionId }
-    return hostNamespace.call(opts, scope)
-  }
+  const scopeOf = (sessionId: string, principal: Principal | undefined): MemoryScope =>
+    principal ? { sessionId, principal } : { sessionId }
+  const namespace = (sessionId: string, principal: Principal | undefined): string =>
+    hostNamespace ? hostNamespace.call(opts, scopeOf(sessionId, principal)) : ""
   const warn = opts.warn ?? ((message: string) => console.warn(message))
   let warned = false
   /**
@@ -146,7 +163,7 @@ export function memory(opts: MemoryOptions = {}): Socket {
     if (warnedNamespace) return
     warnedNamespace = true
     warn(
-      `[reins/memory] memory.namespace must return "" or a path starting with "/", not ending with "/", with no empty, . or .. segments and no "${MEMORY_ROOT.slice(1)}" segment, got ${JSON.stringify(prefix) ?? String(prefix)}. The memory tool refuses every call in sessions that get an invalid namespace; further invalid values are not reported.`,
+      `[reins/memory] ${invalidNamespaceMessage(prefix)}. The memory tool refuses every call in sessions that get an invalid namespace; further invalid values are not reported.`,
     )
   }
   let warnedIndex = false
@@ -157,6 +174,31 @@ export function memory(opts: MemoryOptions = {}): Socket {
     warn(
       `[reins/memory] Could not read the memory for the index: ${err instanceof Error ? err.message : String(err)}. Unreadable files are left out (or, if none could be read, the model is told to view /memories itself); further failures are not reported.`,
     )
+  }
+  const onIndexError = index?.onError
+  let warnedOnError = false
+  const warnOnErrorFailure = (err: unknown) => {
+    if (warnedOnError) return
+    warnedOnError = true
+    warn(
+      `[reins/memory] memory.index.onError threw: ${err instanceof Error ? err.message : String(err)}. The run continues; further failures of the callback are not reported.`,
+    )
+  }
+  /**
+   * 一次取索引遇到的失败：给了 `index.onError` 就每次交给它（带归属），否则告警一次。
+   * 回调是旁路观测，抛错、reject 都不能拖垮取索引（快照函数从不抛错）
+   */
+  const reportIndexFailure = (err: unknown, scope: MemoryScope) => {
+    if (!onIndexError) return warnIndexFailure(err)
+    try {
+      const ret: unknown = onIndexError(err, scope)
+      // 按 thenable 判（跨 realm 的 Promise、自制 thenable 也接住）：没人接的 reject 在 Node 缺省会让进程退出
+      if (typeof (ret as { then?: unknown } | null)?.then === "function") {
+        Promise.resolve(ret).catch(warnOnErrorFailure)
+      }
+    } catch (callbackErr) {
+      warnOnErrorFailure(callbackErr)
+    }
   }
 
   const tool: Tool<MemoryCommand> = {
@@ -246,20 +288,24 @@ export function memory(opts: MemoryOptions = {}): Socket {
     const snapshot = async (ctx: TurnContext): Promise<string | undefined> => {
       const store = ctx.memory
       if (!store) return undefined
+      const scope = scopeOf(ctx.session.id, ctx.principal)
       try {
         const prefix = namespace(ctx.session.id, ctx.principal)
         if (!isValidNamespace(prefix)) {
-          warnInvalidNamespace(prefix)
+          if (onIndexError) reportIndexFailure(new RangeError(invalidNamespaceMessage(prefix)), scope)
+          else warnInvalidNamespace(prefix)
           return MEMORY_INDEX_UNAVAILABLE_TEXT
         }
-        const loadOpts = ctx.signal
-          ? { signal: ctx.signal, onReadError: warnIndexFailure }
-          : { onReadError: warnIndexFailure }
+        // 部分读失败在读完之后才报：读的过程中宿主中止了（后面的读多半抛 AbortError），与整份失败同口径不报
+        const onReadError = (err: unknown) => {
+          if (!ctx.signal?.aborted) reportIndexFailure(err, scope)
+        }
+        const loadOpts = ctx.signal ? { signal: ctx.signal, onReadError } : { onReadError }
         const text = await loadMemoryIndex(bindMemoryFs(store, prefix, directories), index, loadOpts)
         return text ?? MEMORY_INDEX_EMPTY_TEXT
       } catch (err) {
         if (ctx.signal?.aborted) return undefined
-        warnIndexFailure(err)
+        reportIndexFailure(err, scope)
         return MEMORY_INDEX_UNAVAILABLE_TEXT
       }
     }
@@ -273,10 +319,15 @@ export function memory(opts: MemoryOptions = {}): Socket {
   return socket
 }
 
+/** namespace 返回值不合规的说明：工具路径的告警与索引路径交给 `index.onError` 的错误共用 */
+function invalidNamespaceMessage(prefix: unknown): string {
+  return `memory.namespace must return "" or a path starting with "/", not ending with "/", with no empty, . or .. segments and no "${MEMORY_ROOT.slice(1)}" segment, got ${JSON.stringify(prefix) ?? String(prefix)}`
+}
+
 /** 构造期校验索引选项；false / undefined 即不开 */
 function resolveIndex(
   raw: unknown,
-): { fullFileTokens: number; maxTokens: number; trust: SnapshotTrust } | undefined {
+): (MemoryIndexLimits & { trust: SnapshotTrust; onError?: MemoryIndexOptions["onError"] }) | undefined {
   if (raw === undefined || raw === false) return undefined
   if (raw !== true && (typeof raw !== "object" || raw === null || Array.isArray(raw))) {
     throw new RangeError(`memory.index must be a boolean or an options object, got ${JSON.stringify(raw)}`)
@@ -285,6 +336,7 @@ function resolveIndex(
   const fullFileTokens = o.fullFileTokens ?? DEFAULT_MEMORY_INDEX_FULL_FILE_TOKENS
   const maxTokens = o.maxTokens ?? DEFAULT_MEMORY_INDEX_MAX_TOKENS
   const trust = o.trust ?? "untrusted"
+  const firstLineMaxChars = o.firstLineMaxChars ?? MEMORY_INDEX_FIRST_LINE_MAX_CHARS
   if (!Number.isInteger(fullFileTokens) || fullFileTokens < 0) {
     throw new RangeError(`memory.index.fullFileTokens must be an integer >= 0, got ${String(fullFileTokens)}`)
   }
@@ -294,7 +346,12 @@ function resolveIndex(
   if (trust !== "untrusted" && trust !== "system") {
     throw new RangeError(`memory.index.trust must be "untrusted" or "system", got ${JSON.stringify(trust)}`)
   }
-  return { fullFileTokens, maxTokens, trust }
+  assertFirstLineMaxChars(firstLineMaxChars, "memory.index.firstLineMaxChars")
+  if (o.onError !== undefined && typeof o.onError !== "function") {
+    throw new RangeError(`memory.index.onError must be a function, got ${typeof o.onError}`)
+  }
+  const resolved = { fullFileTokens, maxTokens, trust, firstLineMaxChars }
+  return o.onError ? { ...resolved, onError: o.onError } : resolved
 }
 
 /**

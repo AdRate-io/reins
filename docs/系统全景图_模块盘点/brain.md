@@ -86,7 +86,7 @@
 | `packages/brain/src/handoff/rules.ts` | `handoff` 工具名、工具说明与规则提示 `HANDOFF_RULES` |
 | `packages/brain/src/handoff/handoff.test.ts` | handoff 的全部用例（交接流程、带 pin、同轮多工具、审批同轮的 R2 重建） |
 | `packages/brain/src/memory/index.ts` | memory 子模块聚合导出 |
-| `packages/brain/src/memory/memory.ts` | `memory(opts): Socket`：静态贡献 + 开了 `index` 时的 beforeModel；工具（`risk: low`、`replayable: false`）execute 先校验 namespace 返回值（不合规 isError、每实例告警一次），再执行命令、成功则 emit `memory_op`；缺 MemoryStore 则不注册并告警一次；`MemoryScope`（namespace 的参数）、`MemoryIndexOptions` 与构造期校验 `resolveIndex`；索引快照函数（三种形态、不抛错）交给内部 `pins()` |
+| `packages/brain/src/memory/memory.ts` | `memory(opts): Socket`：静态贡献 + 开了 `index` 时的 beforeModel；工具（`risk: low`、`replayable: false`）execute 先校验 namespace 返回值（不合规 isError、每实例告警一次），再执行命令、成功则 emit `memory_op`；缺 MemoryStore 则不注册并告警一次；`MemoryScope`（namespace 的参数）、`MemoryIndexOptions`（含 `firstLineMaxChars`、`onError`）与构造期校验 `resolveIndex`；索引快照函数（三种形态、不抛错；失败经 `reportIndexFailure`：给了 `onError` 逐次交它、否则告警一次）交给内部 `pins()` |
 | `packages/brain/src/memory/memory-index.ts` | 记忆索引的排版与读取：`renderMemoryIndex`（纯函数，可带空的常设目录）、`loadMemoryIndex`（经 `bindMemoryFs` 与工具读同一块存储，只列可达的键与还没有文件的常设目录，16 个一批并发读、放不下即停只计数、单个文件读失败跳过并计数、批间看 signal）、`MEMORY_INDEX_PIN_NAME` 与缺省上限常量 |
 | `packages/brain/src/memory/commands.ts` | 六个 command 的入参 schema、解析与在 `MemoryFs` 上的执行（view / create / str_replace / insert / delete / rename），命名空间与常设目录绑定 `bindMemoryFs`，常设目录补祖先 `expandMemoryDirectories` |
 | `packages/brain/src/memory/paths.ts` | `MEMORY_ROOT` 与 `resolveMemoryPath`：把 `/memories` 传给 shared 的 `resolveRootedPath`，薄包装；`hasMemorySegment`（键含 `memories` 段 ⇔ 模型经 memory 可写），memory 的 namespace 校验与 skills 共用，登记全景图真源索引 |

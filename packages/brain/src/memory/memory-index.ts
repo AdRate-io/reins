@@ -24,8 +24,17 @@ export const DEFAULT_MEMORY_INDEX_FULL_FILE_TOKENS = 100
  * AdRate 线上用 20000，宿主按自己的窗口调
  */
 export const DEFAULT_MEMORY_INDEX_MAX_TOKENS = 8000
-/** 首行超过它（字符）截断加 "…"：首行是概述，再长就不是概述了；文件本身打得开，截掉的拿得回 */
+/**
+ * 首行截断的缺省上限（字符，按码点数）：超过截断加 "…"。首行是概述，再长就不是概述了；文件本身打得开，截掉的拿得回。
+ * 宿主可用 `index.firstLineMaxChars` 改，`Infinity` 不截断
+ */
 export const MEMORY_INDEX_FIRST_LINE_MAX_CHARS = 300
+
+/** 校验首行上限：整数 >= 1 或 Infinity。memory() 构造期与直接调 renderMemoryIndex / loadMemoryIndex 共用 */
+export function assertFirstLineMaxChars(value: number, name = "firstLineMaxChars"): void {
+  if (value === Number.POSITIVE_INFINITY || (Number.isInteger(value) && value >= 1)) return
+  throw new RangeError(`${name} must be an integer >= 1 or Infinity, got ${String(value)}`)
+}
 
 export interface MemoryIndexFile {
   /** 模型可见路径（`/memories/...`） */
@@ -36,19 +45,21 @@ export interface MemoryIndexFile {
 export interface MemoryIndexLimits {
   fullFileTokens: number
   maxTokens: number
+  /** 首行最多保留几个字符（码点），超过截断加 "…"；`Infinity` 不截断。缺省 `MEMORY_INDEX_FIRST_LINE_MAX_CHARS`（300） */
+  firstLineMaxChars?: number
   /** 缺省 defaultTextTokens（与 spill 等模块同口径，非 ASCII 按一字一 token 粗估，宁高勿低） */
   estimate?: TextTokenEstimator
 }
 
-/** 首行概述：跳过空行，去掉行首 Markdown 标题 `#`（只剩 `#` 的行当空行），过长截断 */
-function firstLineOf(content: string): string {
+/** 首行概述：跳过空行，去掉行首 Markdown 标题 `#`（只剩 `#` 的行当空行），超过 `maxChars` 个码点截断 */
+function firstLineOf(content: string, maxChars: number): string {
   for (const line of content.split(/\r?\n/)) {
     const text = line.replace(/^\s*#+\s*/, "").trim()
     if (text.length === 0) continue
+    // 码点数不会多于 UTF-16 长度：没超就不必拆
+    if (text.length <= maxChars) return text
     const chars = Array.from(text)
-    return chars.length > MEMORY_INDEX_FIRST_LINE_MAX_CHARS
-      ? `${chars.slice(0, MEMORY_INDEX_FIRST_LINE_MAX_CHARS).join("")}…`
-      : text
+    return chars.length > maxChars ? `${chars.slice(0, maxChars).join("")}…` : text
   }
   return ""
 }
@@ -57,13 +68,18 @@ function entryOf(file: MemoryIndexFile, limits: Required<MemoryIndexLimits>): st
   const body = file.content.trim()
   if (body.length === 0) return `${file.path} (empty)`
   if (limits.estimate(body) <= limits.fullFileTokens) return `${file.path} (full)\n${body}`
-  const line = firstLineOf(body)
+  const line = firstLineOf(body, limits.firstLineMaxChars)
   return line ? `${file.path} (first line)\n${line}` : `${file.path} (first line)`
 }
 
 /** 逐条累加的排版器：渲染（纯函数）与读取（读满即停）共用，排版只此一份 */
 function indexBuilder(limits: MemoryIndexLimits) {
-  const full: Required<MemoryIndexLimits> = { ...limits, estimate: limits.estimate ?? defaultTextTokens }
+  const full: Required<MemoryIndexLimits> = {
+    ...limits,
+    firstLineMaxChars: limits.firstLineMaxChars ?? MEMORY_INDEX_FIRST_LINE_MAX_CHARS,
+    estimate: limits.estimate ?? defaultTextTokens,
+  }
+  assertFirstLineMaxChars(full.firstLineMaxChars)
   const blocks: string[] = []
   let used = full.estimate(MEMORY_INDEX_HEADER)
   /** 放不下而省略的文件数：一旦大于 0，之后的条目都不再放（按路径顺序截断） */
