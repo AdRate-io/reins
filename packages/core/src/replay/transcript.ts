@@ -92,6 +92,13 @@ const WHITELIST: ReadonlySet<string> = new Set([
   "core.run_ended",
 ])
 
+/**
+ * 会话关键词搜索覆盖的事件类型（真源索引，2026-12-12 AdRate 建议 22）：用户消息、回复、交接摘要（旧会话上的 `core.handoff`）。
+ * 都在上面的白名单里，`searchHitOf` 只认它们在 `transcriptOf` 里出的 message / reply / handoff_out 行；
+ * store-pg / store-sqlite 的预筛 SQL 把它们写成字面量，跨包用例锁同。新会话开场那份交接摘要（system_note）刻意不搜
+ */
+export const SEARCH_EVENT_TYPES = ["core.user_message", "core.model_text", "core.handoff"] as const
+
 /** 一个调用在扫描过程中的累积状态 */
 interface CallSlot {
   toolCallId: string

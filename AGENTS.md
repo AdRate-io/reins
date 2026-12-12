@@ -268,7 +268,7 @@ pnpm changeset    # 改公开行为就加一条；发布前 pnpm changeset versi
 | MCP 注解 vs MCP spec | spec 说没写 `destructiveHint` 等于 true；我们刻意不把"没写"当破坏性（缺省 medium），要严用 `override` 或 `approval({ unmatched: "ask" })` |
 | fork：runLoop 路径 vs TanStack 适配器 | runLoop 支持；TanStack 路径运行期拒绝（判据：最后一条 tools_bound 不带 `marksEnd`）——分叉点依赖一轮输出在日志里连续，该路径不保证，toolCallId 也不改写 |
 | 分支草稿（任务 / 追加消息 / 回复）：进程内入口 vs HTTP | runLoop / agent.run 的 input、pullInput、submit 壳字段原样；经 HTTP 被服务端重建成 actor user、principal 信任——回复丢 untrusted、任务丢 `fork.task`、分支认不出自己（跨包用例锁住） |
-| `recall` vs `session_recall` | 前者只读本会话、恒可读、只看稳定字段、外溢原件指向 `fetch_blob`；后者跨会话、先问宿主 `canRead`（本会话除外）、过注册表加守卫（读不出的拒绝）、外溢原件直接读 BlobStore——别把两者合并 |
+| `recall` vs `session_recall` | 前者只读本会话、恒可读、只看稳定字段、外溢原件指向 `fetch_blob`；后者跨会话、先问宿主 `canRead`（本会话除外）、过注册表加守卫（读不出的拒绝）、外溢原件直接读 BlobStore——别把两者合并。`session_search` 的命中一律指向 `session_recall`（本会话也是：`recall` 只收 tool_result / user_message，取不回回复与交接摘要） |
 
 ### fail-open 例外登记表
 
@@ -334,7 +334,8 @@ pnpm changeset    # 改公开行为就加一条；发布前 pnpm changeset versi
 - **`memories` 段归记忆工具独占：skills 的 root 带它或是 `/memories` 的祖先即构造期拒绝，菜单与 `skill_read` 把带它的键当不存在；memory 的 namespace 也不许带它** — 记忆键恒为 `<namespace>/memories/…`，namespace 撞技能根时模型 `memory create` 一份 SKILL.md 下一 run 就是 system 信任的技能；判据只走 `hasMemorySegment`。工具表已有同名 `skill_read` 时 skills 整个不注册（见下条）。
 - **自带工具的模块（compact / recall、spill、pins、handoff、memory、skills、lazy-tools）见到工具表里已有同名、却不是自家对象的工具（宿主或排在前面的 Socket，如 MCP），整个不注册、钩子停手、告警一次** — core 先到者赢不改；判定只走 `shared/own-tools.ts`（`ownToolsGuard` + 钩子里 `ownsTool`），新加带工具的模块照此接入；停摆后各模块的放行语义只记在 fail-open 例外登记表。静态贡献因此是按 setup 解析的函数，断言规则文案的用例要经 `resolveSocketContributions` 取。
 - **`memory({ index })` 的索引是一份 pins 常驻快照（spec 名 `memory-index`，缺省 untrusted），由 memory 内部的 `pins()` 实例写** — 宿主别再用自己的 `pins()` 声明同名快照（新快照取代同名全部生效的旧快照，份数有上限，但会两份并存）；namespace 在工具与索引两条路径都只拿到 `{ sessionId, principal }`，多人共用会话时应按会话主人算（按请求新建 `memory()` 闭包主人，或把主人编进 sessionId）；快照函数从不抛错，读不出来（含能列不能读）一律出"自己 view"句、部分文件读失败跳过并告警一次——给了 `index.onError` 改为每次取索引报一次、不告警（不沿用旧索引：上一段的"目录是空的"在本段可能已不成立），这句会留到下次整理。
-- **sessions 的 `canRead` / `list` 要按发起会话（回调里的 `sessionId`）推出主人再判，`principal` 只作参考、`cursor` 不可信** — 审批人续跑、asTool 子 run 继承时 principal 不是会话主人；规则末句指向本会话 `recall` 只在解析时工具表里已有 `recall` 时带，所以 sessions 注册在 compact 之后。
+- **sessions 的 `canRead` / `list` / `search` 要按发起会话（回调里的 `sessionId`）推出主人再判，`principal` 只作参考、`cursor` 不可信** — 审批人续跑、asTool 子 run 继承时 principal 不是会话主人；规则末句指向本会话 `recall` 只在解析时工具表里已有 `recall` 时带，所以 sessions 注册在 compact 之后。
+- **`session_search` 的宿主只回命中位置，正文由库定点读出并过 `canRead` 复核；`incomplete` 或有 cursor 时无命中不说"没有"** — 宿主给的 seq 不再含关键词就只列 seq，正文绝不由宿主给；命中只由 core `searchHitOf` 定，SQL 只是超集预筛。没给 `search` 时工具、守卫、规则逐字不变（加进守卫会让自有同名工具的宿主整个模块停摆）。宿主搜的范围必须是 `canRead` 的子集：复核只保护正文，参考实现的游标带最后扫到的会话 id、多出条数在复核前计。pg 的会话 id 比较与排序必须 `COLLATE "C"`——CI 的 alpine（musl）等同字节序，去掉了测不出，只靠用例锁 SQL 文本。
 - **memory 工具 `risk: "low"` 但 `replayable: false`，每次调用前多一条 `core.tool_started`** — 写命令不幂等，中断后续跑落"结果未知"不重放；断言日志形状的用例要算进去。namespace 返回值每次用前校验，不合规 fail-closed（isError、不碰存储、每实例告警一次）。
 - **memory 的 str_replace / insert / 单文件 rename 经 `MemoryStore.writeIf` 以读到的内容为前提写回，落空回冲突（isError、不留 `memory_op`、不自动重试）** — create 与单文件 delete 与别人交错本就等价某种串行，不走条件写；目录级 rename / delete 是多文件操作，仍可能与别人的编辑交错（残余窗口）。rename 的 `isDirectory` 预检不能省（`writeIf` 只看同名行，隐含目录照样写得进）；`bindMemoryFs` 调 `store.writeIf(...)` 不取方法引用（存储类依赖 this）。
 - **AdRate `skills install` 落盘的 SKILL.md 是存根，正文只在 CLI 里** — 示例用 `inlineSkills` 从 CLI 的 `--json` 拼；接任何技能目录前先看一眼正文（踩坑 21）。

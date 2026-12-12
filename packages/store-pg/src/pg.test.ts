@@ -12,6 +12,8 @@ import {
   type MemoryStore,
   RUN_MARKER_TYPES,
   runLoop,
+  SEARCH_EVENT_TYPES,
+  SESSION_SEARCH_MAX_SESSIONS,
   type Stores,
   subagentPause,
 } from "@reinsjs/core"
@@ -25,6 +27,8 @@ import {
   runLeaseConformance,
   ScriptedLowering,
   say,
+  seedSessionSearchFixture,
+  sessionSearchConformance,
 } from "@reinsjs/core/testing"
 import { drizzle } from "drizzle-orm/postgres-js"
 import pg from "pg"
@@ -37,11 +41,17 @@ import {
   PG_RUN_STATES_MAX,
   PG_SCHEMA_SQL,
   PG_SCHEMA_STATEMENTS,
+  PG_SEARCH_FIRST_SQL,
+  PG_SEARCH_NEXT_SQL,
+  PG_SEARCH_ORDER_INDEX_SQL,
+  PG_SEARCH_TRGM_INDEX_SQL,
+  PG_SEARCH_TYPES_SQL,
   type PgClient,
   PgEventLog,
   PgMemoryStore,
   PgRunLease,
   pgRunStates,
+  pgSearchSessionEvents,
   pgStores,
   postgresJsClient,
 } from "./index.js"
@@ -726,8 +736,76 @@ for (const backend of backends) {
         }
       }
     })
+
+    // 会话关键词搜索（2026-12-12，AdRate 建议 22）：结果与同一日志上的 core 通用参考实现逐条一致
+    describe("pgSearchSessionEvents", () => {
+      sessionSearchConformance({ describe, it }, async () => {
+        const { log } = await fresh()
+        return { log, search: (opts) => pgSearchSessionEvents(backend.client, opts) }
+      })
+
+      it("会话数超上限抛 invalid_argument，不碰数据库", async () => {
+        const ids = Array.from({ length: SESSION_SEARCH_MAX_SESSIONS + 1 }, (_, i) => `s${i}`)
+        await expect(
+          pgSearchSessionEvents(backend.client, { sessionIds: ids, query: "x" }),
+        ).rejects.toMatchObject({
+          code: "invalid_argument",
+        })
+      })
+
+      it("README 的索引语句建得起来，建了之后结果不变", async () => {
+        const { log } = await fresh()
+        const ids = await seedSessionSearchFixture(log)
+        const before = await pgSearchSessionEvents(backend.client, {
+          sessionIds: ids,
+          query: "p-42",
+          maxHits: 100,
+        })
+        await backend.client.query("CREATE EXTENSION IF NOT EXISTS pg_trgm").catch(() => undefined)
+        const trgm = await backend.client
+          .query("SELECT 1 FROM pg_extension WHERE extname = 'pg_trgm'")
+          .then((r) => r.rows.length > 0)
+        if (trgm) await backend.client.query(PG_SEARCH_TRGM_INDEX_SQL)
+        await backend.client.query(PG_SEARCH_ORDER_INDEX_SQL)
+        try {
+          expect(
+            await pgSearchSessionEvents(backend.client, { sessionIds: ids, query: "p-42", maxHits: 100 }),
+          ).toEqual(before)
+        } finally {
+          await backend.client.query("DROP INDEX IF EXISTS reins_events_search_trgm")
+          await backend.client.query("DROP INDEX IF EXISTS reins_events_search_order")
+        }
+      })
+    })
   })
 }
+
+describe("pg 预筛 SQL", () => {
+  it("类型字面量与 core SEARCH_EVENT_TYPES 同一组，两条语句都带它", () => {
+    expect(PG_SEARCH_TYPES_SQL).toBe(`(${SEARCH_EVENT_TYPES.map((t) => `'${t}'`).join(",")})`)
+    expect(PG_SEARCH_FIRST_SQL).toContain(PG_SEARCH_TYPES_SQL)
+    expect(PG_SEARCH_NEXT_SQL).toContain(PG_SEARCH_TYPES_SQL)
+    expect(PG_SEARCH_TRGM_INDEX_SQL).toContain(PG_SEARCH_TYPES_SQL)
+    expect(PG_SEARCH_ORDER_INDEX_SQL).toContain(PG_SEARCH_TYPES_SQL)
+  })
+
+  it('会话 id 的比较与排序都带 COLLATE "C"：CI 的 alpine（musl）等同字节序，去掉了也测不出，只能锁文本', () => {
+    // 本机 ICU en-US 库上实测：去掉后全序与续扫两格在五个真库列上全部失败（2026-12-12）
+    for (const sql of [PG_SEARCH_FIRST_SQL, PG_SEARCH_NEXT_SQL])
+      expect(sql).toContain('ORDER BY at DESC, session_id COLLATE "C" DESC, seq DESC')
+    expect(PG_SEARCH_NEXT_SQL).toContain(
+      '(at, session_id COLLATE "C", seq) < ($3::bigint, $4::text COLLATE "C", $5::integer)',
+    )
+    expect(PG_SEARCH_ORDER_INDEX_SQL).toContain('(at DESC, session_id COLLATE "C" DESC, seq DESC)')
+  })
+
+  it('预筛与三元组索引也带 COLLATE "C"：ICU 库上 ILIKE 按上下文转小写会漏真命中（Σ），索引表达式要与查询一致才用得上', () => {
+    // 本机 ICU en-US 库上实测：预筛去掉 COLLATE "C" 后希腊字母一格在五个真库列上全部失败（独立审查 2026-12-12）
+    for (const sql of [PG_SEARCH_FIRST_SQL, PG_SEARCH_NEXT_SQL])
+      expect(sql).toContain('data::text COLLATE "C" ILIKE $2')
+    expect(PG_SEARCH_TRGM_INDEX_SQL).toContain('((data::text COLLATE "C") gin_trgm_ops)')
+  })
+})
 
 // ---- 记忆并发编辑的调度与判据（与 brain write-if.test.ts、store-sqlite sqlite.test.ts 同一组） ----
 

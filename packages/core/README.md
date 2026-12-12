@@ -22,8 +22,8 @@ Most applications import the umbrella package `@reinsjs/agent` instead; `@reinsj
 | `projection/` | `project`, `ProjectionStrategy`, `DEFAULT_MODEL_INVISIBLE_TYPES`, `isModelInvisibleByDefault` | Pure function: timeline → what the model sees this turn (filter → fold → pin → trim to budget). Strategies may create events, but they go through the loop into the log first. The filter also drops your `ext.*` events by default — no lowering sends them, so leaving them in would count bytes the model never sees; to show one to the model, build the chain yourself and pass it as `projection.strategies` — `const [filter, ...rest] = defaultProjectionChain({ filter: { keepExtEvents: true } })`, then `strategies: [filter, yourTranslator, ...rest]` — where your strategy turns the event into a core one (a `core.system_note`, say); an `ext.*` left as is is still not sent and still counts toward the estimate. Events a socket emits during `beforeModel` only join the view from the next turn on, through this chain |
 | `lowering/` | `Lowering`, `LoweredRequest`, `LandingRecord`, `markUntrusted` | Interface to a provider wire protocol plus the loss matrix types; implementations in `@reinsjs/lowering-fetch` (zero-dependency) and `@reinsjs/lowering-pi` (pi-ai) |
 | `loop/` | `runLoop`, `Socket`, `Tool`, `defineTool`, `RunResult`, `SerializedRunState`, `Interruption`, `subagentPause`, `retry`, `forkSession`, `forkPointOf` | The default loop and its seams. `forkPointOf(timeline, toolCallId)` is the seq just before the turn that made that call (the `fork` tool in `@reinsjs/brain` copies up to it, so a branch never inherits the call itself) |
-| `replay/` | `replayTurns` | Recompute what the model saw on every turn from the log alone (audit UIs, eval) |
-| `@reinsjs/core/testing` | `ScriptedLowering`, `callTool`, `say`, `think`, store conformance suites (`runLeaseConformance` among them) | Deterministic model scripts and a suite any `EventLog` / `BlobStore` / `MemoryStore` / `RunLease` implementation should pass. The `MemoryStore` suite has a `writeIf` group that runs only when your store has the method (each case passes trivially otherwise), including two concurrent calls with the same `expected` — exactly one may win |
+| `replay/` | `replayTurns`, `transcriptOf`, `searchSessionEvents` | Recompute what the model saw on every turn from the log alone (audit UIs, eval); turn a session into conversation rows; keyword search across sessions |
+| `@reinsjs/core/testing` | `ScriptedLowering`, `callTool`, `say`, `think`, store conformance suites (`runLeaseConformance` and `sessionSearchConformance` among them) | Deterministic model scripts and a suite any `EventLog` / `BlobStore` / `MemoryStore` / `RunLease` implementation should pass. The `MemoryStore` suite has a `writeIf` group that runs only when your store has the method (each case passes trivially otherwise), including two concurrent calls with the same `expected` — exactly one may win |
 
 ## The loop in one paragraph
 
@@ -175,6 +175,23 @@ const { rows: transcript, skipped } = transcriptOf(rows)
 User messages keep the author the timeline recorded (`actor`, plus `provenance.source` as `source`); a sub-agent's task written by `asTool` is `actor: "model"`, source `"subagent.task"`. All tool calls of one model turn form one `tools` row; each call carries its full arguments, the `seq` of its result and a status — `ok`, `error` (with the first line of the result as `note`), `denied` (the last approval decision was a refusal), `awaiting_approval` or `pending`. Runs that ended with an error, were stopped or paused get a `run_end` row. Thinking, notes other than a handoff summary, compactions, operational events and your `ext.*` events are left out; media is only counted. An event that cannot be upgraded or has a malformed payload becomes an `unreadable` row instead of failing the whole session, and rows without a readable `type` / `seq` are counted in `skipped`. Add a `default` branch when you switch on `kind`: new kinds may appear. To put a transcript in front of a model, render it with `renderTranscript` from `@reinsjs/brain` — it escapes every free-text field so recorded text cannot pose as a transcript line.
 
 `isAddressableSessionId(id)` says whether a session can be named by a cross-session tool: printable ASCII without spaces (`SESSION_ID_RE`, the same rule `@reinsjs/server` applies to request session ids) and at most `SESSION_ID_MAX` (256) characters.
+
+## Keyword search across sessions
+
+`searchSessionEvents(log, { sessionIds, query, after?, maxHits?, scanBudget?, signal? })` finds, newest first, the records in those sessions whose text contains `query`: user messages, assistant replies and handoff summaries (`SEARCH_EVENT_TYPES`), matched as a substring that ignores ASCII letter case only. It returns positions — `{ hits: { sessionId, seq, at }[], next?, exhausted }` — and stops after `maxHits` hits (default 30) or `scanBudget` candidate records (default 2,000); `next` continues from where it stopped, and `exhausted: false` means "not searched to the end", never "not found". It reads every listed session in full on each call, so use it with the in-memory log or a small store; `@reinsjs/store-pg` and `@reinsjs/store-sqlite` ship SQL versions with the same result. `@reinsjs/brain`'s `sessions()` turns any of them into the `session_search` tool.
+
+The pieces are exported for your own UI (a search box in a session list, say) so it matches exactly what the agent sees:
+
+```ts
+import { searchHitOf, searchSnippetOf, sessionSearchQueryProblem } from "@reinsjs/core"
+
+const query = input.trim()
+const problem = sessionSearchQueryProblem(query)   // undefined when valid: 1–200 characters, no control characters
+searchHitOf(row, query)                            // does this raw row count as a hit (same rule as the search)
+searchSnippetOf(text, query)                       // "…60 characters around the first match…"
+```
+
+`sessionSearchLikePattern(query)` is the `LIKE` pattern the SQL versions pre-filter with; `scanSessionSearch(opts, fetchBatch)` is the shared scan loop, if you write a version for another store (run `sessionSearchConformance` from `@reinsjs/core/testing` against it).
 
 ## Guarantees worth knowing
 

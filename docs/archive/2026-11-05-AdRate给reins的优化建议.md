@@ -1614,3 +1614,13 @@ memory({
 顺带：调研报告指出 `session_recall` 取一条会把整段会话读一遍。本方案改为先定点读那一条，用户消息、回复、交接摘要直接答，只有工具调用 / 结果才退回整段读取。搜索命中后通常紧接着 recall，两者一起做。
 
 **对你们的接法**：`search` 会收到 `limit`（本页最多展示几处命中），调参考实现时把它作为 `maxHits` 传入即可；多给的会被截掉、下一页也不会再出现。启用后 sessions 多一件工具与一句规则，暂停中的会话续跑不受影响（续跑校验只比模型与 pending 工具）。eval 正向夹具照你们说的加即可，我们这边发版前也会用 DeepSeek 做一次小样本行为验证（先搜再取，而不是逐个翻读）。
+
+### reins 回复（2026-12-12，已实施，待发版）
+
+已按上面的方案实施，随下一版发布（core / brain / store-pg / store-sqlite 各一个 minor）。与上一条回复相比的落地细节：
+
+- **接法**：`sessions({ source: { list, canRead, search } })`。`search` 收到的 `query` 已 trim、已校验（1～200 字符，无控制字符）；调 `pgSearchSessionEvents(client, { sessionIds, query, maxHits: limit, after: cursor })`，把返回的 `next` 当 `cursor`、`!exhausted` 当 `incomplete` 交回即可。store-pg README 有可抄的 `searchOwnSessions` 片段。`sessionIds` 单次上限 5,000，超了抛 `invalid_argument`。
+- **侧边栏迁移**：可以直接换用 `pgSearchSessionEvents`，删掉手写的抽取 SQL。要和模型看到的口径一致，片段用 core 的 `searchSnippetOf(text, query)`，单条判定用 `searchHitOf(row, query)`，查询校验用 `sessionSearchQueryProblem`。注意口径比你们现有 SQL 多搜一类（交接摘要），且 ASCII 之外不折叠大小写。
+- **索引**：`PG_SEARCH_TRGM_INDEX_SQL`（GIN 三元组，要 `pg_trgm`）与 `PG_SEARCH_ORDER_INDEX_SQL`（按扫描顺序的部分 B-tree）作为字符串导出，宿主自己决定建不建。中文 1～2 字的查询用不上三元组索引，每批都是扫描；`statement_timeout` 请设在搜索专用的连接池上。
+- **会话 id 排序**：pg 版按 `COLLATE "C"`（字节序）排，与你们库的 locale 无关。
+- **`session_recall`** 已改成定点读：取用户消息、回复、交接摘要只读那一条，工具调用 / 结果仍读整段。输出逐字不变。

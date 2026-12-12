@@ -1,0 +1,7 @@
+---
+"@reinsjs/core": minor
+---
+
+Keyword search across sessions. `searchSessionEvents(log, { sessionIds, query, after?, maxHits?, scanBudget?, signal? })` returns, newest first, the positions (`{ sessionId, seq, at }`) of user messages, assistant replies and handoff summaries (`SEARCH_EVENT_TYPES`) whose text contains `query`, matched as a substring that ignores ASCII letter case only. It stops after `maxHits` hits (default 30) or `scanBudget` candidate records (default 2,000) and says honestly whether it reached the end (`exhausted`); `next` continues from the last record it checked. Invalid input (more than 5,000 sessions, a malformed `after`, an invalid query) throws `StoreError("invalid_argument")`. It reads every listed session in full, so use it with the in-memory log or small stores; `@reinsjs/store-pg` and `@reinsjs/store-sqlite` ship SQL versions with identical results.
+
+The rule pieces are exported so a host's own search box matches what the agent sees: `sessionSearchQueryProblem` (1–200 characters, trimmed, no control characters or unpaired surrogates), `queryMatchIndex` / `textMatchesQuery`, `searchSnippetOf`, `searchHitOf` (does one raw row count as a hit), `sessionSearchLikePattern` (the SQL pre-filter pattern) and `scanSessionSearch` (the shared scan loop for writing a version for another store). `@reinsjs/core/testing` adds `sessionSearchConformance` and its fixture.

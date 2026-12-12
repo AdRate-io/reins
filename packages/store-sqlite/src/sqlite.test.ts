@@ -3,22 +3,34 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { bindMemoryFs, executeMemoryCommand, parseMemoryCommand } from "@reinsjs/brain"
-import { InMemoryEventLog, InMemoryMemoryStore, type MemoryStore, type StoreError } from "@reinsjs/core"
+import {
+  InMemoryEventLog,
+  InMemoryMemoryStore,
+  type MemoryStore,
+  SEARCH_EVENT_TYPES,
+  SESSION_SEARCH_MAX_SESSIONS,
+  type StoreError,
+} from "@reinsjs/core"
 import {
   blobStoreConformance,
   collect,
   eventLogConformance,
   makeEvents,
   memoryStoreConformance,
+  sessionSearchConformance,
 } from "@reinsjs/core/testing"
 import { afterAll, describe, expect, it } from "vitest"
 import {
   DEFAULT_MEMORY_TABLE,
   migrateSqlite,
   SQLITE_SCHEMA_SQL,
+  SQLITE_SEARCH_FIRST_SQL,
+  SQLITE_SEARCH_NEXT_SQL,
+  SQLITE_SEARCH_TYPES_SQL,
   type SqliteDatabase,
   SqliteEventLog,
   SqliteMemoryStore,
+  sqliteSearchSessionEvents,
   sqliteStores,
 } from "./index.js"
 import { openSqlite } from "./node.js"
@@ -377,3 +389,26 @@ function memoryDbWithSchema(): DatabaseSync {
   sqliteStores(db)
   return db
 }
+
+// ---- 会话关键词搜索（2026-12-12，AdRate 建议 22）----
+describe("sqliteSearchSessionEvents", () => {
+  sessionSearchConformance({ describe, it }, () => {
+    const db = memoryDb()
+    const { log } = sqliteStores(db)
+    return { log, search: (opts) => sqliteSearchSessionEvents(db, opts) }
+  })
+
+  it("预筛 SQL 的类型字面量与 core SEARCH_EVENT_TYPES 同一组", () => {
+    expect(SQLITE_SEARCH_TYPES_SQL).toBe(`(${SEARCH_EVENT_TYPES.map((t) => `'${t}'`).join(",")})`)
+    expect(SQLITE_SEARCH_FIRST_SQL).toContain(SQLITE_SEARCH_TYPES_SQL)
+    expect(SQLITE_SEARCH_NEXT_SQL).toContain(SQLITE_SEARCH_TYPES_SQL)
+  })
+
+  it("会话数超上限抛 invalid_argument，不碰数据库", async () => {
+    const db = memoryDb()
+    const ids = Array.from({ length: SESSION_SEARCH_MAX_SESSIONS + 1 }, (_, i) => `s${i}`)
+    await expect(sqliteSearchSessionEvents(db, { sessionIds: ids, query: "x" })).rejects.toMatchObject({
+      code: "invalid_argument",
+    })
+  })
+})

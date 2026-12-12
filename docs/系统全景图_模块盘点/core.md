@@ -15,8 +15,8 @@
 | `projection/` | 投影策略链（过滤 / 折叠 / 钉住 / 裁剪）、token 粗估、被折叠工具结果清单 |
 | `lowering/` | 降级层**接口与有损矩阵类型**，外加一份各降级线共用的 trust 标注纯函数（R9） |
 | `loop/` | `runLoop` 与它的插座（`Socket`、`Tool`）、run 状态签名与恢复校验、静态贡献解析、瞬断重试、fork |
-| `replay/` | 只凭日志重算每轮模型看到了什么；把原始行抽成对话行（`transcriptOf`，2026-12-07） |
-| `testing/`（独立入口） | 四份存储一致性套件 + `ScriptedLowering` 脚本化降级层 |
+| `replay/` | 只凭日志重算每轮模型看到了什么；把原始行抽成对话行（`transcriptOf`，2026-12-07）；会话关键词搜索的口径与扫描（`session-search.ts`，2026-12-12） |
+| `testing/`（独立入口） | 四份存储一致性套件 + 会话搜索参考实现套件 + `ScriptedLowering` 脚本化降级层 |
 
 依赖方向：`package.json` 里**零 dependencies**、零 `node:*`（P5），只用 Web 标准 API（`crypto.getRandomValues`、`crypto.subtle`、`structuredClone`、`TextEncoder`）。被其余 11 个包依赖：`@reinsjs/brain`、`@reinsjs/lowering-pi`、`@reinsjs/lowering-fetch`、`@reinsjs/server`、`@reinsjs/ui-agui`、`@reinsjs/adapter-tanstack-ai`、`@reinsjs/store-sqlite`、`@reinsjs/store-pg`、`@reinsjs/eval`、`@reinsjs/tools-mcp`、`@reinsjs/agent`（总包）。core 不反向依赖其中任何一个。
 
@@ -151,11 +151,12 @@
 
 | 文件 | 职责 |
 | --- | --- |
-| `replay/index.ts` | 汇总导出 event-shell / replay / transcript |
+| `replay/index.ts` | 汇总导出 event-shell / replay / session-search / transcript |
 | `replay/replay.ts` | `replayTurns(timeline, opts)`：按**模型输出类型**（不按 actor）切轮，对每轮请求前的日志前缀重跑 `project`，给出 `visible` / `stats` / `output` / `aftermath` / `usage` / `diverged`；导出 `isModelOutput` |
 | `replay/event-shell.ts` | `isEventShell(x)`：对象 + 字符串 type + ≥ 1 的整数 seq（比注册表 `assertBase` 宽得多，只为能按类型分流、按 seq 定位）；`transcriptOf` 与 fork 的 `forkPointOf` / `branchReplyOf` 共用 |
 | `replay/transcript.ts` | `transcriptOf(raw, { registry? })`（2026-12-07，Staffcraft 建议 1）：存储原始行 → `{ rows, skipped }`。四步：壳检查（认不出的计 skipped）与白名单（user_message / model_text / tool_call / tool_result / approval_request / approval_decision / handoff / run_paused / run_ended，以及 kind host + provenance 来源 handoff 的交接开场摘要；其余静默跳过）→ 白名单内过注册表 + 按类型核最小字段（不复用写入侧 `isContentPart`），失败落 `unreadable` → 按连续模型输出分轮（与 `replayTurns` 同口径），同轮调用合一行 `tools`，按 toolCallId 栈配对审批与结果（孤儿结果自成一行）→ 用户消息（actor / source 原样）、回复、交接转出 / 转入、run 结局（error / stopped / paused，done 与 handoff 不出行）。调用状态按序判 denied（最后一条结论是拒绝）→ ok / error（error 带结果首行，截 `TRANSCRIPT_NOTE_MAX` 200）→ awaiting_approval → pending；永不抛错 |
-| 测试 | `replay.test.ts` 覆盖三轮逐字一致、审批暂停期间事件归属、已有 compaction 时 diverged 判定、空时间线、E1 的按输出类型切轮；`transcript.test.ts` 覆盖白名单与 skipped、交接开场与 pin、升级失败 / 形状不合规落 unreadable、v1 升级、旧图片 mime、actor / source（含 `subagent.task`）、分轮与夹在中间的回复、跨暂停配对、重复 id 栈、孤儿结果、五种状态与首行截断、读不出的结果、run 结局三种与 TanStack 形状、与 runLoop 集成、`user_message.meta` 不进抽取 |
+| `replay/session-search.ts` | 会话关键词搜索（2026-12-12，AdRate 建议 22）：`sessionSearchQueryProblem`（字符串、无首尾空白、非空、无孤立代理、≤ 200 码点、无 C0 控制字符与 DEL）；`queryMatchIndex` / `textMatchesQuery`（只把 A–Z 折成小写再 `indexOf`，长度不变、下标即原文下标）；`searchSnippetOf(text, query, radius = 60)`（按码点前后各取 radius、不切开代理对、越界加 "…"，没匹配取开头）；`sessionSearchLikePattern`（`JSON.stringify(query).slice(1, -1)` 再转义 `\ % _`、两端 `%`）；`searchHitOf(raw, query, { registry? })`（类型在 `SEARCH_EVENT_TYPES` 且单行 `transcriptOf` 出 message / reply / handoff_out、文本匹配）；扫描驱动 `scanSessionSearch(opts, fetch)`（校验入参——会话数 ≤ `SESSION_SEARCH_MAX_SESSIONS` 5000、去重、查询、maxHits / scanBudget、`after` 解码，不合规一律 `StoreError("invalid_argument")`；每批前查中止；逐条确认；`next` 是 `JSON.stringify([at, sessionId, seq])`，超 1024 字符不给）；通用参考实现 `searchSessionEvents(log, opts)`（首次取批时整段读每个会话、JS 预筛、按全序排好，之后按位置切片；会话 id 按码点比较的内部 `compareCodePoints`） |
+| 测试 | `replay.test.ts` 覆盖三轮逐字一致、审批暂停期间事件归属、已有 compaction 时 diverged 判定、空时间线、E1 的按输出类型切轮；`transcript.test.ts` 覆盖白名单与 skipped、交接开场与 pin、升级失败 / 形状不合规落 unreadable、v1 升级、旧图片 mime、actor / source（含 `subagent.task`）、分轮与夹在中间的回复、跨暂停配对、重复 id 栈、孤儿结果、五种状态与首行截断、读不出的结果、run 结局三种与 TanStack 形状、与 runLoop 集成、`user_message.meta` 不进抽取；`session-search.test.ts` 覆盖查询校验各分支、ASCII 折叠 / 非 ASCII 不折叠 / 中文 / 会变长的 `İ` 下标、片段按码点截取、LIKE 模式与超集性、`searchHitOf` 三类与其余类型 / 读不出、`SEARCH_EVENT_TYPES` 与行种类一致、扫描停在命中上 / 扫描额度按候选计且每批不超剩余 / 短批末条凑满判到底 / 超长 id 不给 next / 后端多给截到 limit，并对内存版跑 `sessionSearchConformance`、码点序与读到一半中止 |
 
 ### `testing/` — 一致性套件与脚本化降级层（T5，独立入口）
 
@@ -168,6 +169,7 @@
 | `testing/memory-store.ts` | `memoryStoreConformance`：缺失返回 null、覆盖写、前缀 list 字典序、非 BMP 字符前缀、delete 幂等、空串与不存在有别；可选 `writeIf` 组（store 有该方法才跑，2026-12-12）：命中生效、内容不符不动、expected 非空但文件不存在、null 对已存在 / 不存在、`""` 与 null 有别、条件删除命中与不命中、同一 expected 并发两次写不同内容恰好一次 true |
 | `testing/run-lease.ts` | `runLeaseConformance`（D4）：空会话可占、八个 owner 真并发 acquire 恰好一个赢、别人持有时占不到、同 owner 幂等、renew 三态、release 只删自己、过期后接手 / 原持有者 renew 为 false（ttl 1 ms + 真等 30 ms，因 pg 实现用库时钟，套件不能注入） |
 | `testing/scripted-lowering.ts` | `ScriptedLowering`：按剧本逐轮吐草稿、记录每轮 `toRequest` 输入、可注入异常与 capabilities；`say` / `think` / `callTool` 草稿速写 |
+| `testing/session-search.ts` | `sessionSearchConformance(t, factory)`（2026-12-12）：后端的 `search` 与同一日志上的 `searchSessionEvents` 逐条一致，另有写死的期望（`SEARCH_FIXTURE_P42`）兜住参考实现；八个用例——全量全序（同 at 不同会话、大小写 / 标点不同的 id、码点序与 UTF-16 序相反的一对 `SEARCH_FIXTURE_WIDE_IDS`、fork 会话）、预筛假阳性剔除、`"` `\` `%` `_` / 非 ASCII 不折叠 / 中文 / 大小写折叠、fork 会话里含 `"` `\` 与非 ASCII、只搜给定集合与空集合、maxHits / scanBudget 四种组合逐页续扫拼回全量、入参不合规七种、已中止；`seedSessionSearchFixture(log)` 造数 |
 | 测试 | `testing/conformance.test.ts`：套件自检——每个坏后端只坏一处（丢可选壳字段、先查后写的 append 与 acquire、put 存调用方缓冲区引用、先读让出事件循环再写的 `writeIf`、用 `||` 把空串折成 null 的 `writeIf`），断言对应用例失败、内存实现全过；其余由 `store/in-memory.test.ts` 与 `loop/*.test.ts` 反向验证 |
 
 ## 核心流程

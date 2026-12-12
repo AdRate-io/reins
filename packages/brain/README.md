@@ -165,8 +165,65 @@ List entries may carry `title`, `summary` (what the agent wrote when the session
 - The current session is always readable and never sent to `canRead`. Other sessions can only be read when their id passes `isAddressableSessionId` (printable ASCII, at most 256 characters); the list marks the others `"readable": false`.
 - A sub-agent's session must be in the same `EventLog` to be readable; its id is in the `asTool` result, which the model can `session_recall`.
 - Register `sessions()` after `compact()`: its rules then also point the model to `recall` for what was folded out of the current session.
-- Every page and every recall reads the whole session again. Fine for sessions of normal length; very long sessions paged end to end cost quadratic reads.
+- Every page reads the whole session again. Fine for sessions of normal length; very long sessions paged end to end cost quadratic reads. `session_recall` reads only the record it returns, except for tool calls and results, which it pairs by reading the session.
 - To show past work to a model yourself (a "while you were away" note on resume), render it with `renderTranscript(transcriptOf(rows), { sessionId, pageChars })` instead of formatting it by hand: it quotes every free-text field, so recorded text cannot pose as a transcript line.
+
+### Searching past sessions
+
+Give the source a `search` and the agent gets a fourth tool, `session_search({ query, cursor? })`: when the user asks for something by a literal value — a plan ID, an account name, a passphrase — the model finds which session said it instead of paging through every one. You only decide **which sessions** to search (the same ownership as `list`, decided from the asking session); reins decides what text counts and how it matches, finds the hits, reads the text itself and checks `canRead` again before showing any of it. The reference implementations take the session ids and return hit positions: `searchSessionEvents(log, …)` from `@reinsjs/core` for any `EventLog`, `pgSearchSessionEvents` from `@reinsjs/store-pg` and `sqliteSearchSessionEvents` from `@reinsjs/store-sqlite` for those stores — same options, same result.
+
+<!-- recipe: packages/brain/src/sessions/search.recipe.test.ts -->
+```ts
+import type { SessionSource } from "@reinsjs/brain"
+import { type EventLog, searchSessionEvents } from "@reinsjs/core"
+
+interface OwnerDb {
+  /** Who the session belongs to (the teammate), or undefined if unknown */
+  ownerOf(sessionId: string): Promise<string | undefined>
+  /** Every session id of that owner (at most 5,000 per search; split larger sets yourself) */
+  sessionIdsOf(owner: string): Promise<string[]>
+}
+
+/**
+ * Add keyword search to a SessionSource. You decide which sessions to search (the same
+ * ownership as `list`, decided from the asking session); reins finds the hits, reads the
+ * text itself and checks `canRead` again before showing anything.
+ */
+function withSearch(base: SessionSource, db: OwnerDb, log: EventLog): SessionSource {
+  return {
+    ...base,
+    async search({ sessionId, query, cursor, limit, signal }) {
+      const owner = await db.ownerOf(sessionId)
+      if (owner === undefined) return { hits: [] }
+      const page = await searchSessionEvents(log, {
+        sessionIds: await db.sessionIdsOf(owner),
+        query,
+        maxHits: limit,
+        ...(cursor !== undefined ? { after: cursor } : {}),
+        ...(signal !== undefined ? { signal } : {}),
+      })
+      return {
+        hits: page.hits,
+        ...(page.next !== undefined ? { cursor: page.next } : {}),
+        incomplete: !page.exhausted,
+      }
+    },
+  }
+}
+
+const lookBack = sessions({ source: withSearch(teammateSessions(db), db, log) })
+```
+
+What the search covers and how it reports:
+
+- **What is searched**: user messages, assistant replies and handoff summaries (`SEARCH_EVENT_TYPES`). Tool calls, tool results and the handoff note at the start of a new session are not; the tool says so, and an empty result never claims a value was "never mentioned".
+- **How it matches**: a substring match that ignores ASCII letter case only (`P-42` finds `p-42`; `école` does not find `ÉCOLE`). Queries are trimmed, 1–200 characters, no control characters.
+- **Order and paging**: newest first; each call confirms up to `limit` hits or scans 2,000 candidate records, whichever comes first, and returns a cursor (an opaque position, not an authorization) when it stopped early. The tool shows at most `searchHitsShown` hits per page (default 30, max 50) — hits you return beyond that are dropped and not shown on the next page.
+- **Hits are positions only**: return `{ sessionId, seq }`, optionally with `sessions` entries (same fields as `list`) for the group headers. reins reads each record itself; a position that no longer contains the text is listed by seq without text. A custom search (semantic, your own index) can return any positions it likes under the same shape.
+- **Search only sessions `canRead` allows.** The second `canRead` check protects the text, not everything else: the reference cursor holds the id and time of the last record scanned, and the "N more hits not shown" count is taken before the check, so a wider search scope lets the model see that other sessions exist.
+- **Do not run `searchSessionEvents` over a database-backed `EventLog`**: it reads every listed session in full on every call. Use the store's own function.
+- Enabling `search` adds the tool and one sentence to the rules, which changes the configuration hash for new runs. Without `search`, nothing changes: no tool, no rules text, and a `session_search` tool of your own does not collide.
+- Hits in the current session include the conversation asking for them; the tool says so. A forked session shares its parent's early records, so the same message can appear once in each.
 
 ### Branches that work in parallel
 

@@ -77,6 +77,53 @@ async function canDelete(client: PgClient, sessionId: string): Promise<boolean> 
 - If a parent run that paused on a sub-agent is resumed and aborted (not stopped) after it started but before it replays that call, the new pause lists the sub-agent in neither `awaiting` nor `subagents`: the parent reads `paused` with reason `host` while the child session is still waiting. (A run already aborted when it starts keeps the earlier pause's entries.) The next wake replays the call and the sub-agent pauses again, which restores the entry.
 - A session whose last run finished before this feature reads `unknown` (there was no end marker yet); one that paused reads `paused` with `awaiting` undefined.
 
+## Keyword search across sessions
+
+`pgSearchSessionEvents(client, { sessionIds, query, after?, maxHits?, scanBudget?, signal? })` is the Postgres reference implementation behind `@reinsjs/brain`'s `session_search`: you pass the sessions the asking user owns (up to 5,000), it returns hit positions newest first. Matching rules live in `@reinsjs/core` (`searchHitOf`); SQL only pre-filters with `ILIKE` on the event text (under `COLLATE "C"`, so only ASCII letters fold, whatever the database locale), and every candidate is confirmed in JavaScript, so key names, ids or image data that happen to contain the query never show up as hits. Results are the same as `searchSessionEvents` from `@reinsjs/core` on the same data.
+
+<!-- recipe: packages/store-pg/src/search.recipe.test.ts -->
+```ts
+import type { SessionSearchPage } from "@reinsjs/brain"
+import { type PgClient, pgSearchSessionEvents } from "@reinsjs/store-pg"
+
+/** Plug into sessions({ source: { list, canRead, search } }) after you pick the owner's session ids. */
+async function searchOwnSessions(
+  client: PgClient,
+  sessionIds: string[],
+  q: { query: string; cursor?: string; limit: number; signal?: AbortSignal },
+): Promise<SessionSearchPage> {
+  const page = await pgSearchSessionEvents(client, {
+    sessionIds,
+    query: q.query,
+    maxHits: q.limit,
+    ...(q.cursor !== undefined ? { after: q.cursor } : {}),
+    ...(q.signal !== undefined ? { signal: q.signal } : {}),
+  })
+  return {
+    hits: page.hits,
+    ...(page.next !== undefined ? { cursor: page.next } : {}),
+    incomplete: !page.exhausted,
+  }
+}
+```
+
+Each call runs one statement per batch of 100 candidates — up to about 20 round trips when the 2,000-candidate scan budget is used up. Without indexes every batch scans the events of all listed sessions. Two partial indexes, exported as SQL strings, cover the pre-filter and the scan order:
+
+```ts
+import { PG_SEARCH_ORDER_INDEX_SQL, PG_SEARCH_TRGM_INDEX_SQL } from "@reinsjs/store-pg"
+
+await client.query("CREATE EXTENSION IF NOT EXISTS pg_trgm")
+await client.query(PG_SEARCH_TRGM_INDEX_SQL)   // GIN trigram index on data::text, three event types only
+await client.query(PG_SEARCH_ORDER_INDEX_SQL)  // (at DESC, session_id COLLATE "C" DESC, seq DESC), same types
+```
+
+Known limits:
+
+- Set `statement_timeout` on a **separate pool used only for search**; on the main pool it would also cut off appends.
+- One- and two-character queries (common in Chinese) produce no trigrams, so the trigram index cannot help and every batch is a scan.
+- Session ids and the pre-filter both use `COLLATE "C"`, so order and matching are the same as SQLite and the in-memory version under any database locale. Without it, an ICU database lowercases whole strings by context (Greek Σ becomes ς at the end of a word) and `ILIKE` would miss real hits. If you build the trigram index yourself, index `(data::text COLLATE "C")` as `PG_SEARCH_TRGM_INDEX_SQL` does; an index on plain `data::text` is not used by this query.
+- Rows written by the early postgres.js wrapper (stored as a double-encoded JSON string, still readable — see below) are missed by queries containing `"` or `\`.
+
 ## Layout and two deliberate choices
 
 | table | keyed by | notes |
@@ -93,7 +140,7 @@ Table names are validated against `^[A-Za-z_][A-Za-z0-9_]{0,62}$` before any SQL
 
 `memory.writeIf` — the conditional write behind conflict detection in `@reinsjs/brain`'s `memory()` — is likewise one statement (`INSERT … ON CONFLICT DO NOTHING`, `UPDATE … WHERE content = $n` or `DELETE … WHERE content = $n`, each `RETURNING path`); Postgres row locking makes two concurrent calls with the same expected content come out with exactly one winner.
 
-Passes the conformance suite in `@reinsjs/core/testing` (including the optional `writeIf` group) against PGlite directly and, in CI, against a PostgreSQL 16 server through `pg`, postgres.js 3 and 4, and the same two postgres.js versions after `drizzle(sql)` has rewritten their parsers and serializers. Locally the server columns run when `REINS_PG_URL` is set.
+Passes the conformance suites in `@reinsjs/core/testing` (including the optional `writeIf` group and the session search suite) against PGlite directly and, in CI, against a PostgreSQL 16 server through `pg`, postgres.js 3 and 4, and the same two postgres.js versions after `drizzle(sql)` has rewritten their parsers and serializers. Locally the server columns run when `REINS_PG_URL` is set.
 
 ## Documentation
 
