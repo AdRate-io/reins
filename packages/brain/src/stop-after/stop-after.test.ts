@@ -225,6 +225,40 @@ describe("stopAfter", () => {
       expect(await typesOf(log)).toContain("core.handoff")
     })
 
+    it("回填补齐 + 投影期间非停止中止（断线、丢租约）：本 run 内 stopAfter 照样判 done、handoff 照样交接，不再问模型", async () => {
+      for (const [drafts, expected] of [
+        [[callTool("p", "pick", {}), callTool("e", "end_run", {})], "done"],
+        [
+          [
+            callTool("h", "handoff", { summary: "接着做", nextSteps: ["继续"], triggerMessage: "继续" }),
+            callTool("p", "pick", {}),
+          ],
+          "handoff",
+        ],
+      ] as const) {
+        const log = new InMemoryEventLog()
+        const lowering = new ScriptedLowering([{ drafts }, { drafts: [say("不该被请求")] }])
+        const cfg = withPick(lowering, log, [handoff({ rules: false }), stopAfter({ tools: ["end_run"] })])
+        await drain(runLoop({ ...cfg, input: "go" }))
+        const ac = new AbortController()
+        const second = await drain(
+          runLoop({
+            ...cfg,
+            input: [filled("p")],
+            signal: ac.signal,
+            projection: {
+              estimate: () => {
+                if (!ac.signal.aborted) ac.abort()
+                return 1
+              },
+            },
+          }),
+        )
+        expect(second.status).toBe(expected)
+        expect(lowering.requests).toHaveLength(1)
+      }
+    })
+
     it("回填同时带新用户消息：stopAfter 不收尾、handoff 意图作废，照常问模型", async () => {
       for (const drafts of [
         [callTool("p", "pick", {}), callTool("e", "end_run", {})],

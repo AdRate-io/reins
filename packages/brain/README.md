@@ -69,7 +69,7 @@ const sockets = [
 ]
 ```
 
-If `board_update` fails in `[board_update, chat_send, end_run]`, `chat_send` and `end_run` are held back, so the run does not stop and the model sees the failure on the next turn. With TanStack AI (`@reinsjs/adapter-tanstack-ai`) the engine checks a whole batch before running any of it, so `haltOnFailure` only sees failures from earlier runs of a resumed batch; and a resumed batch gets no `onTurnEnd` there, so a wrap-up tool left waiting behind an approval costs one more model request.
+If `board_update` fails in `[board_update, chat_send, end_run]`, `chat_send` and `end_run` are held back, so the run does not stop and the model sees the failure on the next turn. With TanStack AI (`@reinsjs/adapter-tanstack-ai`) the engine checks a whole batch before running any of it, so `haltOnFailure` only sees failures from earlier runs of a resumed batch; and a resumed batch gets no `onTurnEnd` there, so a wrap-up tool left waiting behind an approval or a client result costs one more model request.
 
 ### Skills from a database
 

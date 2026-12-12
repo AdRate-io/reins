@@ -341,6 +341,75 @@ describe("回填收尾轮（BUG-261212-5）：input 补齐上次那批的最后�
     for await (const e of log.read(SESSION)) types.push(e.type)
     expect(types).not.toContain("core.handoff")
   })
+
+  it("非停止中止（断线、丢租约）不丢收尾：投影期间、或回填落盘后循环顶部之前到达，收尾 Socket 照样判 stop，不再问模型", async () => {
+    for (const when of ["projection", "after-input"] as const) {
+      const log = new InMemoryEventLog()
+      const lowering = new ScriptedLowering([
+        { drafts: [callTool("c1", "pick", {})] },
+        { drafts: [say("不该被请求")] },
+      ])
+      const cfg = config(lowering, log, {})
+      await drain(runLoop({ ...cfg, input: "go" }))
+
+      const ac = new AbortController()
+      const finisher: Socket = { onTurnEnd: (ctx) => (ctx.batch.resumed ? "stop" : undefined) }
+      const gen = runLoop({
+        ...cfg,
+        input: [filled("c1")],
+        sockets: [finisher],
+        signal: ac.signal,
+        ...(when === "projection"
+          ? {
+              projection: {
+                estimate: () => {
+                  if (!ac.signal.aborted) ac.abort()
+                  return 1
+                },
+              },
+            }
+          : {}),
+      })
+      let result: RunResult | undefined
+      while (result === undefined) {
+        const step = await gen.next()
+        if (step.done) result = step.value
+        // 消费方收到回填结果时中止：input 已落盘，循环顶部那道检查还没到
+        else if (when === "after-input" && step.value.type === "core.tool_result") ac.abort()
+      }
+      expect(result.status, when).toBe("done")
+      expect(lowering.requests, when).toHaveLength(1)
+    }
+  })
+
+  it("非停止中止、收尾 Socket 没意见：不问模型，下一次迭代在循环顶部按中止暂停", async () => {
+    const log = new InMemoryEventLog()
+    const lowering = new ScriptedLowering([
+      { drafts: [callTool("c1", "pick", {})] },
+      { drafts: [say("不该被请求")] },
+    ])
+    const snaps: Snap[] = []
+    const cfg = config(lowering, log, { sockets: [probe(snaps)] })
+    await drain(runLoop({ ...cfg, input: "go" }))
+    const ac = new AbortController()
+    snaps.length = 0
+    const result = await drain(
+      runLoop({
+        ...cfg,
+        input: [filled("c1")],
+        signal: ac.signal,
+        projection: {
+          estimate: () => {
+            if (!ac.signal.aborted) ac.abort()
+            return 1
+          },
+        },
+      }),
+    )
+    expect(result).toMatchObject({ status: "paused", reason: "host" })
+    expect(snaps.map((s) => s.where)).toEqual(["onTurnEnd"])
+    expect(lowering.requests).toHaveLength(1)
+  })
 })
 
 describe("toolBatchOf", () => {

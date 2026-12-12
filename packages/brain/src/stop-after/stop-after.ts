@@ -8,9 +8,9 @@
  * `onTurnEnd` 返回 "stop" 的条件全部成立：
  * 1. 本批（`ctx.batch`）里有名单工具的成功结果（以真正落日志的那条为准，afterTool 替换之后）；
  * 2. 同批没有 isError 结果、没有挂起的、每个调用都有结果——同批有失败就让模型下一轮看到再决定；
- * 3. 补跑轮（续跑补齐上次遗留的调用）另要求本批之后时间线上没有新的用户消息：
- *    `[action 需审批, end_run]` 批准续跑、无新输入时照样收尾（与 handoff 从日志重建意图同理）；
- *    但遗留的收尾不能吞掉新 run 带来的新输入。
+ * 3. 补跑轮（续跑补齐上次遗留的调用）与回填收尾批（宿主经 input 回填补齐最后几个客户端结果，两者 `batch.resumed` 都为 true）
+ *    另要求本批之后时间线上没有新的用户消息：`[action 需审批, end_run]` 批准续跑、`[client_tool, end_run]` 回填结果，
+ *    无新输入时照样收尾（与 handoff 从日志重建意图同理）；但遗留的收尾不能吞掉新 run 带来的新输入。
  *
  * 注册顺序：onTurnEnd 第一个给意见的说了算。推荐 handoff → stopAfter → compact / budget：
  * 排在 handoff 前会让 `[handoff, end_run]` 吞掉交接——模型已收到"Handoff scheduled"，框架却不兑现；

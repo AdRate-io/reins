@@ -646,17 +646,31 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
   const pendingBefore = pendingToolCalls(startTimeline)
   yield* await append(input.map((d) => withResultTrust(d, baseTools)))
   /**
-   * 回填收尾（BUG-261212-5）：起步时有 pending、第一轮开头 pending 已空 ⟺ input 回填补齐了它们（checkInputToolResults
-   * 不许回填在等审批的调用；普通续跑、审批续跑、部分回填都还有 pending；停止收尾 run 起步已中止、在循环顶部就暂停）。
-   * 这时上次那批不会进补跑段，没人为它调 onTurnEnd——stopAfter、handoff 被跳过、模型多被问一轮。只在第一次迭代有效，用过即清
+   * 回填收尾（BUG-261212-5）：起步时有 pending、且 input 的 tool_result 把它们全部补齐（checkInputToolResults 已核过每条都对得上
+   * pending、不重复、不在等审批；普通续跑、审批续跑、部分回填都不满足）。这时上次那批不会进补跑段，没人为它调 onTurnEnd——
+   * stopAfter、handoff 被跳过、模型多被问一轮。只在第一次迭代有效，用过即清。
+   * 残余窗口（审查定案）："这批该收尾"只在本 run 内存里：回填落盘后、收尾 endTurn 之前进程死亡，下一个 run 起步已没有 pending、
+   * 不再收尾，模型多被问一轮。取舍为不从日志重建（要认出"上一个 run 的最后动作是回填且没收尾"得新增判据，收益只在这个窄窗口）。
+   * 起步解析输给了中止（abortedWhileResolving）的 run 也不收尾：手里只有宿主工具表，Socket 的 onTurnEnd 判不准（如 handoff 认不出
+   * 自家工具），与其按残缺工具表收尾，不如同属上面那个残余窗口
    */
-  let closeBackfilledBatch = pendingBefore.length > 0
+  const backfilled = new Set(
+    input
+      .filter((d) => d.type === "core.tool_result")
+      .map((d) => (d.payload as { toolCallId: string }).toolCallId),
+  )
+  let closeBackfilledBatch =
+    !abortedWhileResolving &&
+    pendingBefore.length > 0 &&
+    pendingBefore.every((c) => backfilled.has(c.payload.toolCallId))
 
   while (true) {
     // 宿主中止：先于投影与"补齐 pending"检查。先于补齐：否则上一轮在工具批中途被中止时，余下的调用会在这里被当成 pending
     // 继续执行，一轮一个直到跑完才暂停 —— 中止就成了空话；没执行的调用留作 pending，恢复时再补。
-    // 先于投影：不问模型的 run 不该触发阈值整理、往日志里写 compaction
-    if (cfg.signal?.aborted) {
+    // 先于投影：不问模型的 run 不该触发阈值整理、往日志里写 compaction。
+    // 例外：第一次迭代要做回填收尾、且中止不是用户停止（断线、丢租约）时先让收尾轮跑——"这批该收尾"只在内存里，
+    // 这里暂停就永远丢了（补跑段的 pending 留在日志里、下个 run 还能补，收尾没有这个退路）；收尾没结局时下一次迭代照常在这里暂停
+    if (cfg.signal?.aborted && !(closeBackfilledBatch && !isStopped(cfg.signal))) {
       const { events, result } = await pause("host", [
         { kind: "host", note: "host aborted before this turn started" },
       ])
@@ -856,9 +870,12 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
       batch.results.push(...located.results)
       batch.resumed = true
       ctx.budget.toolCalls = toolCallsTotal
-      // 收尾轮不执行工具，没有执行段那两道中止检查：循环顶部之后、投影期间到达的停止要在这里拦，
-      // 否则用户已停止仍可能被 stopAfter 判 done、被 handoff 开出新会话
-      if (cfg.signal?.aborted) {
+      // 收尾轮不执行工具，没有执行段那两道中止检查：循环顶部之后、投影期间到达的用户停止要在这里拦，
+      // 否则用户已停止仍可能被 stopAfter 判 done、被 handoff 开出新会话。
+      // 只拦用户停止：非停止中止（断线、丢租约）照样进 onTurnEnd，与补跑段、模型轮"一批已全部有结果"时同口径——
+      // 这里暂停会把只在内存里的"这批该收尾"丢掉，下一个 run 起步已没有 pending、原症状复现（审查返修）。
+      // 收尾没结局就 continue，在循环顶部按中止暂停
+      if (isStopped(cfg.signal)) {
         const { events, result } = await pause("host", [
           { kind: "host", note: "host aborted at the end of the turn" },
         ])
