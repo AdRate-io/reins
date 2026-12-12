@@ -15,6 +15,7 @@ import {
   type RunResult,
   resolveSocketContributions,
   runLoop,
+  type Socket,
 } from "@reinsjs/core"
 import { callTool, ScriptedLowering, say } from "@reinsjs/core/testing"
 import { describe, expect, it } from "vitest"
@@ -363,6 +364,77 @@ describe("memory 工具 × 条件写", () => {
     ])
     expect(events.some((e) => e.type === "core.memory_op")).toBe(false)
     expect(await inner.read("/memories/todo.md")).toBe("- a\n- from other session\n")
+  })
+
+  it("同批两次 str_replace 改同一文件、第二次读完后被别人改掉：成功那次的 memory_op 在 ctx.batch.events 里，冲突那次没有，文件保留别人的内容", async () => {
+    const inner = new InMemoryMemoryStore()
+    await inner.write("/memories/todo.md", "- a\n- b\n")
+    const OTHER = "- rewritten by another session\n"
+    let done = false
+    // 第二次编辑读到第一次写下的内容之后、写回之前，另一个会话整份改掉
+    const store: MemoryStore = {
+      ...fourMethods(inner),
+      read: async (p) => {
+        const out = await inner.read(p)
+        if (!done && out === "- A\n- b\n") {
+          done = true
+          await inner.write(p, OTHER)
+        }
+        return out
+      },
+      writeIf: (p, e, c) => inner.writeIf(p, e, c),
+    }
+    const log = new InMemoryEventLog()
+    const lowering = new ScriptedLowering([
+      {
+        drafts: [
+          callTool("c1", MEMORY_TOOL_NAME, {
+            command: "str_replace",
+            path: "/memories/todo.md",
+            old_str: "- a",
+            new_str: "- A",
+          }),
+          callTool("c2", MEMORY_TOOL_NAME, {
+            command: "str_replace",
+            path: "/memories/todo.md",
+            old_str: "- b",
+            new_str: "- B",
+          }),
+        ],
+      },
+      { drafts: [say("好")] },
+    ])
+    /** 有工具调用那轮的 onTurnEnd 看到的批内事件（批随落随更，存快照） */
+    let batchEvents: Event[] | undefined
+    const probe: Socket = {
+      onTurnEnd: (ctx) => {
+        if (ctx.batch.calls.length > 0) batchEvents = [...ctx.batch.events]
+        return undefined
+      },
+    }
+    const result = await drain(
+      runLoop({
+        ...baseConfig(store),
+        sockets: [memory({ warn: () => {} }), probe],
+        log,
+        lowering,
+      }),
+    )
+    expect(result.status).toBe("done")
+    const opRefs = (events: readonly Event[]) =>
+      events.filter((e) => e.type === "core.memory_op").map((e) => e.provenance?.ref)
+    expect(opRefs(batchEvents ?? [])).toEqual(["c1"])
+    const events = await all(log)
+    expect(opRefs(events)).toEqual(["c1"])
+    const resultOf = (id: string) =>
+      events.find(
+        (e): e is CoreEventOf<"core.tool_result"> =>
+          e.type === "core.tool_result" && e.payload.toolCallId === id,
+      )
+    expect(resultOf("c1")?.payload.isError).toBe(false)
+    expect(resultOf("c2")?.payload.isError).toBe(true)
+    expect(JSON.stringify(resultOf("c2")?.payload.content)).toContain(CONFLICT)
+    expect(await inner.read("/memories/todo.md")).toBe(OTHER)
   })
 
   it("存储没有 writeIf：工具照常注册、编辑照常覆盖写，告警恰好一次（与'没有 MemoryStore'那条各自独立）", async () => {

@@ -15,7 +15,9 @@ import {
   type EventLog,
   INTERRUPTED_NOT_EXECUTED_TEXT,
   isReplayable,
+  MODEL_FAILED_NOT_EXECUTED_TEXT,
   memoryStore,
+  OUTPUT_LIMIT_NOT_EXECUTED_TEXT,
   type RunResult,
   RunStop,
   rawEncoder,
@@ -709,6 +711,114 @@ describe("asTool：委派身份与恢复", () => {
     expect(JSON.parse(recovered.text)).toMatchObject({
       status: "done",
       answer: "waiting\ndeployed",
+      usage: { requests: 2, toolCalls: 1 },
+    })
+  })
+
+  it("子模型输出'正文 + 最后一个调用'后以 error 收尾、父写结果失败 → 父续跑：结局与首次逐字相同（status error、detail 为该错误）", async () => {
+    const store = memoryStore()
+    const { store: flaky, refused } = failingParentResult(store)
+    const write = counter()
+    const child1 = createAgent({
+      model: {
+        model: MODEL,
+        lowering: new ScriptedLowering([
+          {
+            drafts: [say("partial"), callTool("c1", "write", {})],
+            outcome: { stopReason: "error", errorMessage: "stream ended early" },
+          },
+        ]),
+      },
+      store,
+      tools: [write.tool],
+    })
+    const l1 = lead(flaky, [turn(callTool("p1", "ask_expert", { task: "改一处" }))], child1)
+    await expect(drain(l1.run({ sessionId: "lead", input: "去" }))).rejects.toThrow("disk full")
+    const childBefore = await all(store, "lead:p1")
+    expect(types(childBefore).slice(2)).toEqual([
+      "model_text",
+      "tool_call",
+      "tool_result",
+      "error",
+      "run_ended",
+    ])
+    expect(resultOf(childBefore, "c1")).toEqual({ text: MODEL_FAILED_NOT_EXECUTED_TEXT, isError: true })
+    expect(write.calls.n).toBe(0)
+    const first = JSON.parse(refused[0]?.text ?? "") as SubagentOutcome
+    expect(first).toMatchObject({ status: "error", detail: "expert failed: stream ended early" })
+    expect(refused[0]?.isError).toBe(true)
+
+    // 换进程：专家脚本为空，被问模型就会出错——走"已收尾直接返回"
+    const l2 = lead(store, [turn(say("汇报"))], expert(store, [], [write.tool]))
+    expect((await drain(l2.run({ sessionId: "lead" }))).result.status).toBe("done")
+    expect(await all(store, "lead:p1")).toEqual(childBefore)
+    expect(resultOf(await all(store, "lead"), "p1")).toEqual(refused[0])
+  })
+
+  it("子模型输出被截断（length）：最后一个调用落'没执行'回执、下一轮作答；父写结果失败后续跑，结局逐字相同", async () => {
+    const store = memoryStore()
+    const { store: flaky, refused } = failingParentResult(store)
+    const write = counter()
+    const child1 = createAgent({
+      model: {
+        model: MODEL,
+        lowering: new ScriptedLowering([
+          { drafts: [say("let me write"), callTool("c1", "write", {})], outcome: { stopReason: "length" } },
+          turn(say("shorter answer")),
+        ]),
+      },
+      store,
+      tools: [write.tool],
+    })
+    const l1 = lead(flaky, [turn(callTool("p1", "ask_expert", { task: "改一处" }))], child1)
+    await expect(drain(l1.run({ sessionId: "lead", input: "去" }))).rejects.toThrow("disk full")
+    const childBefore = await all(store, "lead:p1")
+    expect(resultOf(childBefore, "c1")).toEqual({ text: OUTPUT_LIMIT_NOT_EXECUTED_TEXT, isError: true })
+    expect(write.calls.n).toBe(0)
+    const first = JSON.parse(refused[0]?.text ?? "") as SubagentOutcome
+    expect(first).toMatchObject({
+      status: "done",
+      answer: "shorter answer",
+      usage: { requests: 2, toolCalls: 1 },
+    })
+    expect(refused[0]?.isError).toBe(false)
+
+    const l2 = lead(store, [turn(say("汇报"))], expert(store, [], [write.tool]))
+    expect((await drain(l2.run({ sessionId: "lead" }))).result.status).toBe("done")
+    expect(await all(store, "lead:p1")).toEqual(childBefore)
+    expect(resultOf(await all(store, "lead"), "p1")).toEqual(refused[0])
+  })
+
+  it("子等审批时宿主直接在子会话里批准并跑完 → 父续跑走'已收尾直接返回'：拿到宿主跑出的答案，不再跑子", async () => {
+    const store = memoryStore()
+    const l1 = lead(
+      store,
+      [turn(callTool("p1", "ask_expert", { task: "deploy prod" }))],
+      expert(store, [turn(callTool("c1", "deploy", { env: "prod" }))]),
+    )
+    const first = await drain(l1.run({ sessionId: "lead", input: "上线" }))
+    expect(first.result).toMatchObject({ status: "paused", reason: "approval" })
+    if (first.result.status !== "paused") return
+
+    // 宿主绕过父，直接在子会话里交结论并跑完
+    const host = await drain(
+      expert(store, [turn(say("deployed by host"))]).run({
+        sessionId: "lead:p1",
+        decisions: [{ toolCallId: "c1", approved: true, by: "boss" }],
+      }),
+    )
+    expect(host.result.status).toBe("done")
+    const childBefore = await all(store, "lead:p1")
+
+    // 父续跑：专家脚本为空，被问模型就会出错；子会话不该多任何一条
+    const l2 = lead(store, [turn(say("汇报"))], expert(store, []))
+    const second = await drain(l2.run({ sessionId: "lead", resume: first.result.state }))
+    expect(second.result.status).toBe("done")
+    expect(await all(store, "lead:p1")).toEqual(childBefore)
+    expect(tasks(childBefore)).toHaveLength(1)
+    expect(outcomeOf(await all(store, "lead"))).toMatchObject({
+      status: "done",
+      answer: "deployed by host",
       usage: { requests: 2, toolCalls: 1 },
     })
   })
