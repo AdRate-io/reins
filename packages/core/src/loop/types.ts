@@ -263,7 +263,10 @@ export interface ToolBatch {
    * tool_started、"没执行"收尾回执，以及 Socket 经 `emit` 留下、随后落盘的痕（pin、memory_op、core.error）。
    * `TurnContext.events` / `timeline` 是轮初快照，看不到同批前面刚写的东西；要"截至此刻"就拼上它（pins 判取代、handoff 轮末定稿）。
    * "本批开始"：模型轮是模型输出收完时（之前 beforeModel 注入的说明已在 `events` 里，不重复）；补跑批、回填收尾批是执行 / 收尾之前。
-   * beforeModel 时恒为空
+   * beforeModel 时恒为空。
+   * 只对工具活动（结果、审批请求、started、收尾回执）与 Socket 留痕作保证；运维类事件（budget_usage、run_resumed、
+   * approval_decision）在两条路径上在不在内不作保证——runLoop 的批含执行后落的 budget_usage，TanStack 适配器经
+   * UIMessage approval-responded 通道补记批准时含 run_resumed / approval_decision。别按它们判断
    */
   readonly events: readonly Event[]
 }

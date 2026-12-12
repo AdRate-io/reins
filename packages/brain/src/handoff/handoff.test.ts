@@ -149,7 +149,7 @@ describe("handoff × runLoop", () => {
     expect(textOf(receipt)).toContain("Handoff scheduled")
     // 回执不报 pin 条数（BUG-261212-6）：带走哪些在轮末才定，同批后面的调用还可能写 pin
     expect(textOf(receipt)).toContain(
-      "3 next steps, the pinned notes still in effect at the end of this turn, the message to act on",
+      "3 next steps, any pinned notes still in effect at the end of this turn, the message to act on",
     )
 
     const ho = old.at(-2) as Handoff
@@ -242,7 +242,7 @@ describe("handoff × runLoop", () => {
     const { result } = await drain(runLoop(config(lowering, log, { sockets })))
     if (result.status !== "handoff") throw new Error(result.status)
     const receipt = resultOf(await all(log), "h1")
-    expect(textOf(receipt)).toContain("the pinned notes still in effect at the end of this turn")
+    expect(textOf(receipt)).toContain("any pinned notes still in effect at the end of this turn")
 
     const fresh = await all(log, result.toSessionId)
     expect(fresh.map((e) => [e.seq, e.type, e.actor])).toEqual([
@@ -308,7 +308,7 @@ describe("handoff × runLoop", () => {
       runLoop(config(new ScriptedLowering([{ drafts: [doHandoff("h1", ARGS)] }]), log, { sockets })),
     )
     if (result.status !== "handoff") throw new Error(result.status)
-    expect(textOf(resultOf(await all(log), "h1"))).toContain("the pinned notes still in effect")
+    expect(textOf(resultOf(await all(log), "h1"))).toContain("any pinned notes still in effect")
     const carried = (await all(log, result.toSessionId)).filter(
       (e): e is Note => e.type === "core.system_note" && e.payload.kind === "pin",
     )
@@ -604,7 +604,7 @@ describe("handoff × 同批 pin（BUG-261212-6）：带走的是轮末仍生效�
     expect(await carriedTexts(log, result.toSessionId)).toEqual(["rule v2"])
   })
 
-  it("carriedPins(ctx, extra)：extra 里的 pin 接在视图之后、按 id 去重，extra 里的取代说明生效；缺省不传只看视图", () => {
+  it("carriedPins(ctx, extra)：extra 里的 pin 接在视图之后、按 seq 去重，extra 里的取代说明生效；缺省不传只看视图", () => {
     const note = (id: string, seq: number, text: string, supersedes?: string[]): Note =>
       ({
         id,

@@ -198,8 +198,9 @@ interface TurnState {
     events: Event[]
   }
   /**
-   * 本批已开始（R8）：模型轮在 afterModel 边界（输出已收完）置上，续跑补齐在 beforeTools 的补跑分支置上。
-   * 未置时（流式期间、onUsage、beforeModel 注入的 flush）落盘的事件不进 batch.events——注入的宿主 pin 已在视图里，
+   * 本批进行中（R8）：模型轮在 afterModel 边界（输出已收完）置上，续跑补齐在 beforeTools 的补跑分支置上；
+   * onShouldContinue 问完 onTurnEnd 之后、下一次 beforeModel 开头撤下。
+   * 未置时（流式期间、onUsage、beforeModel 注入的 flush、轮末收尾）落盘的事件不进 batch.events——注入的宿主 pin 已在视图里，
    * 再进 batch.events 的话 handoff 会带两份
    */
   batchOpen: boolean
@@ -710,6 +711,9 @@ export function reinsMiddleware(options: ReinsMiddlewareOptions): ReinsChatMiddl
     s: RunState,
     config: ChatMiddlewareConfig,
   ): Promise<Partial<ChatMiddlewareConfig>> => {
+    // 上一轮的批到此结束（R8 返修）：s.turn 要等下面的注入 flush 之后才换成新一轮，期间落盘的本轮宿主 pin 不能进上一轮的
+    // batch.events。补跑批之后接正常轮也经这里收口
+    if (s.turn) s.turn.batchOpen = false
     syncHostTools(s, config.tools)
     const timeline = await timelineOf()
     s.turns++
@@ -1488,6 +1492,8 @@ export function reinsMiddleware(options: ReinsMiddlewareOptions): ReinsChatMiddl
           }
         }
       }
+      // 本批到此结束（R8 返修，与 runLoop endTurn 同序）：onTurnEnd 的留痕、暂停、交接与终结事件不算批里的活动
+      s.turn.batchOpen = false
       await flush(ctx, s)
       if (decision === "continue") return true
       if (decision === "stop") return false

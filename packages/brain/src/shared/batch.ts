@@ -26,12 +26,13 @@ export function batchEventsOf(ctx: TurnContext): readonly Event[] {
 }
 
 /**
- * 两段事件按 id 去重拼接：先 `head` 再 `tail`，各自顺序不变，`tail` 里已在 `head` 的跳过。
+ * 两段同一会话的事件按 seq 去重拼接：先 `head` 再 `tail`，各自顺序不变，`tail` 里 seq 已在 `head` 的跳过。
  * 正常情况下两段不重叠（批从模型输出收完才开始，beforeModel 注入的在 ctx.events 里）；去重是给填法不同的循环兜底，
- * 同一条 pin 不会被带两份
+ * 同一条 pin 不会被带两份。按 seq 不按 id：同一会话内 seq 由日志保证唯一，id 由宿主的 newId 生成、不受日志约束
+ * （测试夹具按计数器生成、跨 run 会重号），按 id 去重会把本批新落的事件当成旧的悄悄丢掉
  */
 export function mergeEvents(head: readonly Event[], tail: readonly Event[]): Event[] {
   if (tail.length === 0) return [...head]
-  const seen = new Set(head.map((e) => e.id))
-  return [...head, ...tail.filter((e) => !seen.has(e.id))]
+  const seen = new Set(head.map((e) => e.seq))
+  return [...head, ...tail.filter((e) => !seen.has(e.seq))]
 }

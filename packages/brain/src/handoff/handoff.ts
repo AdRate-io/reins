@@ -134,7 +134,7 @@ const isPin = (e: Event): e is PinNote =>
   e.type === "core.system_note" && (e as PinNote).payload.kind === "pin"
 
 /**
- * 未被取代的 pin，按可见顺序复制成新会话的开场草稿：模型当前可见的（`ctx.events`），再接 `extra` 里的（按事件 id 去重）。
+ * 未被取代的 pin，按可见顺序复制成新会话的开场草稿：模型当前可见的（`ctx.events`），再接 `extra` 里的（按 seq 去重，同会话内唯一）。
  * handoff 自己在轮末传本批落下的事件（`ctx.batch.events`），同批刚写的 pin 与它取代的旧 pin 才算得对；缺省不传只看视图。
  * 取代集合按"截至此刻"的时间线算（轮初快照 + 本轮投影新造与 beforeModel 注入的 + `extra`）：只看轮初快照的话，
  * 宿主 pin 当轮刚变时新旧两条会一起被带走。
@@ -276,7 +276,7 @@ export function handoff(opts: HandoffOptions = {}): Socket {
       const triggerMessage = triggerMessageOf(ctx, args)
       const carried = [
         `${args.nextSteps.length} next step${args.nextSteps.length === 1 ? "" : "s"}`,
-        ...(carryPins ? ["the pinned notes still in effect at the end of this turn"] : []),
+        ...(carryPins ? ["any pinned notes still in effect at the end of this turn"] : []),
         triggerMessage !== undefined
           ? "the message to act on"
           : "no message to act on (the host will supply one)",
