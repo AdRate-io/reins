@@ -1,5 +1,5 @@
 /**
- * 运行中拉取新输入的真模型行为验证（2026-11-06，OnSet 建议 13，方案 docs/implementation-plans/2026-11-06-运行中拉取新输入.md）。
+ * 运行中拉取新输入的真模型行为验证（2026-11-06，OnSet 建议 13，方案 docs/archive/implementation-plans/2026-11-06-运行中拉取新输入.md）。
  *
  * 做法：从 OnSet 样本（docs/archive/2026-11-06-OnSet样本-run中途消息/）重建决策现场，单次请求看模型下一步：
  * - S1 定稿：seq 1–87 → [塞入：背景 + 定稿那一段] → seq 88（pin）→ 调模型（原产出 seq 89）

@@ -1,5 +1,5 @@
 /**
- * 视频 / 音频片段的槽位核实（2026-11-05，OnSet 建议 12 方案 P0，`docs/implementation-plans/2026-11-05-视频音频片段.md`）。
+ * 视频 / 音频片段的槽位核实（2026-11-05，OnSet 建议 12 方案 P0，`docs/archive/implementation-plans/2026-11-05-视频音频片段.md`）。
  *
  * 运行：`node spikes/media-parts/probe.mjs`（需要本机 ffmpeg 与 macOS `say`；密钥从仓库根 `.env.local` 读，经 scripts/local-env.mjs：RELAY_GEMINI_API_KEY、RELAY_BASE_URL、DEEPSEEK_API_KEY）。
  * 素材每次现做（暗号法）：视频画面上是随机 6 位码，口播是两个随机词；纯音频只有口播。原始答案与用量落到 OUT_DIR。

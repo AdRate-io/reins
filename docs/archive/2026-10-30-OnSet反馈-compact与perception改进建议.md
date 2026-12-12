@@ -74,7 +74,7 @@ OnSet 现在的做法（只作参考，属于 OnSet 自己的本地化，不算�
 
 有了这个钩子，OnSet 侧的改法：压缩后当场补记忆快照，以及被折掉的条目快照；再把"已附"记录更新为当场补的内容，下一次 run 就不再整份重附。剪辑这次压缩后照常工作，没有因此出错，所以优先级不高。
 
-> **处置（reins，2026-10-31）**：不加压缩后钩子，改为 pins 的常驻快照 `{ name, snapshot }`——记忆索引、条目快照作快照 pin 压缩不掉，段起点（会话首轮、每次整理后）按当前数据刷新、没变不追加，宿主不再需要"已附"记账。方案 `docs/implementation-plans/2026-10-31-常驻快照按段刷新.md`，配方见 brain README "Resident context that survives compaction"。
+> **处置（reins，2026-10-31）**：不加压缩后钩子，改为 pins 的常驻快照 `{ name, snapshot }`——记忆索引、条目快照作快照 pin 压缩不掉，段起点（会话首轮、每次整理后）按当前数据刷新、没变不追加，宿主不再需要"已附"记账。方案 `docs/archive/implementation-plans/2026-10-31-常驻快照按段刷新.md`，配方见 brain README "Resident context that survives compaction"。
 
 ## 建议 6（第三、四轮工具报错盘查补充，2026-10-31）：view 还没有文件的记忆目录，返回"空"而不是报错
 
@@ -107,7 +107,7 @@ OnSet 现在的做法（只作参考，属于 OnSet 自己的本地化，不算�
 
 优先级中：不影响正确性。OnSet 的分层（背景走 system_note、任务留 user）等这项落地再做，期间不写兼容层。
 
-> **处置（reins，2026-11-02）**：照建议做，方案 `docs/implementation-plans/2026-11-02-输入多条草稿.md`；core / server / agent 下一个 minor。`input` 收草稿数组，按序一次写入，推荐 `[{ type: "core.system_note", actor: "host", payload: { kind: "host", text: 背景 } }, user_message]`，每批一条 user_message。两处与原提议不同：① 不收字符串与草稿混排（user_message 自己写成草稿）；② HTTP 入口不收草稿数组（进程内专用，网络上能写 system 信任说明就是漏洞）。降级层不改：Chat / Responses 与 DeepSeek 背景在任务前；Anthropic 官方能开中途 system 的型号，厂商不许 system 紧跟 assistant，背景排到任务之后，角色区分不变。顺带的观察不用另做对照：踩坑 42 / OPT-261031-1 已在同一中转站拆开身份与语气（同措辞中途 system 0/54、带标签 user 3/3），结论是要模型去做的指令标 `directive`，背景这类陈述用普通 system_note 即可。
+> **处置（reins，2026-11-02）**：照建议做，方案 `docs/archive/implementation-plans/2026-11-02-输入多条草稿.md`；core / server / agent 下一个 minor。`input` 收草稿数组，按序一次写入，推荐 `[{ type: "core.system_note", actor: "host", payload: { kind: "host", text: 背景 } }, user_message]`，每批一条 user_message。两处与原提议不同：① 不收字符串与草稿混排（user_message 自己写成草稿）；② HTTP 入口不收草稿数组（进程内专用，网络上能写 system 信任说明就是漏洞）。降级层不改：Chat / Responses 与 DeepSeek 背景在任务前；Anthropic 官方能开中途 system 的型号，厂商不许 system 紧跟 assistant，背景排到任务之后，角色区分不变。顺带的观察不用另做对照：踩坑 42 / OPT-261031-1 已在同一中转站拆开身份与语气（同措辞中途 system 0/54、带标签 user 3/3），结论是要模型去做的指令标 `directive`，背景这类陈述用普通 system_note 即可。
 
 ## 建议 8（第五轮试拍补充，2026-11-02）：工具入参被二次编码成 JSON 字符串时，降级层再解一层
 
@@ -141,7 +141,7 @@ OnSet 这边已做的（宿主能管的部分）：协作规则写明"先改状�
 
 优先级中：不影响正确性（消息发错了下一轮能纠正），但它决定宿主敢不敢放心让模型一次回复里做多件事，而这正是省轮次的主要办法。reins 支持后，OnSet 会删掉"分两次回复"那条规则。
 
-> **处置（reins，2026-11-02）**：照做，形状不同。根因与建议 10 的坑 1～3 是同一个：Socket 看不到"本批"。core `TurnContext` 加 `batch`（本批调用 / 已落结果 / 挂起的 / 是否补跑，随落随更），brain 新增 opt-in Socket `haltOnFailure({ counts?, applies? })`：同批前面有失败、**或还挂着（等审批 / 客户端回填 / 子代理）**就 block 后面的，isError 结果点名最初那个，不执行、不计 `ctx.budget.toolCalls`；推荐注册在最前。没有照提议加 `LoopConfig.toolCallFailure`：runLoop 要保持无行为分支、可整个复制。TanStack 适配器整批先判，该路径只拦得住补跑时上次已落的失败（刻意不对称）。实施方案 `docs/implementation-plans/2026-11-02-本轮可见与同轮收口.md`。OnSet 可删"分两次回复"规则、改装 `haltOnFailure()`。
+> **处置（reins，2026-11-02）**：照做，形状不同。根因与建议 10 的坑 1～3 是同一个：Socket 看不到"本批"。core `TurnContext` 加 `batch`（本批调用 / 已落结果 / 挂起的 / 是否补跑，随落随更），brain 新增 opt-in Socket `haltOnFailure({ counts?, applies? })`：同批前面有失败、**或还挂着（等审批 / 客户端回填 / 子代理）**就 block 后面的，isError 结果点名最初那个，不执行、不计 `ctx.budget.toolCalls`；推荐注册在最前。没有照提议加 `LoopConfig.toolCallFailure`：runLoop 要保持无行为分支、可整个复制。TanStack 适配器整批先判，该路径只拦得住补跑时上次已落的失败（刻意不对称）。实施方案 `docs/archive/implementation-plans/2026-11-02-本轮可见与同轮收口.md`。OnSet 可删"分两次回复"规则、改装 `haltOnFailure()`。
 
 ## 建议 10（效率盘查补充，2026-11-02）：通用的"调了某个工具，本轮结束即停"
 
@@ -241,6 +241,6 @@ reins 已提的方案（2026-11-06 讨论）：run 里加收件箱，在每次�
 
 优先级高：这是试拍里角色返工和对外误导的主要来源之一，Boss 的拍板晚十几分钟生效在流水线里很常见。OnSet 这边跟着做的（reins 发版后）：调度器接上回调，按会话游标组装中途输入，复用"看到输入即标已送达"；协作规则补一句"中途收到的消息与手上的事冲突时先停下改向"；`pnpm stats` 加"中途送达"条数与等待时长，与本条数据对照。
 
-> **处置（reins，2026-11-06）**：照做拉模式，去掉"收尾前再拉一次"。core `LoopConfig.pullInput(ctx: { sessionId, turn })` 只在每次调模型前调（补跑轮与触顶 `maxTurns` 不调），返回的草稿在投影前写入、排在本轮 beforeModel 说明（pin、感知）之前；`agent.run({ pullInput })` 透传，`createAgent` 不收（per-run）。收尾前不拉：要推翻 Socket 的 stop（`end_run` 已发出收尾发言）、触顶时把 done 变成没人回答的 paused，而 run 一结束 OnSet 本来就用积压起新 run，收益近零——**OnSet 调度器在 run 结束后仍要查一次队列**（最后一次拉取到结束之间来的消息不会进本 run）。只收 `user_message` / `system_note` / `ext.*`；返回值不合规以 error 收口；回调抛错记模型不可见的 `core.error(host)`、run 照跑；拉完已中止就不写。认领：在 for-await 里处理到写入事件时 await 完再继续，推荐草稿带 `provenance.ref` 记投递 id 幂等认领。注意 Anthropic 线：中途写入时前一条是 tool_result，`midConversationSystem` 开的模型上背景会变成真中途 system、排在 user_message 之后（起步时是带标签 user 文本），中转站送达情况真模型验证时单独核。方案 `docs/implementation-plans/2026-11-06-运行中拉取新输入.md`，样本 `docs/archive/2026-11-06-OnSet样本-run中途消息/`。
+> **处置（reins，2026-11-06）**：照做拉模式，去掉"收尾前再拉一次"。core `LoopConfig.pullInput(ctx: { sessionId, turn })` 只在每次调模型前调（补跑轮与触顶 `maxTurns` 不调），返回的草稿在投影前写入、排在本轮 beforeModel 说明（pin、感知）之前；`agent.run({ pullInput })` 透传，`createAgent` 不收（per-run）。收尾前不拉：要推翻 Socket 的 stop（`end_run` 已发出收尾发言）、触顶时把 done 变成没人回答的 paused，而 run 一结束 OnSet 本来就用积压起新 run，收益近零——**OnSet 调度器在 run 结束后仍要查一次队列**（最后一次拉取到结束之间来的消息不会进本 run）。只收 `user_message` / `system_note` / `ext.*`；返回值不合规以 error 收口；回调抛错记模型不可见的 `core.error(host)`、run 照跑；拉完已中止就不写。认领：在 for-await 里处理到写入事件时 await 完再继续，推荐草稿带 `provenance.ref` 记投递 id 幂等认领。注意 Anthropic 线：中途写入时前一条是 tool_result，`midConversationSystem` 开的模型上背景会变成真中途 system、排在 user_message 之后（起步时是带标签 user 文本），中转站送达情况真模型验证时单独核。方案 `docs/archive/implementation-plans/2026-11-06-运行中拉取新输入.md`，样本 `docs/archive/2026-11-06-OnSet样本-run中途消息/`。
 
 > **真模型验证（reins，2026-11-06，`spikes/pull-input-onset/`）**：用这份样本从决策现场单次请求，中转站 `gemini-3.8-flash-high` 与 DeepSeek 各 10 次 / 臂。私信那条（seq 113 后塞入）：塞入两族 10/10 第一步就去看 `/memories/team/出品人口径` 查重复，不塞 0/10、照旧改条目。定稿那条（seq 87 后、pin 之前塞入）：塞入 8/10 下一步直接按附言动手，不塞 0/10。**样本 README 有一处要更正**："模型从 seq 89 到 154 一直不知道 Boss 已定稿、附了什么话"不成立——它在 seq 89 自己 `chat_read` 群聊读到了定稿与附言，seq 92 起写团队口径、后面派活也带上了性价比生图模型；真正被漏掉的是 00:28:50 的私信（那次 run 始终没处理重复记忆）。所以定稿这类"群里也看得到"的消息，中途送达省的是一两步绕路；私信这类只走投递的消息才是主要收益。背景说明在 Messages 线上以带标签的用户文本送达（这条线中途 system 是关的），两族都读到了背景里独有的林晚经验库条目。

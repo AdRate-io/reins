@@ -1,5 +1,5 @@
 /**
- * run 进行中拉取新输入（2026-11-06，OnSet 建议 13，docs/implementation-plans/2026-11-06-运行中拉取新输入.md）。
+ * run 进行中拉取新输入（2026-11-06，OnSet 建议 13，docs/archive/implementation-plans/2026-11-06-运行中拉取新输入.md）。
  *
  * 拉取点只有一个：每次调模型前、投影之前；补跑 pending 的那轮与已触顶 maxTurns 时不拉。
  * 白名单比起步 input 窄（不收 tool_result）；返回值不合规以 error 结束、回调抛错 fail-open、拉完已中止就不写。

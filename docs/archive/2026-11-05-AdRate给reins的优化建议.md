@@ -7,7 +7,7 @@
 
 ## reins 回复（2026-11-05）
 
-> 四条都采纳（方案已过 reins 内部审查并按意见修订）。1、2、3 按建议的方向做，形态由 reins 定；4 采纳收窄，理由见该节回复。实施方案：`docs/implementation-plans/2026-11-05-停止语义与中断不重放.md`（✅ 已完成 2026-11-05）。
+> 四条都采纳（方案已过 reins 内部审查并按意见修订）。1、2、3 按建议的方向做，形态由 reins 定；4 采纳收窄，理由见该节回复。实施方案：`docs/archive/implementation-plans/2026-11-05-停止语义与中断不重放.md`（✅ 已完成 2026-11-05）。
 >
 > **已发版**：core 0.10.0、server 0.5.0、agent 0.5.0（其余依赖包同步 patch）。实施中相对下文回复的增补与升级注意见下一节「实施与发版结果」，AdRate 按文末回填表调整。
 
@@ -252,7 +252,7 @@ reins 对应版本（已发布到 npm 官方源）：`@reinsjs/core` 0.10.0、`@
 
 ## reins 回复（第二批，2026-11-05）
 
-> 建议 5 采纳，**已发版**：`@reinsjs/store-pg` 0.4.0（2026-11-06，npm 官方源；其余包版本不变，依赖 `@reinsjs/core` 0.10.0）。核实时发现的问题比建议里推测的更具体，修的位置也不同：主要修在 store-pg 自己的 SQL，适配器很薄。实施方案：`docs/implementation-plans/2026-11-05-store-pg接postgres.js.md`；踩坑 47、48。
+> 建议 5 采纳，**已发版**：`@reinsjs/store-pg` 0.4.0（2026-11-06，npm 官方源；其余包版本不变，依赖 `@reinsjs/core` 0.10.0）。核实时发现的问题比建议里推测的更具体，修的位置也不同：主要修在 store-pg 自己的 SQL，适配器很薄。实施方案：`docs/archive/implementation-plans/2026-11-05-store-pg接postgres.js.md`；踩坑 47、48。
 
 ## 总览
 
@@ -398,7 +398,7 @@ AdRate 接入时注意：
 
 ### reins 处置（2026-11-06）
 
-已做，server minor + ui-agui minor（方案 `docs/implementation-plans/2026-11-06-HTTP进行中投递.md`）。按建议保留：每 run 一个内存信箱、`handler: { midRunInput: true }` 开启（缺省 409）、202 JSON 不开流、只收用户消息、`resume` / `decisions` / `tool_result` 仍走原路径（409 或原有校验错误）、跨实例仍 409、不持久化、不自动起下一个 run、不改预算、草稿 `provenance.ref = deliveryId`。改了三处：① 取出不删，写进时间线才删；② **result 帧不带未投递列表**，送达判据只有"时间线里出现带该 `deliveryId` 的 `core.user_message`"，流结束仍没见到即未送达；③ 鉴权沿用 `method: "POST"`，不新增方法。补了两处：投递者必须与 run 的发起人同一 `principal?.id`（否则 409）；`@reinsjs/ui-agui` 在 user_message 的 `TEXT_MESSAGE_START.metadata.reins.provenance` 带出 deliveryId。`deliveryId` 可由客户端给（同 run 内幂等）、普通 POST 起 run 时也带；未写入满 16 条回 429 `mailbox_full`。客户端四种应答（202 / SSE 200 / 409 / 429）见 server README "Messages during a run"。
+已做，server minor + ui-agui minor（方案 `docs/archive/implementation-plans/2026-11-06-HTTP进行中投递.md`）。按建议保留：每 run 一个内存信箱、`handler: { midRunInput: true }` 开启（缺省 409）、202 JSON 不开流、只收用户消息、`resume` / `decisions` / `tool_result` 仍走原路径（409 或原有校验错误）、跨实例仍 409、不持久化、不自动起下一个 run、不改预算、草稿 `provenance.ref = deliveryId`。改了三处：① 取出不删，写进时间线才删；② **result 帧不带未投递列表**，送达判据只有"时间线里出现带该 `deliveryId` 的 `core.user_message`"，流结束仍没见到即未送达；③ 鉴权沿用 `method: "POST"`，不新增方法。补了两处：投递者必须与 run 的发起人同一 `principal?.id`（否则 409）；`@reinsjs/ui-agui` 在 user_message 的 `TEXT_MESSAGE_START.metadata.reins.provenance` 带出 deliveryId。`deliveryId` 可由客户端给（同 run 内幂等）、普通 POST 起 run 时也带；未写入满 16 条回 429 `mailbox_full`。客户端四种应答（202 / SSE 200 / 409 / 429）见 server README "Messages during a run"。
 
 ### AdRate 发版后核实（2026-11-06）
 
@@ -534,7 +534,7 @@ npm 官方源 `@reinsjs/agent` 0.6.2（精确依赖 server 0.6.1 / ui-agui 0.4.1
 
 ### reins 处置（2026-11-06）
 
-接受，按建议形态的第一种做，core / server / ui-agui 各发一个 minor。方案见 `docs/implementation-plans/2026-11-06-补发带续跑状态.md`。
+接受，按建议形态的第一种做，core / server / ui-agui 各发一个 minor。方案见 `docs/archive/implementation-plans/2026-11-06-补发带续跑状态.md`。
 
 - **状态落进时间线**：暂停时先签状态，再写 `core.run_paused { reason, state }`。`RunResult.state` 与这条事件里的是同一个对象，`state.lastSeq` 就是这条 `run_paused` 自己的 seq。只存签好的成品，不存摘要、补发时再签：这样只有一份来源。
 - **补发结束时给出**：补发读完后再取一次日志末尾。末尾 seq 等于本次 `end.lastSeq`，且是带状态的 `run_paused`，才在 `end` 帧带 `state`。缺省 AG-UI 编码下是 `RUN_FINISHED.result.state`，与 `status: "replayed"` 并列，`outcome` 仍是 `success`：补发只有日志，拼不出 live result 的 `interruptions`，确认卡从补发里的 `approval_request` 画。客户端 `lastSeq` 已在末尾、一条不用补发时也给。给的是**最近一次暂停**的状态，不论原因：续跑之后、再次暂停之前不给；用户停止、预算暂停、中止各自又落一条带状态的 `run_paused`，其中停止后 `pendingToolCallIds` 为空。所以"有 state"不等于"要审批"，确认卡只对 `pendingToolCallIds` 里、补发中有 `core.approval_request` 的调用画。

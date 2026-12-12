@@ -1,5 +1,5 @@
 /**
- * 停止语义与中断不重放（2026-11-05，docs/implementation-plans/2026-11-05-停止语义与中断不重放.md D1 / D2）。
+ * 停止语义与中断不重放（2026-11-05，docs/archive/implementation-plans/2026-11-05-停止语义与中断不重放.md D1 / D2）。
  *
  * D1：用户停止（`abort(new RunStop())`）时，所有暂停出口都把 pending 收尾成 isError 结果，下一个 run 直接问模型；
  *     其它中止原因落在工具批中途时照旧留 pending、恢复时补跑；落在模型响应中途时这次响应里的调用收尾成"响应被中断"。

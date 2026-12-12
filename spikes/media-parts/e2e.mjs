@@ -1,5 +1,5 @@
 /**
- * 视频 / 音频片段端到端（2026-11-05，`docs/implementation-plans/2026-11-05-视频音频片段.md` 第 6 步）。
+ * 视频 / 音频片段端到端（2026-11-05，`docs/archive/implementation-plans/2026-11-05-视频音频片段.md` 第 6 步）。
  *
  * 运行：仓库根先 `pnpm build`，然后 `node spikes/media-parts/e2e.mjs`（需要本机 ffmpeg、macOS `say` 与 ImageMagick `magick`；
  * 密钥从仓库根 `.env.local` 读，经 scripts/local-env.mjs：RELAY_GEMINI_API_KEY、RELAY_BASE_URL、DEEPSEEK_API_KEY）。原始请求体（媒体 data 截断）与落点落到 OUT_DIR（缺省系统临时目录）。
