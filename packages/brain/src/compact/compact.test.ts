@@ -365,6 +365,48 @@ describe("compact × runLoop：模型自决整理", () => {
     expect(view[2]?.seq).toBe(5)
   })
 
+  it("同批先 pin(v2 取代 v1) 再 compact 折掉 v1 那轮：pinsKept 不含已被取代的 v1，回执条数准确", async () => {
+    const log = new InMemoryEventLog()
+    // 两个 run 共用一个 id 生成器：id 跨 run 不重号
+    const ids = deterministic()
+    const first = new ScriptedLowering([
+      { drafts: [callTool("p1", "pin", { text: "v1" })] },
+      { drafts: [say("好的")] },
+    ])
+    await drain(runLoop(config(first, log, { sockets: [compact(), pins()], ...ids })))
+    const second = new ScriptedLowering([
+      {
+        drafts: [
+          callTool("p2", "pin", { text: "v2", replaces: "v1" }),
+          doCompact("c", { summary: "前情", keep: [] }),
+        ],
+      },
+      { drafts: [say("ok")] },
+    ])
+    await drain(runLoop(config(second, log, { input: "继续", sockets: [compact(), pins()], ...ids })))
+    const logged = await all(log)
+    const c = compactionsOf(logged)[0] as Compaction
+    const byId = new Map(logged.map((e) => [e.id, e]))
+    const keptTexts = c.payload.pinsKept.map((id) => {
+      const e = byId.get(id)
+      if (e?.type === "core.system_note") return e.payload.text
+      if (e?.type === "core.user_message")
+        return e.payload.content.map((p) => (p.type === "text" ? p.text : "")).join("")
+      return e?.type
+    })
+    // v1 已被同批的 v2 取代，只剩最近一条用户消息幸存
+    expect(keptTexts).toEqual(["继续"])
+    expect(resultOf(logged, "c").payload.content[0]).toMatchObject({
+      text: expect.stringContaining("1 item(s) carried over verbatim"),
+    })
+    // 模型下一轮看到的视图：只有 v2，没有 v1
+    const pinTexts = (second.requests[1]?.events ?? [])
+      .filter((e): e is CoreEventOf<"core.system_note"> => e.type === "core.system_note")
+      .filter((n) => n.payload.kind === "pin")
+      .map((n) => n.payload.text)
+    expect(pinTexts).toEqual(["v2"])
+  })
+
   it("与 perception 同装：整理后感知说明被折叠，下一轮按新读数重新注入一条", async () => {
     const log = new InMemoryEventLog()
     const lowering = new ScriptedLowering([

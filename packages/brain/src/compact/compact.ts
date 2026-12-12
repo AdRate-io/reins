@@ -34,6 +34,7 @@ import {
   type TurnContext,
 } from "@reinsjs/core"
 import { percent } from "../perception/tiers.js"
+import { batchEventsOf, mergeEvents } from "../shared/batch.js"
 import { ownsTool, ownToolsGuard } from "../shared/own-tools.js"
 import {
   type CompactPlan,
@@ -259,7 +260,10 @@ export function compact(opts: CompactOptions = {}): Socket {
       try {
         plan = planCompaction(ctx.events, parseCompactArgs(call.payload.args), {
           protectCallId: call.id,
-          timeline: ctx.timeline,
+          // 截至此刻的时间线拼上本批刚落的事件：同批前面的 pin 若取代了被折叠范围里的旧 pin，pinsKept 才不会把旧的算进去
+          // （回执里的"N 条原样保留"随之准确）。本批事件 seq 都大于视图与旧摘要的覆盖范围，清单的取件与查找不受影响。
+          // 只用于这里：下面 decidedBy 仍按 timelineSoFar 判，同批前一次整理不能算进"截至此刻"（BUG-261212-6）
+          timeline: mergeEvents(timelineSoFar(ctx), batchEventsOf(ctx)),
           ...(opts.manifest !== undefined ? { manifest: opts.manifest } : {}),
           recall: withRecall,
         })

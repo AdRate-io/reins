@@ -24,7 +24,7 @@ import {
   parseHandoffArgs,
   unfinishedHandoffArgs,
 } from "./handoff.js"
-import { HANDOFF_RULES } from "./rules.js"
+import { HANDOFF_RULES, HANDOFF_TOOL_DESCRIPTION, handoffRules, handoffToolDescription } from "./rules.js"
 
 const MODEL = { provider: "scripted", id: "scripted" }
 
@@ -402,6 +402,25 @@ describe("handoff × runLoop", () => {
     expect((await contributionsOf(handoff({ rules: false }))).systemPrompt).toBeUndefined()
     expect((await contributionsOf(handoff({ rules: "自定义" }))).systemPrompt).toBe("自定义")
     expect((await contributionsOf(handoff())).tools.map((t) => t.name)).toEqual(["handoff"])
+  })
+
+  it("carryPins: false 时工具说明与规则不提 pinned notes（告诉模型的事要兑现）；缺省文案逐字不变", async () => {
+    const off = await contributionsOf(handoff({ carryPins: false }))
+    expect(off.tools[0]?.description).not.toMatch(/\bpin/i)
+    expect(off.systemPrompt).not.toMatch(/\bpin/i)
+    expect(off.tools[0]?.description).toBe(handoffToolDescription(false))
+    expect(off.systemPrompt).toBe(handoffRules(false))
+    // 其余措辞不动：只去掉 pin 那半句
+    expect(off.tools[0]?.description).toContain(
+      "your `summary`, your `nextSteps`, and the message it should act on;",
+    )
+    expect(off.systemPrompt).toContain("starts a fresh one carrying only your summary and next steps.")
+
+    const on = await contributionsOf(handoff())
+    expect(on.tools[0]?.description).toBe(HANDOFF_TOOL_DESCRIPTION)
+    expect(on.systemPrompt).toBe(HANDOFF_RULES)
+    expect(on.tools[0]?.description).toContain("the pinned notes")
+    expect(on.systemPrompt).toContain("the pinned notes")
   })
 })
 
