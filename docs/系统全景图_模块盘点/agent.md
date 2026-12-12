@@ -69,3 +69,12 @@ CreateAgentOptions { model: BoundModel, store: Stores, handler?: HandlerOptions,
 - **asTool 按委派身份恢复，结局只从子日志算**（2026-12-12，BUG-261212-2）— 原判据"父日志里本调用已有 `tool_started`"只在子暂停后补写，子已做完而父结果没落盘、或父进程在子干活时死掉，父续跑都会再派一遍。任务消息记 `meta.parentToolCallId`（模型不可见），按段四支分派；结局首次与恢复调同一个 `subagentOutcomeOf`，逐字相同由构造保证。委派身份含任务原文：TanStack 不改写撞号 id，只认 id 会让第二单拿到第一单的旧结局；代价是 id 与任务都相同的两次调用仍认作同一单。段终点含"下一条 user_message"：同一专家的后一单会先 `RunStop("host")` 收尾前一单（落 run_paused 不是 run_ended），只截到 run_ended 的话前一单会拿到后一单的结局。边界：父侧 Socket 对 `task` 的 rewrite 须确定（如追加时间戳就认不出委派、退回旧判据）；子 run 不占租约，父丢租约被别的实例接手而子 run 还在原进程跑（`abort: "detached"` 或原进程卡住）时"没终点 → 续跑"会让两个子 run 并发、一个撞 `seq_conflict`——旧逻辑同样如此，未改。
 - **`createAgent` 不暴露租约的 `ttlMs` / `owner`**（2026-09-15 外部审查处置）— 要调就经 `handler.runs` 自传 `leasedRunRegistry(store.runLease, { … })`，现成路径已够，不为它加接口；agent README 指路。
 - **`stripUndefined` 而不是逐字段展开** — 仓库开了 `exactOptionalPropertyTypes`，把 `undefined` 传给可选字段是类型错误；`run()` 的每次参数是六个可选键，逐个写条件展开太啰嗦。
+
+
+---
+
+## 5 维护警示（反直觉细节全文）
+
+> AGENTS.md「技术要点与风险」只留一句话结论并指向这里；这里是全文（2026-12-13 从 AGENTS.md 逐字下沉）。新增警示：全文写这里，AGENTS.md 加一句话索引。
+
+总包没有专属条目；`createAgent` 走 handler 路径，相关警示见 server 盘点「维护警示」。

@@ -92,3 +92,20 @@ POST https://gateway.ai.cloudflare.com/v1/<account id>/<gateway id>/openai/v1/ch
 - 判据永远是产出内容（暗号法），不是状态码。
 
 **在 spike 脚本里读配置**：`import { need, cfGatewayBase } from "../../scripts/local-env.mjs"`；令牌 `need("CF_AIG_TOKEN")`，基址 `cfGatewayBase()`（= `https://gateway.ai.cloudflare.com/v1/<account id>/<gateway id>`）。
+
+
+---
+
+## 上游行为结论（警示全文）
+
+> AGENTS.md 只留一句话索引；这里是全文（2026-12-13 从 AGENTS.md 逐字下沉）。
+
+- **官方 Anthropic / OpenAI 端点一律走 CF AI Gateway 透传路径**（`gateway.ai.cloudflare.com/v1/<account>/<gateway>/<provider>/…`，头 `cf-aig-authorization`，厂商原模型名）— REST `api.cloudflare.com/…/ai/v1/*` 认的是账户级 token，用网关令牌必 401；Anthropic 流式 `data` 多一个 `"p"` 填充字段，解析器忽略未知字段；账户级限流 429 的正文是 CF 信封；模型名打错经网关是 401 不是 404；`count_tokens` 端点不转凭证（401 要 `x-api-key`），量化 token 只能打真模型对照臂。F0 体检 43/43，可当官方靶子。
+- **OpenAI Responses 的自动前缀缓存是尽力而为** — 探针里"第二请求起 cacheRead > 0"偶发 ✗ 先重跑再怀疑换算；`prompt_cache_key` 可提高命中，宿主经 `requestOptions` 传。
+- **暗号法探中途 system 会触发 Anthropic 的 `reasoning_extraction` 拒答，`mid-conversation-output-config` beta 头抬高触发率** — 探针用感知式说明；降级层只带真用到的 beta 头。Opus 5 缺省 adaptive thinking，`max_tokens` 太小会被吃光；OpenAI 强制 `tool_choice` 时 `finish_reason` 是 `stop`。
+- **aireiter 网关的 Claude 端点会改写请求** — 最后一条 user 之后的一切都丢，中途 system 在中段被换成 "Continue"、末尾换成 "OK"；对含历史工具调用的请求回 "stream ended without a stop reason"。只能测顶层 system 与历史中段；协议接受度看 DeepSeek 直连与 CF 网关。
+- **pi-ai 0.85.1 没有 system 角色，`terminated` 是瞬断**（输出 0 token）。
+- **Workers 新 compat date 缺省带部分 Node 兼容** — 判据取 2023 date 无 flag。
+- **`defer_loading` 的定义取回之前不进缓存前缀、不计费，取回后在历史段展开按普通 input 计费**（L1 P9 六臂 6/6）— 请求体仍全量下发，但排除出计费前缀。
+- **MCP client 2.0.0 主入口零 `node:*`，靠 `_shims` 条件导出选校验器（workerd → cf-worker，node → Ajv）；`./stdio` 才带 node:process / cross-spawn**。
+- **四运行时矩阵：库代码一行不改，三处差异全在宿主配置** — pi-ai 的 UA 读 `os.release()`，Deno 要 `--allow-sys=osRelease`；`openai` SDK 6.40 的 `EdgeRuntime` 分支裸读 `process.version`，Edge 宿主必须有 `process` 全局（Vercel 线上有、裸 `edge-runtime` 没有）；`Bun.serve` 缺省 `idleTimeout` 10 秒会无声掐断慢模型调用；npm 装的 `bun` / `deno` bin 是 shell 包装，kill 按进程组（踩坑 32～35）。真 Vercel Edge 生产部署 7/7（Boss Hobby 账号，项目 `reins-runtime-probe`）。

@@ -196,3 +196,53 @@ Request ──▶ options.principal(request)?            抛 Response → 原样
 - **补发与预校验读日志都经注册表升级（P9）** — `readEvents` / `readTimeline` 都传 `agent.registry ?? createCoreRegistry()`，让流里的事件形状与循环看到的一致；宿主有 `ext.*` 事件时在 definition 里给自己的注册表。
 - **D2 `onEvent` 是消费者侧的旁路，不进 `runLoop`** — `runLoop` 是可整个复制的普通生成器，"观测"本就是消费者拿到每条 yield 这件事；进程内 `agent.run()` 的宿主 `for await` 就是观测，只有 handler 驱动的名额（HTTP POST、停止收尾、submit）的消费者是 handler 自己，才需要一个口子；`input.origin` 说明名额由谁占。三条边界都是为"旁路"二字：只 live 不 replay（否则同一事件观测两次）、先广播再调钩子且不等它（观测者慢不拖模型）、出错只告警不上抛（观测者挂了不该让模型的工作跟着挂）。唯一等它的地方是每段结束（2026-12-07 起按段等链）——名额每次判定都在此前的钩子跑完之后，最后一次判定之后到名额结束没有宿主代码在跑，submit 在那里等名额让出不会与钩子互等；`waitUntil(run.done)` 也因此覆盖得到观测者最后一次写入。代价：钩子挂住不返回，名额就不判定，排进来的 submit 返回 queued 但 `written` / `done` 永不 resolve。钩子拿到的是日志里同一个对象的引用，改它改不了日志，只会让 SSE 与日志不一致，文档明说"只观测不改"。
 - **`./node` 子路径是唯一允许 `node:*` 的位置** — 主入口保持纯 Web 标准（工程硬约束）。Hono / TanStack Start / Fastify 自带同类适配，这十几行只给"只想 `node server.ts` 跑起来"的人。
+
+
+---
+
+## 5 维护警示（反直觉细节全文）
+
+> AGENTS.md「技术要点与风险」只留一句话结论并指向这里；这里是全文（2026-12-13 从 AGENTS.md 逐字下沉）。新增警示：全文写这里，AGENTS.md 加一句话索引。
+
+### 鉴权与安全默认值
+
+- **server 两层鉴权**：`principal(request)` 解析谁在问；`authorizeSession({ sessionId, principal, request, method, isNew, decisions })` 在解析出 sessionId 之后、读写日志之前决定能碰哪条会话（此时 body 已被 handler 读完，`request` 只能读 header）。**只有字面 `true` 放行，拒绝回 404**（不用 403）。`handler.submit` 是进程内 API：不经 `principal` / `authorizeSession`，网络上碰不到。
+- **客户端输入两道类型白名单，哪道都不能删**（伪造 `approval_decision` 曾可绕过审批，踩坑 10）：循环层 `inputDrafts` 只收 `core.user_message` / `core.tool_result` / `core.system_note` / `ext.*`（数组逐条查、任一不合规整批拒）；server 层只收 `user_message` 与客户端工具 pending 的 `tool_result`，数组 input 在 `parseBody` 无条件重建成内容片段——不带 resume / decisions 的请求不经 `checkInput`，放在那里就漏。审批结论只走 `decisions`，经 HTTP 必须连同 `resume` 一起交（否则 400），由 `validateResume` 验签（宿主给 `secret`）、核 pendingDigest 与配置漂移；进程内 `runLoop` 仍收只带结论的（asTool 子 run 就这样续跑，宿主自担），此时只核对指向本会话、**正在等审批**的调用（有 approval_request 无结论，同一调用两条也拒；`assertDecisionsAwaitApproval`）、子会话的结论原样转发——审批人与会话主人不是同一人时，宿主在 `authorizeSession` 里看 `decisions` 把关（冻结副本、同一调用只许一条）；客户端工具在等审批时不许直接回填结果（HTTP 409 `approval_pending`，进程内起步 `input` 抛 RangeError，判定都走 core `awaitingOf`）；会话最后一条 run 标记不是「非停止、不带 note」的 run_paused 时也不收回填（409 `call_not_evaluated`）——宿主中止后批里排在后面的调用没走过判定、也没有 approval_request，`awaitingOf` 照样判 client_tool。
+- **trust**：工具结果缺省 untrusted，降级层包 `<untrusted source="tool:<name>">…</untrusted>`；只有 `Tool.resultTrust: "system"` 的成功结果是 system（`skill_read`、`tool_find`）。
+- **越权资源一律当不存在**：未授权会话 404、未被本会话引用的 blob id "不存在"、技能路径越界"不存在"。
+
+### 服务端与总包
+
+- **POST 请求体上限 `maxBodyBytes` 缺省 16 MiB，判据是真正读到的字节** — `Content-Length` 只用来提前拒（超了一个字节不读），偏小的声明不信、边读边数、超限 `reader.cancel()`；413 `payload_too_large` 在 `principal` 之后、解析与 `authorizeSession` 之前（后者要 body 里的 sessionId）。宿主要放开传更大的数或 `Infinity`。
+- **`SESSION_ID_RE = /^[\x21-\x7e]+$/` 挡的是 500 不是注入** — CRLF 本就被 `Response` 挡住；`é` 能进 header 也照样拒，换"一句话说得清 + 回写值不被 trim 改变"。
+- **POST 不读 `Last-Event-ID`，只认 `body.lastSeq`；错误响应里只有 409 `run_in_progress` 与 429 `mailbox_full` 带 `X-Reins-Session`** — 客户端别统一从错误头取会话 id。
+- **信箱每个名额一个（`mailboxFor` 按需建、占名额方 `own`；`acceptsHttp` 记发起方是否开 `midRunInput`，`deliver` 显式判它），只在本进程内存、取出不删写入才删、HTTP 投递者须是 run 的发起人、从 `runs.get` 到入箱不能有 await** — `pullInput` 回快照，`claiming` 按 provenance source + ref 认领、只认拉取白名单类型（拉完发现已中止 core 不写，取出即删就丢了）；发起人比 `principal?.id`（run 以发起人身份执行）；`deliver` 必须整段同步，否则 run 在空隙里结束、202 进了已关的箱。登记后开箱前（`runs.create` 的 await）到达的投递 409 是刻意的。信箱挂在 handler.ts **模块级** WeakMap（键是 `ActiveRun` 对象），不上公开形状、也不能挪回 handler 闭包——宿主按请求新建 handler（按会话凭据装配工具）时，投递只能靠共用 `runs` 找到信箱。
+- **补发 end 帧的 `state` 只在本流截至 lastSeq 的最后一条 run 标记是带状态的 run_paused 时给，末尾跟着 run 外消息也给；判据最后再取一次末尾** — 状态是暂停那一刻签的，绝不在 GET 时按当前配置重算（暂停后改过的工具会被签成一致）。
+- **AG-UI 编码器按内容认领块、中途挂上的流丢增量直到第一个事件信号**（踩坑 49）— 全文见 ui-agui 盘点「维护警示」。
+- **流开了之后的失败是 200 + `error` 帧，不是 4xx** — 此时若 run 尚未 `begin()` 必须 `run.abandon()` 还名额，否则该会话永久 409。
+- **handler 的 `decisions` 预校验失败时，本进程正有该会话的 run 则回 `run_in_progress` 而不是 `unknown_tool_call` 之类的判定错误** — 预校验读的是正在前进的日志；口径与 runLoop 同函数（见上方鉴权节与真源索引，踩坑 20）。
+- **停止请求 `POST { sessionId, stop: true }` 回 JSON 不开流、不等 run 结束；鉴权 `method` 是 "STOP"** — 空闲时起的收尾 run 没有流驱动，handler 自己 drive 并 `waitUntil(run.done)`；只认本进程的 run（跨实例 OPT-261105-5）。补记 run_paused(stopped) 只走 `stopNeeded`：会话没停稳（pending、带 marksEnd 的 tools_bound）或本名额停止时 / 后落过盘（交接结束的除外）——名额两段之间、submit 刚占下、空闲中断会话都适用；空闲停止撞别的实例租约回原答复；`handleStop` 撞上刚被 submit 占下的名额回 stopping，HTTP 占的照旧 409。
+- **`onEvent` 只观测 live 事件（补发不调），先广播再调；按段等链，result 帧与 `run.done` 在整条观测链之后** — 异步钩子挂住不返回，名额就不判定、会话永久 409：排进来的 submit 返回 queued，但 `written` / `done` 永不 resolve。
+- **submit：名额判定在本名额钩子全部跑完之后、最后一次判定同步封口；submit 只在封口后的名额上等 `gone`，从不等 `done`，对正在非停止中止的名额也照收（written 落 false）** — 落盘先认领后 yield；落盘与续跑只针对 submit 草稿，HTTP 草稿仍随信箱丢弃；叫醒只认模型看得见的键，`always` 只对还在信箱里的键生效；名额里的 run 抛错与进程死同一类，`written` 不反映。
+- **`RunRegistry.create` 是异步的、`ActiveRun.done` 在收尾钩子（删项、租约释放）之后才 resolve，但删项在结束那一刻同步生效** — Workers 的 `waitUntil(run.done)` 靠此覆盖 release；"run 结束后立刻再 POST"的断言等 result 帧即可（submit 名额可能以 end 帧收尾）。多实例部署必须共用 `store.runLease`（pg 有，`createAgent` 自动装），否则两实例同时起 run、第二个浪费一次模型调用后撞 `seq_conflict`；跨实例 GET 只补发不接实时。
+
+### 刻意不对称（本包相关行）
+
+| 对子 | 刻意差异 |
+| --- | --- |
+| `createAgentHandler` vs `createAgent` 的缺省编码 | handler 缺省 `rawEncoder`（时间线是真源，前端协议只是翻译）；总包缺省 `aguiEncoding()`（AG-UI 一等输出）；`handler.encode` 可覆盖 |
+| 进程内 `input`（`runLoop` / `agent.run()`）vs HTTP `AgentRequestBody.input` | 进程内收草稿数组（宿主背景可带 system 信任）；HTTP 数组只收重建过的内容片段，草稿只收重建过的两种——网络边界不能写 system 信任的说明。`handler.submit` 属进程内（壳字段宿主自定） |
+| `pullInput`：runLoop / `agent.run()` vs HTTP handler、asTool 子 run、停止收尾 run、TanStack 适配器 | 只有进程内 run 拿宿主回调拉；`AgentDefinition` 排除它，否则 HTTP run 与子专家会拿父宿主的回调拉父的队列。handler 名额里的 run 都从名额的信箱拉（HTTP 投递与 submit；共用 `runs` 的 handler 都能往里投），asTool 子 run 仍不拉 |
+| run 结束时未拉走的中途消息：进程内宿主 vs HTTP handler（`midRunInput`）vs `submit` | 进程内宿主须再查一次自己的队列（消息在它手里）；handler 随名额直接丢弃 HTTP 投递，靠客户端按时间线判未送达后重发——不在 result 帧带未投递列表，送达判据只有时间线一条；submit 的随名额收尾续一段或落盘（发件人是没人盯着的宿主代码） |
+| "在跑"：经 handler + 租约的 run vs `agent.run()` / asTool 子 run / TanStack | 只有前者占租约、`pgRunStates` 判得出 running（submit 占的名额含只记录、名额收尾阶段也占）；后者只有结局，在跑时显示为 interrupted 或 unknown |
+| 回填 `tool_result`：进程内起步 `input` vs HTTP `checkInput` | 两边都拒不在 pending、重复、在等审批的；HTTP 另拒回填服务端工具（只收客户端工具的结果），进程内受信代码可以替任何 pending 调用回填 |
+| 分支草稿（任务 / 追加消息 / 回复）：进程内入口 vs HTTP | runLoop / agent.run 的 input、pullInput、submit 壳字段原样；经 HTTP 被服务端重建成 actor user、principal 信任——回复丢 untrusted、任务丢 `fork.task`、分支认不出自己（跨包用例锁住） |
+
+### fail-open 例外（本包相关行）
+
+| 场景 | 放行语义 | 理由 |
+| --- | --- | --- |
+| `authorizeSession` 不设 | 不检查会话归属，知道 sessionId 即可读写 | 单租户与本地开发是主流；README Security notes 明示，**多租户必须设** |
+| handler `onEvent` 钩子抛错 | 只经 `warn` 报（每个名额一次），不进日志、不影响 run | 旁路观测不能拖垮主路径（但挂住不返回会让 run 永不结束，见服务端节） |
+| 宿主 `waitUntil` 同步抛错 | 只经 `warn` 报，名额照常驱动 | 登记了却没人驱动的名额会让会话永久 409 |
+| 流开后的 SSE `error` 帧原样带出厂商响应体 | 不截断、不脱敏 | `HttpError` 文案与 SDK 同款是刻意的（瞬断判据靠其中状态码）；面向公网时由宿主 `encode` 或网关截断 |

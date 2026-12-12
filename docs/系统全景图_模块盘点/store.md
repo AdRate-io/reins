@@ -108,3 +108,21 @@
 - **只让记忆表换名，事件表与 blob 表不可配（P2）** — `memoryTable` 只作用于 `reins_memory`。为什么：隔离需求只出现在记忆（按角色各一套），事件按 `session_id` 隔离、blob 归属由时间线判定已足够，多开选项只会让"一个库多套 reins"这种未出现的场景提前定型；构造器从 `(db, now)` 改成 `(db, { table, now })` 选项对象，再加项不破坏签名。边界：真要整套隔离，用不同数据库 / schema（Postgres `search_path`）而不是表名前缀。
 - **run 租约用库时间、单条语句、同 owner 幂等（D4）** — 判定时钟必须唯一才能让各实例对"谁持有"达成一致，本机时钟偏几秒就会同时两个持有者；单条语句是本包的既有约束；同 owner 幂等让 server 侧"同进程并发 create"不必先查后占。边界：SQLite 未做（单文件库典型是单进程），需要时按同一契约加一张表跑 `runLeaseConformance` 即可。
 - **`removeNodeProtocol: false`（B11 附）** — store-sqlite 的 tsup 配置必须关掉这个缺省项。为什么：tsup 8 会把 `node:sqlite` 剥成裸的 `sqlite`（一个不存在的 npm 包），运行时 `ERR_MODULE_NOT_FOUND`；源码与 vitest 路径全绿完全掩盖了它，只有真跑 dist 才暴露。边界：所有含 `node:*` 子路径的包，验收都要加一条"跑一次 dist 产物"。
+
+
+---
+
+## 5 维护警示（反直觉细节全文）
+
+> AGENTS.md「技术要点与风险」只留一句话结论并指向这里；这里是全文（2026-12-13 从 AGENTS.md 逐字下沉）。新增警示：全文写这里，AGENTS.md 加一句话索引。
+
+### 存储
+
+- ⚠️ **pg 的 `data` 列必须是 `json` 不能是 `jsonb`** — jsonb 重排键序，`pendingDigest` / `configHash` 按 `JSON.stringify` 算，一续跑就误报篡改。
+- ⚠️ **pg 事件只按文本过库：写 `$n::text[]` 再在 SQL 里 `::json`，读 `data::text`，绝不绑 `json[]`** — postgres.js 会按服务端报的类型把已序列化的字符串再编码一次；验证要直接查库内 `json_typeof`，只比读回会被字符串标量旧行的兼容分支盖住（踩坑 47）。`postgresJsClient` 拒绝带结果 transform 的实例（camel 改列名）与没有 `options` 的 tx / reserve 连接（看不见 transform）。
+- **store-pg 的 pg / postgres.js / Drizzle 列只对真服务端测：CI 起 `postgres:16.13-alpine`（AdRate 生产同版本）并设 `REINS_PG_URL`，CI 里没设 `pg.test.ts` 直接失败** — 本地没设只跑 PGlite 直连；不要再用 pglite-socket 之类进程内服务端代替（多连接交错、报错后返回空结果，踩坑 48）。Drizzle 列挡不住二次编码回归（它把 json serializer 换成透传），挡这个的是普通 postgres.js 列。
+- **含 `node:*` 的包 tsup 必须 `removeNodeProtocol: false`** — tsup 8 缺省剥 `node:` 前缀，源码与 vitest 全绿、只有跑 dist 才炸；新 `/node` 入口登记进 `check:dist` 的 `NODE_ALLOWED`（踩坑 5）。
+- **`memoryTable` / `table` 是字面拼进 SQL 的，`assertTableName` 白名单是唯一防注入闸，两包各一份同一正则** — 标识符绑不了参数。
+- **`pgRunStates` 无空档靠"终结事件先于释放租约" + 一条 SQL 取快照** — release 在 `ActiveRun` 收尾钩子里、生成器返回之后；别把租约与日志拆成两次查询，也别在 release 之后补写事件（跨包用例在 release 那一刻断言）。
+- **pg 侧刻意不开事务，每个写是单条语句** — 传连接池就是对的；任何"先查后写"两步逻辑都破坏这个前提。run 租约过期只比数据库 `now()`、`acquire` 对同一 owner 幂等；不用 advisory lock（会话级锁绑连接，池里解不了）。
+- **记忆 `writeIf` 也是单条语句、按 `RETURNING` 行数判** — pg 靠 READ COMMITTED 下后到者等行锁后重判 WHERE，宿主把缺省隔离级别设成 SERIALIZABLE 时并发编辑抛 40001 原始错误（结果仍安全）；SQLite 的 `RETURNING` 要 ≥ 3.35，语句首次调用才编译，老库上只有条件写报错、memory 编辑随之失败；SQLite `get()` 查不到 node 回 undefined、bun 回 null，判空按真假（踩坑 60）。

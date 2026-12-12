@@ -126,3 +126,28 @@
 **不读环境变量** — `apiKey` 是必填的 `(provider) => string | undefined` 回调，工厂的 `apiKey` 也必填（T7 / T14，DECISIONS 2026-09-08）。这样同一份代码能跑在没有 `process.env` 的 Workers / Deno 上。边界：宿主自己决定 key 从哪来。
 
 **trust 标注在翻译那一刻做，逻辑不在本包（R9）** — `eventsToContext` 对 `trust === "untrusted"` 的 user_message / tool_result 片段、system_note / compaction 文本调 core 的 `markUntrusted` / `markUntrustedText`，包成 `<untrusted source="tool:<name>">…</untrusted>`，事件本身不动；内容里的提前闭合被转义时落点记 lossy 并说明。为什么：两条降级路线要输出一模一样的标记，只能共用一份纯函数（T6 把它划给降级层，实现放 core）。边界：`trustMarkers: false`（`ToContextInput` / `PiAiLoweringOptions` / `BoundModelOptions` 三层透传）关掉；不加解释性文字，宿主要强调"数据不是指令"写进 systemPrompt。
+
+
+---
+
+## 5 维护警示（反直觉细节全文）
+
+> AGENTS.md「技术要点与风险」只留一句话结论并指向这里；这里是全文（2026-12-13 从 AGENTS.md 逐字下沉）。新增警示：全文写这里，AGENTS.md 加一句话索引。
+
+### 降级层
+
+- **`LoweredRequest.payload` 里的 system_note 是 user 角色，真发出去的才是 system** — 改写在 pi-ai 的 `onPayload` 里；照 payload 排查线上 400 会查错方向。
+- **说明的内部标记每请求随机一枚（`newSystemNoteMark()`，经 `PiLoweredPayload.systemNoteMark` 带到 `stream`），用户文本伪造不了；Anthropic 中途 system 落不到 user 之后时在 `eventsToContext` 就退回带标签的 user（与 fetch 版同一取向）** — 预判与改写调同一个 `midSystemSlotOf`，预判的 body 必须与线上一致：pi-ai 会整条丢掉纯空白 user，漏排除就判出不存在的前一条 user。独立调用进阶导出不传 `mark` 时退回静态标记，仍可伪造。
+- **给 `anthropic()` / `openai()` 传 `requestOptions` 是整体覆盖不是合并** — OpenAI 丢掉 `reasoningEffort` 后不开 reasoning，thinking 无签名不可回放。
+- **并行工具之间不能夹说明文本，DeepSeek 400** — `awaiting` / `deferred` 那段代码是唯一防线，改 `to-request.ts` 先跑其测试（踩坑 7）。
+- **Anthropic 块级 cache 断点满 4 个时静默放弃补顶层断点** — 为避 400；感知说明殿后的 `automatic` 断点处置只在网关与 DeepSeek 实测，直连官方未测。
+
+### fail-open 例外（本包相关行）
+
+| 场景 | 放行语义 | 理由 |
+| --- | --- | --- |
+| `trustMarkers: false` | 不给 untrusted 内容包标记 | 宿主自担风险（例如已在别处处理注入） |
+
+### 刻意不对称（本包相关行）
+
+- Responses reasoning（pi 版只在请求 effort 时带 encrypted_content）、`deferredTools` 能力位（pi 版不发 `deferLoading` 的工具）：全文见 lowering-fetch 盘点「维护警示」的同名小节。

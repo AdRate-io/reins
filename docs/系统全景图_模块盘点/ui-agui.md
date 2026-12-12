@@ -92,3 +92,12 @@
 **SSE 的 id 只挂最后一帧** — 一个时间线事件翻出多帧时，只有最后一帧带 `id: seq`（T13）。这样 `Last-Event-ID` 永远指向已完整送达的事件，客户端重连不会从消息中间接上。边界：由 `frames()` 统一处理，控制帧不带 id。
 
 **paused 翻成 interrupt 且带回完整 state** — run 四态里 `done` / `handoff` → `RUN_FINISHED(success)`，`paused` → `RUN_FINISHED(interrupt)` 且 interrupts 一一对应 `Interruption`、完整 `RunResult`（含 state）放 `result` 供前端回传，`error` → `RUN_ERROR`（T13）。边界：AG-UI 没有"暂停"这个态，用 `outcome.interrupt` 表达是我们的约定；前端不回传 state 就续不上。
+
+
+---
+
+## 5 维护警示（反直觉细节全文）
+
+> AGENTS.md「技术要点与风险」只留一句话结论并指向这里；这里是全文（2026-12-13 从 AGENTS.md 逐字下沉）。新增警示：全文写这里，AGENTS.md 加一句话索引。
+
+- **AG-UI 编码器换块不收尾，思考块与正文块会同时打开；提交时按内容认领（增量拼出的正文与完整事件 trim 后相等的最早同 kind 块），不按顺序** — 降级层整次响应流完才交草稿，退回单槽就会让带思考的轮次每段各发两遍；redacted 思考正文是占位串 `[Reasoning redacted]` 不是空串，按顺序认领会抢走后面真流过的块。对不上就整段照发（宁重复不丢）。server 侧配套：中途挂上的流（非发起者）丢增量直到第一个事件信号，否则客户端拿到半截块（踩坑 49）。

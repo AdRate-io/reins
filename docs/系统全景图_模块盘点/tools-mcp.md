@@ -86,3 +86,33 @@ transport.create() → MCP SDK Transport → Client.connect
 - **按调用选凭据，路由归宿主**（2026-11-19，AdRate 建议 14）— 同一台服务器多份凭据（一个用户多个 TikTok 身份）：工具表仍由 `transport` 在 run 起步取一次，`route.keyOf` 每次调用定凭据键、`RoutePool` 按键懒建连接。不进 configHash（换路由规则不算漂移）。否决"一条连接按调用换令牌"：取决于服务器是否把 MCP 会话绑到初始化令牌，客户端保证不了。否决"每身份一个 Socket"：用哪个身份是宿主的权限边界，不该交给模型选。池跨会话共享，`keyOf` 是唯一授权点。
 - **起步握手与 list 接中止，共用的握手按"全部放手"才取消**（2026-11-30，BUG-261125-2）— 服务器连得上却不回应时，停止原要等 SDK 两次 60 秒请求超时才生效。signal 经 core `SocketSetup.signal` 传到握手与 `tools/list`；但一条 `McpConnection` 跨 run、跨会话共用，进行中的握手也被并发 run 共用，直接拿某个 run 的 signal 去掐会让同时在等的别的 run 起步失败，所以握手用自己的 controller，只在所有带 signal 的等待者都中止、且没有不带 signal 的等待者（server 预校验、直接调用）时取消，取消即摘缓存。中止不是服务器不可用：`optional` 不告警、不吞成空表。没另加握手超时：缺省与 SDK 同为 60 秒时单加没有收益。
 - **0.1 不做** sampling / elicitation / resources / prompts / MCP Apps / OAuth 流程（`headers` 或自带 `fetch` 即可接简单鉴权）。
+
+
+---
+
+## 维护警示（反直觉细节全文）
+
+> AGENTS.md「技术要点与风险」只留一句话结论并指向这里；这里是全文（2026-12-13 从 AGENTS.md 逐字下沉）。新增警示：全文写这里，AGENTS.md 加一句话索引。
+
+### MCP
+
+- **连接懒建、跨 run 复用、断了在下一次需要时按配方重建一次，不做退避重试** — 服务器死了那次调用是 isError、run 起步 list 失败缺省抛。"断了"含有状态 HTTP 服务器回 404（会话失效，SDK 不触发 onclose）：`tools/list` 在同一次调用里重握手，`tools/call` 只作废不重发；作废只清引用，同连接上的在途调用跑完才关旧 Client。
+- **注解只定缺省：readOnly → low、destructive → high + 要审批、其余 medium**（与 spec 的差异见不对称清单）。
+- **`listTools` 必须 `cacheMode: "bypass"`** — client 2.0 缓存列表结果，不绕过拿不到服务器此刻的表。
+- **起步握手与 `tools/list` 带 run 的 signal，但共用的握手只在全部等待者都放手（且没有不带 signal 的等待者）时才取消** — 一个 run 停止不能掐断别的 run 正在等的连接；被取消的握手不进缓存，下次从头连；中止不算"服务器挂了"，`optional: true` 不告警、不退回空表。
+- **一个 `WebStandardStreamableHTTPServerTransport` 只服务一个会话** — 自己搭的服务器用 `createMcpHandler(factory)`，业务状态放工厂外（踩坑 19）。
+- **模型侧工具名改写为 `^[A-Za-z0-9_-]{1,64}$`** — MCP 名字可带点号，不改写请求 400；调用按原名。改写后撞名追加 `_N`（合规原名优先占名、改写的按原名排序），宿主要实际名字看 `override` 收到的 `tool.name`，别用 `modelToolName` 推算。
+- **`route` 连接池跨会话共享、只按键区分，`keyOf` 是唯一授权点；`route` 不进 configHash** — `keyOf` 要在调用前判 principal 能否用该身份；`transportFor` 每键只调一次，不能捕获请求级上下文。`RoutePool.acquire` 必须同步（取项到在途 +1 之间加 await 会让被 evict 的连接在池外被用上）；发出前中止要返回"没发出"结果而不是抛（抛了循环写"结果未知"）。
+
+### 刻意不对称（本包相关行）
+
+| 对子 | 刻意差异 |
+| --- | --- |
+| 配了 `route` 的 MCP：`tools/list` vs `tools/call` | `tools/list` 与 `optional` 只看目录凭据（`transport`）；`tools/call` 走 `keyOf` 选的凭据，选不出即不发出、不回退目录连接 |
+| MCP 注解 vs MCP spec | spec 说没写 `destructiveHint` 等于 true；我们刻意不把"没写"当破坏性（缺省 medium），要严用 `override` 或 `approval({ unmatched: "ask" })` |
+
+### fail-open 例外（本包相关行）
+
+| 场景 | 放行语义 | 理由 |
+| --- | --- | --- |
+| MCP `optional: true` | run 起步 `tools/list` 失败 → 空表 + 告警，run 照跑 | 宿主显式声明这台服务器可缺；缺省抛 |

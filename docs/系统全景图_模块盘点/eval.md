@@ -160,3 +160,20 @@ harness 在 `packages/eval`，**具体的 fixture 与跑真模型的脚本在这
 | `e3c-deepseek-v4-flash-report.md` | E3c（折叠清单 + `recall`）DeepSeek 复测：召回 100%、总 token 低于基线，**门禁四条全过** |
 | `e3c-claude-sonnet-5-report.md` | E3c Sonnet 第一轮：召回 100%（5/6 格靠 `recall` 取回原件），但总 token +1.8% 未过，差在审批分批的 14 次暂停与 pin 重试 |
 | `e3c2-claude-sonnet-5-report.md` | E3c Sonnet 第二轮（pin 校验加两成容差 + 新增 `compact-only` 臂）：brain-lean token −22%、compact-only −29%，召回 100%，**两臂门禁四条全过** |
+
+
+---
+
+## 5 维护警示（反直觉细节全文）
+
+> AGENTS.md「技术要点与风险」只留一句话结论并指向这里；这里是全文（2026-12-13 从 AGENTS.md 逐字下沉）。新增警示：全文写这里，AGENTS.md 加一句话索引。
+
+### eval
+
+- **`maxResumes` 缺省 0，预算暂停即判"没跑完"** — fixture 不给这个值，真模型会莫名一堆 paused 格。
+- **`checkGate` 要求两臂覆盖完全相同的 fixture × 重复、每格一次，否则抛错** — 四条都是按格均值比；拆进程跑时某臂缺格，`report.ts` 照出报告但写"门禁未判定"，补跑齐了再判。
+- **`withContextWindow` 只改 `capabilities`，真实窗口不变** — 测的是"机制在窄窗口怎么动"，不是"溢出会怎样"。
+- **探针里脑子工具保留、宿主工具清空** — 装 compact / spill 的臂能 `recall` / `fetch_blob`，基线臂不能，召回这一格两臂不是同一张卷子，有意为之。
+- **门禁第四条 governance 是候选自己前后比，只取整理后还有模型动作的格，按格均值与按动作加权都不上升才过**（没整理的格 after 窗恒空，掺进来会稀释成 0；单用一种口径都能被分布掩盖）；"双方都无预埋事实"与"候选没有一格整理后有动作"都视为通过并带 note——四条里两条可能在无信息时亮绿。
+- **examples 引用各包的 `dist/`，改了源码跑真模型前先 `pnpm build`** — 否则跑的是旧代码、白花钱（2026-10-31 OPT-261031-1 误跑一轮）；判据：结果里新字段为 undefined。
+- **fixture 给模型的每个值按工具 schema 核类型；门禁差一两格先看掉分在哪题、两臂是否都掉** — 两臂同题都掉多半是题的问题（踩坑 25）。
