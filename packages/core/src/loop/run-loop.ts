@@ -390,6 +390,12 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
   let turns = 0
   let tokensSpent = 0
   let toolCallsTotal = 0
+  /**
+   * 日志里已有 tool_started、却确知没进 execute 的调用（BUG-261212-1）：写 started 的 await 期间到达的中止，
+   * executeToolCalls 写完后再查一次、break 前登记在这里。用户停止的收尾据此落"没执行"而不是"结果未知"。
+   * 只在本 run 内存里有效：非停止中止时这条照旧按"有 started 无结果"留给下一个 run 落"结果未知"（取保守）
+   */
+  const startedNotRun = new Set<string>()
 
   // ---- 基础动作：草稿 → 事件 → append。seq 只在这里分配 ----
   const append = async (drafts: readonly EventDraft[]): Promise<Event[]> => {
@@ -405,7 +411,8 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
 
   /**
    * 用户停止时的收尾（D1）：日志里每个 pending 调用落一条 isError 的 tool_result，按"有没有动过手"分三句——
-   * 没 started 的"没执行"；started 且不可重放的"结果未知"（上一个进程执行中死掉的）；started 且可重放的"做了一半"（子代理）。
+   * 没 started 的（含本 run 写完 started 才见到中止、确知没进 execute 的，startedNotRun）"没执行"；
+   * started 且不可重放的"结果未知"（上一个进程执行中死掉的）；started 且可重放的"做了一半"（子代理）。
    * 等审批的、客户端工具的一并收尾：停止就是不做了，下一个 run 直接问模型，由它结合用户的新话决定。
    * "没执行 / 做了一半"的口径随停止原因（`stopTextsOf`：用户停止 vs 宿主收尾遗留调用）
    */
@@ -421,7 +428,7 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
         const startedAt = started.get(toolCallId)
         // "结果未知"按条件缀开始时间（AdRate 建议 10，口径见 outcomeUnknownText）；"做了一半"不缀——子代理的 started 是暂停后补写的
         const text =
-          startedAt === undefined
+          startedAt === undefined || startedNotRun.has(toolCallId)
             ? texts.notExecuted
             : tool !== undefined && isReplayable(tool)
               ? texts.inProgress
@@ -570,7 +577,9 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
     return result
   }
   if (resuming) {
-    const timeline = await readTimeline(log, sessionId, { registry })
+    // 起步那份时间线（OPT-261212-1）：lastSeq 本来就取自它；两次读之间若有别人写入，本 run 第一次 append 就会 seq_conflict，
+    // 复用它不引入新假设，省一次全历史读
+    const timeline = startTimeline
     if (cfg.resume !== undefined) {
       await validateResume({
         state: cfg.resume,
@@ -596,7 +605,8 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
   if (!cfg.signal?.aborted) {
     yield* await append(
       toolsBoundDrafts({
-        timeline: await readTimeline(log, sessionId, { registry }),
+        // 同上：本 run 到此还没写过任何东西，起步那份就是当前日志（OPT-261212-1）
+        timeline: startTimeline,
         toolNames: baseTools.map((t) => t.name),
         configHash,
         announce: cfg.announceToolChanges ?? true,
@@ -632,7 +642,15 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
   // 日志里还有没结果的 tool_call 时，新输入照样追加在此（时间线如实记录"用户此时插话"，宪法二）；
   // 工具结果随后补齐、排在它之后，"tool_result 必须紧跟 tool_use"由降级层把用户消息后移来满足，不改日志顺序
   // 草稿数组一次 append：同一 at、连续 seq，顺序由宿主定（推荐背景在前，与 handoff 开场同一写法）
+  // 写 input 之前日志里的 pending（BUG-261212-5）：起步到这里只追加了 tools_bound、run_resumed、approval_decision，都不改变 pending
+  const pendingBefore = pendingToolCalls(startTimeline)
   yield* await append(input.map((d) => withResultTrust(d, baseTools)))
+  /**
+   * 回填收尾（BUG-261212-5）：起步时有 pending、第一轮开头 pending 已空 ⟺ input 回填补齐了它们（checkInputToolResults
+   * 不许回填在等审批的调用；普通续跑、审批续跑、部分回填都还有 pending；停止收尾 run 起步已中止、在循环顶部就暂停）。
+   * 这时上次那批不会进补跑段，没人为它调 onTurnEnd——stopAfter、handoff 被跳过、模型多被问一轮。只在第一次迭代有效，用过即清
+   */
+  let closeBackfilledBatch = pendingBefore.length > 0
 
   while (true) {
     // 宿主中止：先于投影与"补齐 pending"检查。先于补齐：否则上一轮在工具批中途被中止时，余下的调用会在这里被当成 pending
@@ -647,10 +665,19 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
     }
     const turnStartedAt = now()
     let timeline: readonly Event[] = await readTimeline(log, sessionId, { registry })
+    /** 本迭代是不是回填收尾轮的候选：只看第一次迭代，用过即清（真正进收尾还要此刻 pending 为空，见下方补跑段的 else） */
+    const closingBackfill = closeBackfilledBatch
+    closeBackfilledBatch = false
 
     // ---- 拉取 run 进行中的新输入（OnSet 建议 13）：只在要问模型的轮次、投影之前 ----
-    // 补跑轮不问模型，拉了会把新输入夹在 tool_call 与补出的 tool_result 之间；触顶即暂停，拉了没人回答
-    if (cfg.pullInput !== undefined && turns < maxTurns && pendingToolCalls(timeline).length === 0) {
+    // 补跑轮不问模型，拉了会把新输入夹在 tool_call 与补出的 tool_result 之间；触顶即暂停，拉了没人回答。
+    // 回填收尾轮同理（BUG-261212-5）：本迭代不问模型，收尾没结局时下一轮照常拉
+    if (
+      cfg.pullInput !== undefined &&
+      turns < maxTurns &&
+      !closingBackfill &&
+      pendingToolCalls(timeline).length === 0
+    ) {
       let raw: unknown = []
       let thrown: { value: unknown } | undefined
       try {
@@ -803,8 +830,11 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
         spend: spendInto(ctx),
         batch,
         imageCache,
+        startedNotRun,
       })
       toolCallsTotal += settled.executed
+      // 补跑执行的也计入本 run 的工具预算（BUG-261212-4）：endTurn 里 budget 的 onTurnEnd 据此拦，否则审批续跑能越过上限多跑一批
+      ctx.budget.toolCalls = toolCallsTotal
       // 用户停止、或其它中止（断线、丢租约）落在批中途时不进 onTurnEnd：余下的调用还 pending，
       // Socket 判出 handoff / done 就会把它们带进一个不是 paused 的结局
       if (settled.interruptions.length > 0 || isStopped(cfg.signal) || abortedMidBatch(cfg.signal, batch)) {
@@ -815,6 +845,27 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
       }
       // 被打断的那一轮（上次 run 的模型输出 + 这次补齐的结果）到此才算结束：让 Socket 收尾（如 handoff 模块按日志重建交接意图）。
       // 都无意见则继续：结果已入日志，重读时间线让模型看到（若宿主已中止，下一轮开头就会暂停）
+      const ended = yield* endTurn(ctx, "continue", flush)
+      if (ended) return ended
+      continue
+    } else if (closingBackfill) {
+      // ---- 回填收尾轮（BUG-261212-5）：input 补齐了上次那批的最后几个结果，这批到此才算结束，先让 Socket 收尾再问模型 ----
+      // 原批按 id 锚定（调用都已有结果也能定位），calls / results 照补跑段预置；本迭代不执行工具、不问模型
+      const located = toolBatchOf(timeline, pendingBefore)
+      batch.calls.push(...located.calls)
+      batch.results.push(...located.results)
+      batch.resumed = true
+      ctx.budget.toolCalls = toolCallsTotal
+      // 收尾轮不执行工具，没有执行段那两道中止检查：循环顶部之后、投影期间到达的停止要在这里拦，
+      // 否则用户已停止仍可能被 stopAfter 判 done、被 handoff 开出新会话
+      if (cfg.signal?.aborted) {
+        const { events, result } = await pause("host", [
+          { kind: "host", note: "host aborted at the end of the turn" },
+        ])
+        yield* events
+        return result
+      }
+      // 有新用户消息时由各 Socket 自己判（stopAfter 见批后有 user_message 不收尾，handoff 的意图作废），core 不预判
       const ended = yield* endTurn(ctx, "continue", flush)
       if (ended) return ended
       continue
@@ -1055,6 +1106,7 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
         spend: spendInto(ctx),
         batch,
         imageCache,
+        startedNotRun,
         ...(truncatedCallId !== undefined ? { truncatedCallId } : {}),
       })
       toolCallsTotal += settled.executed
@@ -1095,7 +1147,8 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
   /**
    * 一轮的收尾：问 onTurnEnd（第一个给意见的定）、落下钩子留的痕，按决定收口。
    * 返回 RunResult 即整个 run 到此结束；返回 undefined 即继续下一轮。
-   * 正常路径在模型输出与工具都处理完之后调；续跑补齐 pending 之后也调 —— 被审批 / 中止打断的那一轮到那时才算结束，
+   * 正常路径在模型输出与工具都处理完之后调；续跑补齐 pending 之后、宿主经 input 回填补齐最后几个结果后（回填收尾轮）也调 ——
+   * 被审批 / 中止 / 客户端工具打断的那一轮到那时才算结束，
    * 否则它永远没有 onTurnEnd，模块在那一轮记下的决定（如 handoff 的交接意图）就丢了（R2）。
    */
   async function* endTurn(
@@ -1369,6 +1422,8 @@ interface ExecuteDeps {
   batch: MutableToolBatch
   /** run 级图片缓存：工具结果里的图片引用校验通过后字节放进去，下一轮换回直接用 */
   imageCache: ImageRefCache
+  /** run 级：写完 tool_started 才见到中止、没进 execute 的调用在 break 前登记于此（BUG-261212-1），停止收尾据此落"没执行" */
+  startedNotRun: Set<string>
   /** 输出触顶的响应里最后一个调用（OPT-261125-2）：不执行，先于一切落 OUTPUT_LIMIT_NOT_EXECUTED_TEXT；补跑批没有 */
   truncatedCallId?: string
 }
@@ -1429,7 +1484,17 @@ async function* executeToolCalls(
   timeline: readonly Event[],
   deps: ExecuteDeps,
 ): AsyncGenerator<Event, ExecuteSummary> {
-  const { cfg, sockets, flush, forwardedDecisions, spend, batch, imageCache, truncatedCallId } = deps
+  const {
+    cfg,
+    sockets,
+    flush,
+    forwardedDecisions,
+    spend,
+    batch,
+    imageCache,
+    startedNotRun,
+    truncatedCallId,
+  } = deps
   /** 落日志后把 tool_result 登记进 ctx.batch.results（审批请求等其它事件不登记）；不改 flush 语义 */
   const append = async (drafts: readonly EventDraft[]): Promise<Event[]> => {
     const events = await deps.append(drafts)
@@ -1632,7 +1697,16 @@ async function* executeToolCalls(
         yield ev
       }
     }
-    if (!replayable) yield* markStarted()
+    if (!replayable) {
+      yield* markStarted()
+      // 写 started 要 flush + append + yield 给消费方，这段 await 期间到达的中止上面那道拦不住（BUG-261212-1）：写完再查一次，
+      // 中止就不执行。日志里已有 started 却确知没进 execute——登记进 startedNotRun，用户停止的收尾据此落"没执行"；
+      // 非停止中止照旧留 pending，下一个 run 见"有 started 无结果"落"结果未知"（保守：不为这个窄窗口新增一种收尾形状）
+      if (cfg.signal?.aborted) {
+        startedNotRun.add(toolCallId)
+        break
+      }
+    }
 
     let result: ToolResultDraft
     try {

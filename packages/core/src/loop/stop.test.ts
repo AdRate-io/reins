@@ -847,3 +847,98 @@ describe("非停止中止落在工具批中途（全库审查 2026-11-25 #11）"
     },
   )
 })
+
+/** 写 core.tool_started 那次 append 期间调 onStarted：模拟停止恰好落在写"开始动手"标记的 await 里（BUG-261212-1） */
+class StartedHookLog extends InMemoryEventLog {
+  onStarted: (() => void) | undefined
+  override async append(events: readonly Event[]): Promise<void> {
+    if (events.some((e) => e.type === "core.tool_started")) this.onStarted?.()
+    await super.append(events)
+  }
+}
+
+describe("停止落在写 tool_started 期间（BUG-261212-1）", () => {
+  /** 工具看见的 signal 状态也记下：修复前 execute 拿到的 ctx.signal 已是 aborted 却照样执行 */
+  function watchedTool(name: string, executed: string[]): Tool {
+    return defineTool<{ x: number }>({
+      name,
+      description: "",
+      inputSchema: { type: "object" },
+      execute: ({ x }, ctx) => {
+        executed.push(`${name}:${x}:${ctx.signal?.aborted === true ? "aborted" : "live"}`)
+        return `${name} ok`
+      },
+    })
+  }
+
+  it("用户停止落在写 started 的 await 里：不执行，日志里有 started 但收尾落'没执行'（不是'结果未知'），run_paused 带 stopped；同批后面的也落'没执行'", async () => {
+    const log = new StartedHookLog()
+    const ac = new AbortController()
+    log.onStarted = () => ac.abort(new RunStop())
+    const executed: string[] = []
+    const tools = [watchedTool("a", executed), watchedTool("b", executed)]
+    const lowering = new ScriptedLowering([
+      { drafts: [callTool("c1", "a", { x: 1 }), callTool("c2", "b", { x: 2 })] },
+    ])
+    const { result } = await drain(runLoop(cfgOf(lowering, log, { tools, input: "go", signal: ac.signal })))
+    expect(result).toMatchObject({ status: "paused", reason: "host" })
+    expect(executed).toEqual([])
+    const timeline = await all(log)
+    expect(startedToolCallIds(timeline)).toEqual(new Set(["c1"]))
+    expect(await resultTexts(log)).toEqual({ c1: STOPPED_NOT_EXECUTED_TEXT, c2: STOPPED_NOT_EXECUTED_TEXT })
+    const paused = timeline.at(-1) as CoreEventOf<"core.run_paused">
+    expect(paused.type).toBe("core.run_paused")
+    expect(paused.payload.stopped).toBe(true)
+    expect(pendingToolCalls(timeline)).toEqual([])
+  })
+
+  it("对照：停止落在执行段之前（afterModel 里停）——不写 started，同样落'没执行'", async () => {
+    const log = new StartedHookLog()
+    const ac = new AbortController()
+    const executed: string[] = []
+    const lateStop: Socket = {
+      afterModel() {
+        ac.abort(new RunStop())
+      },
+    }
+    const lowering = new ScriptedLowering([{ drafts: [callTool("c1", "a", { x: 1 })] }])
+    const { result } = await drain(
+      runLoop(
+        cfgOf(lowering, log, {
+          tools: [watchedTool("a", executed)],
+          sockets: [lateStop],
+          input: "go",
+          signal: ac.signal,
+        }),
+      ),
+    )
+    expect(result).toMatchObject({ status: "paused", reason: "host" })
+    expect(executed).toEqual([])
+    expect(types(await all(log))).not.toContain("tool_started")
+    expect((await resultTexts(log)).c1).toBe(STOPPED_NOT_EXECUTED_TEXT)
+  })
+
+  it("非停止中止（断线、丢租约）落在写 started 期间：不执行、pending 留着；下一个 run 见'有 started 无结果'落'结果未知'，仍不执行", async () => {
+    const log = new StartedHookLog()
+    const ac = new AbortController()
+    log.onStarted = () => ac.abort()
+    const executed: string[] = []
+    const tools = [watchedTool("a", executed)]
+    const lowering = new ScriptedLowering([
+      { drafts: [callTool("c1", "a", { x: 1 })] },
+      { drafts: [say("我先查一下")] },
+    ])
+    const first = await drain(runLoop(cfgOf(lowering, log, { tools, input: "go", signal: ac.signal })))
+    expect(first.result).toMatchObject({ status: "paused", reason: "host" })
+    expect(executed).toEqual([])
+    expect(pendingToolCalls(await all(log)).map((c) => c.payload.toolCallId)).toEqual(["c1"])
+
+    log.onStarted = undefined
+    const second = await drain(runLoop(cfgOf(lowering, log, { tools })))
+    expect(second.result.status).toBe("done")
+    expect(executed).toEqual([])
+    const text = (await resultTexts(log)).c1
+    expect(text?.startsWith(OUTCOME_UNKNOWN_TEXT)).toBe(true)
+    expect(text).toBe(await startedText(log, "c1", OUTCOME_UNKNOWN_TEXT))
+  })
+})

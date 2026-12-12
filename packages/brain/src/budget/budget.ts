@@ -6,8 +6,9 @@
  *
  * 做法：`onTurnEnd` 里对照 `ctx.budget`（循环在模型调用后已更新 tokensSpent / lastUsage，进 onTurnEnd 前刷新 wallMs、含本轮工具耗时），任一维 **用量 ≥ 上限**
  * 即返回 `{ pause: { reason: "budget", code, note } }`，循环 append `run_paused(reason=budget)` 并以 paused 返回，note 进
- * `Interruption` 给宿主看；原因码 `code`（缺省 `BUDGET_PAUSE_CODE`）随暂停落库，事后与"连续整理失败""宿主自己的配额"分得开。只在模型本轮还要继续（有工具调用）时拦：模型已经收尾作答的轮，循环本来就要停，
- * 把一个自然结束的 run 改成"暂停"只会让宿主续跑一个没事可做的会话。
+ * `Interruption` 给宿主看；原因码 `code`（缺省 `BUDGET_PAUSE_CODE`）随暂停落库，事后与"连续整理失败""宿主自己的配额"分得开。模型轮只在模型本轮还要继续（有工具调用）时拦：模型已经收尾作答的轮，循环本来就要停，
+ * 把一个自然结束的 run 改成"暂停"只会让宿主续跑一个没事可做的会话。补跑批与回填收尾批（`ctx.batch.resumed`，没有本轮模型输出）
+ * 之后循环还要问模型，也要拦，但只查 run 级四维、不查 contextTokens：它读的是继承来的上一次请求，本 run 还没问过模型。
  *
  * totalTokens / turns / toolCalls / wallMs 四维的上限是**每次 run** 的：宿主续跑（同一 sessionId 再起 runLoop）即视为再批一份预算，
  * 这几维从零计。contextTokens 例外：它是最近一次请求的真实上下文大小（续跑的新 run 从日志最后一条 budget_usage 继承），
@@ -20,7 +21,7 @@
  * 注册顺序：onTurnEnd 第一个给意见的 Socket 说了算。本模块应排在 handoff 之后（模型已决定交接就让它交接，
  * 新会话由宿主再起时照样受限），其余位置不敏感 —— compact 的暂停同样是 budget 原因。
  */
-import { contextTokensOf, type Socket, type TurnContext } from "@reinsjs/core"
+import { contextTokensOf, type Socket, type ToolBatch, type TurnContext } from "@reinsjs/core"
 
 /** 五维上限；给了哪几维就只查哪几维。与 perception 的 limits 是同一个形状 */
 export interface BudgetLimits {
@@ -127,6 +128,15 @@ export function defaultBudgetNote(hits: readonly BudgetHit[]): string {
   return note
 }
 
+/**
+ * 去掉 contextTokens 的上限：补跑批 / 回填收尾批只查 run 级四维。contextTokens 读的是从日志继承的上一次请求，
+ * 本 run 还没问过模型——查了会让上下文已超限的会话每次审批续跑都先空停一次，缺省说明里"续跑后至少再停一次"也会失准
+ */
+function perRunLimitsOf(limits: BudgetLimits): BudgetLimits {
+  const { contextTokens: _context, ...perRun } = limits
+  return perRun
+}
+
 export function budget(opts: BudgetOptions): Socket {
   assertLimits(opts.limits)
   const note = opts.note ?? defaultBudgetNote
@@ -142,8 +152,11 @@ export function budget(opts: BudgetOptions): Socket {
       )
     },
     onTurnEnd(ctx) {
-      if (!continuing.get(ctx)) return undefined
-      const hits = checkBudget(ctx.budget, opts.limits)
+      // 补跑批 / 回填收尾批（resumed）没有本轮模型输出、没有 afterModel，但本批仍是一批工具活动、之后还要问模型：
+      // 只查 run 级四维（BUG-261212-4）。读 ctx.batch 容忍 undefined（自己复制的旧循环、装了两份 core，同 shared/batch.ts）
+      const resumed = (ctx as { batch?: ToolBatch }).batch?.resumed === true
+      if (!resumed && !continuing.get(ctx)) return undefined
+      const hits = checkBudget(ctx.budget, resumed ? perRunLimitsOf(opts.limits) : opts.limits)
       if (hits.length === 0) return undefined
       return {
         pause: { reason: "budget", code: opts.code ? opts.code(hits) : BUDGET_PAUSE_CODE, note: note(hits) },

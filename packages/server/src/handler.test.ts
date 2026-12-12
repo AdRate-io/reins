@@ -951,6 +951,51 @@ class CountingLog extends InMemoryEventLog {
   }
 }
 
+describe("回填补齐最后一项时那批先收尾（BUG-261212-5，跨包）", () => {
+  it("HTTP 回填客户端工具结果、不带新消息：同批收尾 Socket 判 stop → 不再请求模型、result done", async () => {
+    const pick: Tool = { name: "pick_file", description: "让用户选文件", inputSchema: {}, side: "client" }
+    const finished: string[] = []
+    // 代表 stopAfter / handoff 一类"本批结束即定"的 Socket：只在收尾批（resumed）表态
+    const finisher: Socket = {
+      onTurnEnd: (ctx) => {
+        if (!ctx.batch.resumed) return undefined
+        finished.push(...ctx.batch.results.map((r) => r.payload.toolCallId))
+        return "stop"
+      },
+    }
+    const { handler, lowering } = setup(
+      [
+        { drafts: [callTool("c1", "pick_file", {}), callTool("c2", "add", { a: 1, b: 2 })] },
+        { drafts: [say("不该被请求")] },
+      ],
+      [pick, addTool],
+      { sockets: [finisher] },
+    )
+    const first = parseFrames(await (await handler(postRequest({ sessionId: "s1", input: "选" }))).text())
+    expect(resultOf(first)).toMatchObject({ status: "paused", reason: "host" })
+
+    const frames = parseFrames(
+      await (
+        await handler(
+          postRequest({
+            sessionId: "s1",
+            input: {
+              type: "core.tool_result",
+              actor: "tool",
+              payload: { toolCallId: "c1", name: "pick_file", content: [{ type: "text", text: "a.txt" }] },
+            },
+          }),
+        )
+      ).text(),
+    )
+    expect(resultOf(frames)).toMatchObject({ status: "done" })
+    expect(lowering.requests).toHaveLength(1)
+    expect(finished).toEqual(["c2", "c1"])
+    // 本次 run：快照、回填结果、终结，中间没有模型输出
+    expect(typesOf(frames).slice(-3)).toEqual(["tools_bound", "tool_result", "run_ended"])
+  })
+})
+
 describe("数组 input：网络侧只收内容片段（输入多条草稿方案）", () => {
   it("不带 resume / decisions 的草稿数组、空数组、含 tool_reference、畸形片段：400，日志不变", async () => {
     const { handler, log } = setup(TWO_TURNS)

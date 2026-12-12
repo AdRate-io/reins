@@ -253,7 +253,10 @@ export interface ToolBatch {
   readonly results: readonly ToolResultEvent[]
   /** 本批已处理但被挂起、没落结果的 toolCallId（等审批 / 等客户端回填 / 子代理暂停）。TanStack 路径恒为空（defer 让整批暂停） */
   readonly held: readonly string[]
-  /** 本批是续跑补齐上次遗留的调用（没有新的模型输出） */
+  /**
+   * 本批没有新的模型输出、是上次那批的收尾：续跑补齐上次遗留的调用（补跑批），或宿主经 input 回填补齐了最后几个结果、
+   * 本 run 直接收尾那批（回填收尾批，runLoop 起步那一轮）。两种都为 true
+   */
   readonly resumed: boolean
 }
 
