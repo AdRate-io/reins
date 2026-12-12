@@ -28,6 +28,7 @@ import type {
   CoreEvent,
   CoreEventOf,
   ErrorPayload,
+  PausedSubagent,
   TokenUsage,
 } from "../events/core.js"
 import { createEvent, type EventDraft } from "../events/create.js"
@@ -50,9 +51,10 @@ import {
   judgeImageRef,
   prefetchImageRefs,
 } from "./media-refs.js"
-import { MAX_TURNS_PAUSE_CODE, pauseDetailOf, resolveSocketPause } from "./pause-code.js"
+import { MAX_TURNS_PAUSE_CODE, pauseDetailOf, pausedSubagentsOf, resolveSocketPause } from "./pause-code.js"
 import { raceAbort } from "./race-abort.js"
 import { type ModelCallFailure, resolveRetry } from "./retry.js"
+import { checkRunPaused, isPausedSubagent } from "./run-marker.js"
 import { awaitingOf } from "./run-status.js"
 import {
   assertDecisionsAwaitApproval,
@@ -510,6 +512,16 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
     // "等审批"只看时间线、重算必对，所以沿用的审批条目一律不要（独立审查 2026-11-30）
     const awaiting =
       carried?.awaiting === undefined ? fresh : mergeCarriedAwaiting(pending, fresh, carried.awaiting)
+    // 冒泡上来、没在等外部答复的子代理暂停（Staffcraft 建议 2）：不进 awaiting（叫醒即续跑），宿主经这里找到子会话与子自己的原因。
+    // 沿用凭据时本次中断里没有子代理，上一份暂停列过、调用仍 pending 且不在 awaiting 的照搬（这个 run 没碰过子会话，那份仍是事实）
+    // 写入与读取过同一道守卫（isPausedSubagent）：不合规的项只丢那一项——它只是给宿主看的说明，awaiting 与叫醒判定不受影响
+    const subagents = pausedSubagentsOf({ pending, interruptions, awaiting }).filter(isPausedSubagent)
+    if (carried?.subagents !== undefined) {
+      const listed = new Set([...awaiting, ...subagents].map((a) => a.toolCallId))
+      const stillPending = new Set(pending.map((c) => c.payload.toolCallId))
+      for (const s of carried.subagents)
+        if (stillPending.has(s.toolCallId) && !listed.has(s.toolCallId)) subagents.push(s)
+    }
     const state =
       carried?.state ??
       (await serializeRunState({
@@ -535,6 +547,7 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
             awaiting,
             ...(texts ? { stopped: true as const } : {}),
             ...pauseDetailOf(interruptions),
+            ...(subagents.length > 0 ? { subagents } : {}),
           },
         },
       ])),
@@ -1559,7 +1572,12 @@ async function carriedPauseOf(
   timeline: readonly Event[],
   pendingDigest: string,
 ): Promise<
-  { state: SerializedRunState; awaiting?: CoreEventOf<"core.run_paused">["payload"]["awaiting"] } | undefined
+  | {
+      state: SerializedRunState
+      awaiting?: CoreEventOf<"core.run_paused">["payload"]["awaiting"]
+      subagents?: PausedSubagent[]
+    }
+  | undefined
 > {
   let last: Event | undefined
   for (let i = timeline.length - 1; i >= 0; i--) {
@@ -1571,7 +1589,13 @@ async function carriedPauseOf(
   const state = pausedStateOf(last)
   if (state === undefined || state.pendingDigest !== pendingDigest) return undefined
   const awaiting = (last as CoreEventOf<"core.run_paused">).payload.awaiting
-  return awaiting !== undefined ? { state, awaiting } : { state }
+  // subagents 过读侧同一道守卫：不合规的不沿用（照搬会让新的 run_paused 也读不出）
+  const subagents = checkRunPaused(last?.payload)?.subagents
+  return {
+    state,
+    ...(awaiting !== undefined ? { awaiting } : {}),
+    ...(subagents !== undefined ? { subagents } : {}),
+  }
 }
 
 /** 按 pending 顺序合并：重算出的优先；重算没列、上一份暂停列为客户端工具 / 子代理的照搬 */

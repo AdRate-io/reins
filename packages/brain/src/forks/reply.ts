@@ -16,6 +16,7 @@ import {
   type EventSchemaRegistry,
   isEventShell,
   lastRunMarker,
+  type PausedSubagent,
   type PauseReason,
   RUN_MARKER_TYPES,
   runStatusOf,
@@ -44,6 +45,8 @@ export type BranchReply =
       stopped: boolean
       code?: string
       awaiting?: AwaitingCall[]
+      /** 冒泡上来、没在等外部答复的子代理暂停（core `run_paused.subagents`）：分出"分支自己触顶"与"分支的子代理卡住" */
+      subagents?: PausedSubagent[]
       text: string
     }
   /** 还在跑、中断、没有任何 run、读不出最后一条标记 */
@@ -94,6 +97,7 @@ export function branchReplyOf(
         stopped: status.stopped,
         ...(status.code !== undefined ? { code: status.code } : {}),
         ...(Array.isArray(status.awaiting) ? { awaiting: status.awaiting } : {}),
+        ...(status.subagents !== undefined ? { subagents: status.subagents } : {}),
         text,
       }
   }

@@ -65,7 +65,7 @@ async function canDelete(client: PgClient, sessionId: string): Promise<boolean> 
 }
 ```
 
-`paused.awaiting` lists the calls waiting on an answer from outside: an approval (with `requestedAt`, the time the request was written), a client tool (pending — not a promise the client has already received it), or a sub-agent (with its `childSessionId` — query that session for its own status). A user stop sets `stopped: true` and leaves `awaiting` empty. `paused.code` is the pause code, when the pause has one (`reins.budget`, `reins.compact_stalled`, `reins.max_turns`, or your own socket's, such as `acme.credits_exhausted`) — it is what was recorded at the moment of the pause, so a top-up afterwards does not change it. Use `seq` to tell one run's outcome from the next.
+`paused.awaiting` lists the calls waiting on an answer from outside: an approval (with `requestedAt`, the time the request was written), a client tool (pending — not a promise the client has already received it), or a sub-agent that is itself waiting for one of those (with its `childSessionId` — query that session for its own status). `paused.subagents` lists sub-agents that paused for any other reason (aborted, out of budget or turns, paused by a socket), with `childSessionId` and the child's own `reason`, `code` and `note`; such a session can be woken like any other budget / host pause. A user stop sets `stopped: true` and leaves `awaiting` empty. `paused.code` is the pause code, when the pause has one (`reins.budget`, `reins.compact_stalled`, `reins.max_turns`, or your own socket's, such as `acme.credits_exhausted`) — it is what was recorded at the moment of the pause, so a top-up afterwards does not change it. Use `seq` to tell one run's outcome from the next.
 
 "Running" is only known for runs started through `@reinsjs/server`'s handler with a lease registry — `createAgent` with `pgStores` sets that up. `agent.run()`, sub-agent runs and the TanStack adapter take no lease: their outcomes show up, but while they run the session reads as `interrupted` or `unknown`. Other windows where the answer is briefly wrong:
 
@@ -74,7 +74,7 @@ async function canDelete(client: PgClient, sessionId: string): Promise<boolean> 
 - After a process is killed mid-run, the session reads `running` until its lease expires, then `interrupted`.
 - A session forked from the middle of a run inherits the unfinished run and reads `interrupted`.
 - A resume that was already aborted when it started records your approval decisions but no `core.tools_bound`; if the process dies in the single write between those and its `core.run_paused`, the session still reads as the earlier `paused` approval.
-- If a parent run that paused on a sub-agent is resumed and aborted (not stopped) before it starts, the new pause lists no sub-agent: the parent reads `paused` with reason `host` while the child session is still waiting.
+- If a parent run that paused on a sub-agent is resumed and aborted (not stopped) after it started but before it replays that call, the new pause lists the sub-agent in neither `awaiting` nor `subagents`: the parent reads `paused` with reason `host` while the child session is still waiting. (A run already aborted when it starts keeps the earlier pause's entries.) The next wake replays the call and the sub-agent pauses again, which restores the entry.
 - A session whose last run finished before this feature reads `unknown` (there was no end marker yet); one that paused reads `paused` with `awaiting` undefined.
 
 ## Layout and two deliberate choices

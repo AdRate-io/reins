@@ -15,11 +15,12 @@
  * - run 中途 fork 出来的会话继承"未收尾"，判 interrupted；
  * - 起步时已中止的续跑 run 不写 tools_bound 却照写 approval_decision：进程恰好死在它与 run_paused 之间时，
  *   状态仍是上一个 paused(approval)（窗口只有一次 append）；
- * - 子代理冒泡暂停后，下一个父 run 起步即被非停止原因中止：新的 run_paused 里没有子代理那条（父日志查不到 childSessionId），
- *   判 paused(host) 而子会话其实还在等，与"不往父会话上浮子状态"同一边界。
+ * - 子代理冒泡暂停后，下一个父 run 在补跑到这次调用之前被非停止原因中止（起步解析输给中止的除外，那条路径沿用上一份暂停）：
+ *   新的 run_paused 里 awaiting / subagents 都没有子代理那条（父日志查不到 childSessionId），判 paused(host) 而子会话其实还在等，
+ *   与"不往父会话上浮子状态"同一边界；叫醒后补跑这次调用、子 run 再冒泡一次即恢复。
  */
 import type { Event } from "../events/base.js"
-import type { AwaitingCall, CoreEvent } from "../events/core.js"
+import type { AwaitingCall, CoreEvent, PausedSubagent } from "../events/core.js"
 import { createCoreRegistry, type EventSchemaRegistry } from "../events/registry.js"
 import { isModelOutput } from "../replay/replay.js"
 import { checkRunEnded, checkRunPaused } from "./run-marker.js"
@@ -47,7 +48,8 @@ export function lastRunMarker(events: readonly Event[]): Event | undefined {
  * 工具批中途中止后排在后面的调用，中断列表里都没有，但它们可能仍在等审批。
  *
  * 逐个 pending 调用判：有 approval_request 无 approval_decision → approval；否则工具是客户端工具 → client_tool；
- * 否则本次中断里有它的子代理冒泡 → subagent；都不是就不列（没执行、下次补跑）。
+ * 否则本次中断里有它的子代理冒泡、且该子代理在等外部答复（`awaitsExternalAnswer`）→ subagent；都不是就不列（没执行、下次补跑）。
+ * 子代理因中止 / 预算 / Socket 暂停冒泡的不列：叫醒语义与父同因暂停对齐（叫醒即补跑这次调用、续跑子 run），宿主经 `run_paused.subagents` 看它们。
  * 找不到对应事件或工具时只跳过该条、不抛错：一个元数据字段不能把暂停变成崩溃，否则续跑凭据就丢了。
  */
 export function awaitingOf(input: {
@@ -79,7 +81,7 @@ export function awaitingOf(input: {
       continue
     }
     const sub = input.interruptions.find((i) => i.kind === "subagent" && i.toolCallId === toolCallId)
-    if (sub?.kind === "subagent") {
+    if (sub?.kind === "subagent" && awaitsExternalAnswer(sub)) {
       awaiting.push({
         kind: "subagent",
         toolCallId,
@@ -90,6 +92,36 @@ export function awaitingOf(input: {
     }
   }
   return awaiting
+}
+
+/**
+ * 一条中断算不算"在等外部答复"（真源索引，2026-12-12 Staffcraft 建议 2）：要有人（宿主、审批人、客户端）交回东西才走得下去。
+ * - approval / client_tool → true；budget / host → false（与父自己同因暂停一致：叫醒即可续跑）；
+ * - subagent → 子 run 自己的中断里任一条递归为 true 即 true；**中断列表为空（或不是数组）时 true**（fail-closed：宿主自写的工具也能
+ *   返回 `subagentPause`，例如包一个外部 Agent 在等对方回执、给 `interruptions: []`，这类不能被叫醒后重复执行；asTool 冒泡的至少带一条）。
+ * 运行期遇到认不出的 kind 判 true。`awaitingOf` 的 subagent 分支与 ui-agui 中断帧的 `awaitsAnswer` 都调它
+ */
+export function awaitsExternalAnswer(i: Interruption): boolean {
+  switch (i.kind) {
+    case "approval":
+    case "client_tool":
+      return true
+    case "budget":
+    case "host":
+      return false
+    case "subagent":
+      return (
+        !Array.isArray(i.interruptions) ||
+        i.interruptions.length === 0 ||
+        i.interruptions.some(awaitsExternalAnswer)
+      )
+    default: {
+      // 新增 kind 时这里编译期报错，逼着把它归到一边
+      const unknownKind: never = i
+      void unknownKind
+      return true
+    }
+  }
 }
 
 /**
@@ -118,9 +150,15 @@ export type RunStatus =
       awaiting: AwaitingCall[] | undefined
       /**
        * 暂停原因码（AdRate 建议 16）：Socket 暂停时给的，或内置来源的 `reins.*`。没给码的暂停（宿主中止、用户停止、
-       * 审批 / 客户端工具 / 子代理）与老版本写的事件没有这个字段。给人看的 `note` 只在事件里，不进这里
+       * 审批 / 客户端工具 / 子代理）与老版本写的事件没有这个字段。父自己那句给人看的 `note` 只在事件里，不进这里
+       （`subagents[].note` 例外：子会话的说明只能从这里拿到）
        */
       code?: string
+      /**
+       * 冒泡上来、没在等外部答复的子代理暂停（`run_paused.subagents`，2026-12-12）：子会话 id 与子自己的原因 / 原因码。
+       * 只在事件带这个字段时给出；父日志的 tool_call 里没有子会话 id，只读状态的宿主靠它分出"父自己触顶"与"子代理整理卡住"
+       */
+      subagents?: PausedSubagent[]
     }
 
 /**
@@ -158,6 +196,7 @@ export function runStatusOf(input: {
         stopped: p.stopped,
         awaiting: p.awaiting,
         ...(p.code !== undefined ? { code: p.code } : {}),
+        ...(p.subagents !== undefined ? { subagents: p.subagents } : {}),
       }
     }
     case "core.run_ended": {

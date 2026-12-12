@@ -24,7 +24,7 @@ node examples/team/replay.ts examples/team/recordings/<父会话 id>.jsonl
 
 `asTool(agent, { name, description, role, abort, risk })` 与手写版对模型的形状一样，多做对的是手写做不对的两件：
 
-- **审批冒泡。** 专家的 run 暂停（审批 / 预算 / 中止）时，父 run 不落 tool_result、整体 `paused`，宿主拿到 `Interruption(kind=subagent)`（里面是专家的中断与 `childSessionId`）。宿主把结论带 `sessionId: childSessionId` 放进父的 `decisions` 续跑父：父补齐这条 pending 时，`asTool` 凭子会话 id（缺省 `${父 sessionId}:${toolCallId}`，子日志末条是 `run_paused`）续跑专家，专家做完父再拿结果。状态全可序列化，`run.ts` 里 `askAll()` 就是这个流程，换进程一样成立。
+- **审批冒泡。** 专家的 run 暂停（审批 / 预算 / 中止）时，父 run 不落 tool_result、整体 `paused`，宿主拿到 `Interruption(kind=subagent)`（里面是专家的中断与 `childSessionId`）。宿主把结论带 `sessionId: childSessionId` 放进父的 `decisions` 续跑父：父补齐这条 pending 时，`asTool` 凭子会话 id（缺省 `${父 sessionId}:${toolCallId}`，子日志末条是 `run_paused`）续跑专家，专家做完父再拿结果。状态全可序列化，`run.ts` 里 `askAll()` 就是这个流程，换进程一样成立。只有专家在等审批 / 客户端工具时父才算"在等外部答复"（进 `run_paused.awaiting`）；专家因自己的 `budget({ turns, toolCalls })` 触顶或被中止冒泡上来的，父的 awaiting 为空、专家列在 `run_paused.subagents`，宿主不用交结论，直接再起父 run（或 `submit` 带 `wake: "always"`）即续跑专家，专家拿一份新的单次 run 预算。
 - **预算合算。** 专家的每次模型请求经 `ctx.spend` 记到父 run 的 `tokensSpent`，`lead` 的 budget 模块按总账拦；父自己的 `budget_usage` 不掺子用量。
 
 ## 手写一个子代理工具要做对的五件事（对照版 `subagent-tool.handwritten.ts`）

@@ -18,7 +18,7 @@
  * SSE 的 `id:`（= seq）只挂在一个时间线事件翻出的最后一帧上，这样 Last-Event-ID 永远指向已完整送达的事件。
  */
 import type { Event, LoweringDelta, RunResult } from "@reinsjs/core"
-import { uuidv7 } from "@reinsjs/core"
+import { awaitsExternalAnswer, uuidv7 } from "@reinsjs/core"
 import type { SseFrame, StreamEncoder, StreamEncoderFactory, StreamItem } from "@reinsjs/server"
 import { mapEvent } from "./map-event.js"
 import type { AguiEvent, AguiInterrupt } from "./types.js"
@@ -65,7 +65,9 @@ function interruptsOf(result: Extract<RunResult, { status: "paused" }>): AguiInt
           metadata: { call: i.call },
         }
       case "subagent":
-        // 子代理冒泡（§10.1）：子的中断嵌在 metadata 里，前端给子的审批答复时把 childSessionId 放进 decisions[].sessionId
+        // 子代理冒泡（§10.1）：子的中断嵌在 metadata 里，前端给子的审批答复时把 childSessionId 放进 decisions[].sessionId。
+        // awaitsAnswer 与 run_paused.awaiting 同一口径（core awaitsExternalAnswer）：true 才需要出答复卡（子或更深一层在等审批 /
+        // 客户端工具）；false 是中止连带、子的预算 / 轮数 / Socket 暂停，叫醒即续跑，前端不用自己递归判断
         return {
           id: i.toolCallId,
           reason: "subagent",
@@ -75,6 +77,7 @@ function interruptsOf(result: Extract<RunResult, { status: "paused" }>): AguiInt
             call: i.call,
             childSessionId: i.childSessionId,
             childReason: i.reason,
+            awaitsAnswer: awaitsExternalAnswer(i),
             interruptions: i.interruptions,
             state: i.state,
           },

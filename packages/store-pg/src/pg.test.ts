@@ -5,6 +5,7 @@ import {
   type CoreEventType,
   createCoreEvent,
   createCoreRegistry,
+  defineTool,
   type Event,
   InMemoryEventLog,
   InMemoryMemoryStore,
@@ -12,9 +13,11 @@ import {
   RUN_MARKER_TYPES,
   runLoop,
   type Stores,
+  subagentPause,
 } from "@reinsjs/core"
 import {
   blobStoreConformance,
+  callTool,
   collect,
   eventLogConformance,
   makeEvents,
@@ -293,6 +296,62 @@ for (const backend of backends) {
           ["coded", "core.run_paused"],
         )
         expect(row.rows[0]).toMatchObject({ note: "credits ran out", code: "acme.credits_exhausted" })
+      })
+
+      it("子代理因预算冒泡：过库后 pgRunStates 带出 subagents（awaiting 为空）；subagents 形状不合规判 unknown（Staffcraft 建议 2）", async () => {
+        const stores = await fresh()
+        const delegate = defineTool<Record<string, never>>({
+          name: "ask_expert",
+          description: "",
+          inputSchema: {},
+          replayable: true,
+          execute: () =>
+            subagentPause({
+              childSessionId: "lead:p1",
+              reason: "budget",
+              interruptions: [{ kind: "budget", note: "stalled", code: "reins.compact_stalled" }],
+              state: {
+                v: 1,
+                sessionId: "lead:p1",
+                lastSeq: 1,
+                pendingToolCallIds: [],
+                pendingDigest: "d",
+                configHash: "h",
+              },
+            }),
+        })
+        for await (const _ of runLoop({
+          sessionId: "lead",
+          log: stores.log,
+          lowering: new ScriptedLowering([{ drafts: [callTool("p1", "ask_expert", {})] }]),
+          model: { provider: "scripted", id: "scripted" },
+          tools: [delegate],
+          input: "hi",
+        })) {
+          // 跑到暂停
+        }
+        const states = await pgRunStates(backend.client, ["lead", "bad"])
+        expect(states.get("lead")).toMatchObject({
+          state: "paused",
+          reason: "budget",
+          awaiting: [],
+          subagents: [
+            {
+              toolCallId: "p1",
+              childSessionId: "lead:p1",
+              reason: "budget",
+              code: "reins.compact_stalled",
+              note: "stalled",
+            },
+          ],
+        })
+        await stores.log.append([
+          mkEvent("bad", 1, "core.run_paused", {
+            reason: "host",
+            subagents: [{ toolCallId: "p1", reason: "host" }],
+          } as unknown as CoreEventPayloads["core.run_paused"]),
+        ])
+        expect((await pgRunStates(backend.client, ["bad"])).get("bad")).toEqual({ state: "unknown" })
       })
 
       it("旧行二次编码（库里存成 JSON 字符串标量）照样读得出", async () => {

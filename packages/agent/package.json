@@ -42,6 +42,9 @@
     "@reinsjs/server": "workspace:*",
     "@reinsjs/ui-agui": "workspace:*"
   },
+  "devDependencies": {
+    "@reinsjs/brain": "workspace:*"
+  },
   "engines": {
     "node": ">=22"
   }

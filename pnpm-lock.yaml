@@ -170,6 +170,10 @@ importers:
       '@reinsjs/ui-agui':
         specifier: workspace:*
         version: link:../ui-agui
+    devDependencies:
+      '@reinsjs/brain':
+        specifier: workspace:*
+        version: link:../brain
 
   packages/brain:
     dependencies:

@@ -594,8 +594,52 @@ describe("run 结束的三种翻译", () => {
             metadata: {
               childSessionId: "s1:c3",
               childReason: "approval",
+              awaitsAnswer: true,
               interruptions: [{ kind: "approval", toolCallId: "k1" }],
             },
+          },
+        ],
+      },
+    })
+    assertValidAgui(frames)
+  })
+
+  it("子代理因预算冒泡：metadata.awaitsAnswer 为 false（不用出答复卡，叫醒即续跑；与 run_paused.awaiting 同一口径）", () => {
+    const state = {
+      v: 1 as const,
+      sessionId: "s1",
+      lastSeq: 5,
+      pendingToolCallIds: ["c3"],
+      configHash: "h",
+      pendingDigest: "d",
+    }
+    const paused: RunResult = {
+      status: "paused",
+      sessionId: "s1",
+      lastSeq: 5,
+      reason: "budget",
+      interruptions: [
+        {
+          kind: "subagent",
+          toolCallId: "c3",
+          call: { toolCallId: "c3", name: "ask_expert", args: { task: "t" } },
+          childSessionId: "s1:c3",
+          reason: "budget",
+          interruptions: [{ kind: "budget", note: "turns", code: "reins.max_turns" }],
+          state: { ...state, sessionId: "s1:c3", pendingToolCallIds: [] },
+        },
+      ],
+      state,
+    }
+    const frames = feed([start, { kind: "result", result: paused }])
+    expect(data(frames)[1]).toMatchObject({
+      outcome: {
+        type: "interrupt",
+        interrupts: [
+          {
+            id: "c3",
+            reason: "subagent",
+            metadata: { childSessionId: "s1:c3", childReason: "budget", awaitsAnswer: false },
           },
         ],
       },

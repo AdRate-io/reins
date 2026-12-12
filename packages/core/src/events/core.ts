@@ -235,6 +235,24 @@ export interface RunPausedPayload {
   awaiting?: AwaitingCall[]
   /** 这次暂停是停止（RunStop：用户停止或宿主收尾遗留调用）造成的，与断线中止、丢租约中止（同为 reason host）区分。可选字段，不升版本 */
   stopped?: true
+  /**
+   * 冒泡上来、却**不在**等外部答复的子代理暂停（2026-12-12，Staffcraft 建议 2）：父中止连带、子的预算 / 轮数 / Socket 暂停。
+   * 它们不进 `awaiting`（叫醒即续跑子 run），宿主靠这里找到子会话、看清子自己为什么停（如 `reins.compact_stalled`）。
+   * 只在非空时写；可选字段，不升版本
+   */
+  subagents?: PausedSubagent[]
+}
+
+/**
+ * 一次暂停里冒泡上来、没在等外部答复的子代理暂停（`run_paused.subagents` 的一项）。
+ * `reason` 是子 run 的暂停原因；`code` / `note` 取子 run 自己那条 budget / host 中断（嵌套时逐层往里找第一条，`subagentPauseDetailOf`）
+ */
+export interface PausedSubagent {
+  toolCallId: string
+  childSessionId: string
+  reason: PauseReason
+  code?: string
+  note?: string
 }
 
 /**
@@ -242,7 +260,8 @@ export interface RunPausedPayload {
  * - approval：有 approval_request、还没有 approval_decision；`requestedAt` 是那条请求的 `at`（每个调用只写一次，跨 run 不变）；
  * - client_tool：pending 且是客户端工具（`isClientTool`），等宿主回填 tool_result。只说"在等"，不保证已下发：
  *   工具批中途被非停止原因中止时，排在后面的客户端调用宿主还没收到，续跑时循环才会再发出；
- * - subagent：本次 run 里子代理暂停冒泡，按 `childSessionId` 再查子会话的状态。
+ * - subagent：本次 run 里子代理暂停冒泡、且子代理（或更深一层）自己在等审批 / 客户端工具（`awaitsExternalAnswer`），
+ *   按 `childSessionId` 再查子会话的状态。子代理因中止 / 预算 / Socket 暂停冒泡的不在这里，在 `run_paused.subagents`。
  */
 export type AwaitingCall =
   | { kind: "approval"; toolCallId: string; name: string; requestedAt: number }

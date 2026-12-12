@@ -362,7 +362,10 @@ export type Interruption =
 /**
  * 子代理即工具（§10.1，`asTool`）的暂停冒泡：工具里跑的子 run 暂停了，父 run 不落这条 tool_result（调用留作 pending），
  * 而是整体暂停并把子的中断带给宿主。宿主处理子的审批时，结论带 `sessionId: childSessionId` 放进父的 `decisions` 续跑父 run，
- * 父续跑补齐这条 pending 时工具再续跑子 run。子 run 任何原因的暂停（approval / budget / host）都冒泡，父的 reason 综合取最需要人的那个
+ * 父续跑补齐这条 pending 时工具再续跑子 run。子 run 任何原因的暂停（approval / budget / host）都冒泡，父的 reason 综合取最需要人的那个。
+ * 只有子（或更深一层）在等审批 / 客户端工具时（`awaitsExternalAnswer`）这次调用才进父 `run_paused.awaiting`；中止连带、预算 / 轮数 /
+ * Socket 暂停冒泡的与父同因暂停一样可被叫醒（叫醒即补跑、续跑子 run），宿主经 `run_paused.subagents` 看子会话与子的原因。
+ * 宿主自写的工具返回 `subagentPause` 时 `interruptions: []` 按在等外部答复对待（fail-closed）
  */
 export interface SubagentInterruption {
   kind: "subagent"

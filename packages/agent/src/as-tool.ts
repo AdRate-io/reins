@@ -4,7 +4,9 @@
  * 要不要叫这个专家、叫它做什么、结果信不信，都是父模型在判断（宪法一）；库不做编排器，只把"手写容易做错的两件事"做对：
  * - **审批冒泡**：子 run 暂停（审批 / 预算 / 中止）时不把状态当 isError 交给父模型，而是返回 `subagentPause`——父 run 不落这条
  *   tool_result、整体 paused，宿主拿到 `Interruption(kind=subagent)`，处理子的审批后续跑父 run；父续跑补齐这条 pending 调用时，
- *   本工具凭 childSessionId 续跑子 run。状态全部可序列化，换进程成立。
+ *   本工具凭 childSessionId 续跑子 run。状态全部可序列化，换进程成立。审批 / 预算 / 中止都冒泡，但只有等外部答复的（子或更深一层在等
+ *   审批 / 客户端工具）才进父的 `run_paused.awaiting`；其余与父同因暂停一样，submit 叫醒即补跑这次调用、续跑子 run（子拿一份新的 run 预算），
+ *   子会话与子的原因在父 `run_paused.subagents`（2026-12-12，Staffcraft 建议 2）。
  * - **预算合算**：子 run 的每条 budget_usage 经 `ctx.spend` 计入父 run 的 tokensSpent，父的 budget 模块按总账拦。
  * 其余三件与手写范式（examples/team/subagent-tool.handwritten.ts）一致：中止传递由使用者自决（abort）、principal 原样下传、
  * childSessionId 写进结果 JSON（模型可见，回放顺着它找子会话）。

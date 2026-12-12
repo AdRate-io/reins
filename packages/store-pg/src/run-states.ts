@@ -27,7 +27,8 @@ export const PG_RUN_STATES_MAX = 500
  * - 进程被杀：要等租约到期才显示 interrupted；
  * - run 中途 fork 出来的会话继承"未收尾"，判 interrupted；
  * - 起步时已中止的续跑 run 若恰好死在 approval_decision 与 run_paused 之间，仍显示上一个 paused(approval)；
- * - 子代理冒泡暂停后下一个父 run 起步即被中止（非停止）：判 paused(host)、awaiting 里没有子代理，子会话其实还在等。
+ * - 子代理冒泡暂停后下一个父 run 在补跑到这次调用之前被中止（非停止）：判 paused(host)、awaiting / subagents 里都没有子代理，
+ *   子会话其实还在等；叫醒后补跑、子代理再冒泡一次即恢复。
  *
  * 删除会话前的"运行中拒绝"（建议 11）：`(await pgRunStates(client, [id])).get(id)?.state === "running"`。
  */

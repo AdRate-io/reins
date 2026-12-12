@@ -6,5 +6,10 @@
     "composite": true
   },
   "include": ["src"],
-  "references": [{ "path": "../core" }, { "path": "../server" }, { "path": "../ui-agui" }]
+  "references": [
+    { "path": "../core" },
+    { "path": "../brain" },
+    { "path": "../server" },
+    { "path": "../ui-agui" }
+  ]
 }
