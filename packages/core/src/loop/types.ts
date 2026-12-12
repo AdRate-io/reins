@@ -258,6 +258,14 @@ export interface ToolBatch {
    * 本 run 直接收尾那批（回填收尾批，runLoop 起步那一轮）。两种都为 true
    */
   readonly resumed: boolean
+  /**
+   * 本批开始之后落日志的全部事件，**不含模型输出本身**（BUG-261212-6），按 seq、随落随更：tool_result、approval_request、
+   * tool_started、"没执行"收尾回执，以及 Socket 经 `emit` 留下、随后落盘的痕（pin、memory_op、core.error）。
+   * `TurnContext.events` / `timeline` 是轮初快照，看不到同批前面刚写的东西；要"截至此刻"就拼上它（pins 判取代、handoff 轮末定稿）。
+   * "本批开始"：模型轮是模型输出收完时（之前 beforeModel 注入的说明已在 `events` 里，不重复）；补跑批、回填收尾批是执行 / 收尾之前。
+   * beforeModel 时恒为空
+   */
+  readonly events: readonly Event[]
 }
 
 /**

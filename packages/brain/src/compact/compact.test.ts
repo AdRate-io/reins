@@ -1107,6 +1107,25 @@ describe("compact：到线请模型整理（OPT-261030-3 / OPT-261031-1）", () 
     expect(compactionsOf(await all(log)).map((c) => c.payload.decidedBy)).toEqual(["forced"])
   })
 
+  it("同批两次整理的 decidedBy 都按轮初时间线判（BUG-261212-6 回归守护：timelineSoFar 不含 batch.events）", async () => {
+    const log = new InMemoryEventLog()
+    const lowering = new ScriptedLowering(
+      [
+        {
+          drafts: [
+            doCompact("k1", { summary: "S1", keep: [] }),
+            doCompact("k2", { summary: "S2", keep: [] }),
+          ],
+        },
+        { drafts: [say("完")] },
+      ],
+      caps,
+    )
+    await drain(runLoop(config(lowering, log, { ...window, sockets: [compact({ force: { at: 0.05 } })] })))
+    // 两次都是看到请求说明之后照做的：第二次若把同批第一次整理算进"截至此刻"，就会被误记成模型自己挑的时机
+    expect(compactionsOf(await all(log)).map((c) => c.payload.decidedBy)).toEqual(["forced", "forced"])
+  })
+
   it("同段只请一次：用量一直在软线之上、没到触发线，后面的轮不再追加", async () => {
     const log = new InMemoryEventLog()
     const lowering = new ScriptedLowering([...work(2), { drafts: [say("完")] }], caps)

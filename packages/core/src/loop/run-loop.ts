@@ -37,6 +37,7 @@ import { type LoweringOutcome, type LoweringStreamContext, lossesOf } from "../l
 import { estimateTotal, roughTokenEstimate } from "../projection/estimate.js"
 import { isModelInvisibleByDefault } from "../projection/filter.js"
 import { project, resolveReserveTokens } from "../projection/project.js"
+import { isModelOutput } from "../replay/replay.js"
 import { readTimeline } from "../store/read-timeline.js"
 import { toolBatchOf } from "./batch.js"
 import { handoffOpeningDrafts } from "./handoff.js"
@@ -414,6 +415,15 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
     return id
   }
 
+  /**
+   * 挂上的当前批（BUG-261212-6）：挂上后，下面的 append 每落一批就把其中不是模型输出的事件推进它的 `events`。
+   * 推进点必须在这一层：pins 的 pin 经 executeToolCalls 的 settle → flush 落盘，走的是这里，只包 executeToolCalls 那层会漏掉。
+   * 挂上：模型轮在模型输出收完时（R7 收尾 append 之前）；补跑批在 executeToolCalls 之前、回填收尾批在 endTurn 之前。
+   * 不在 batch 对象创建时就挂——那会把 beforeModel 注入的宿主 pin 收进来，它们已在 ctx.events 里，handoff 会带两份。
+   * 摘下：endTurn 问完 onTurnEnd 之后、每次迭代开头，以及 pause() / fail()（该轮的提前返回都经这两处）
+   */
+  let liveBatch: MutableToolBatch | undefined
+
   // ---- 基础动作：草稿 → 事件 → append。seq 只在这里分配 ----
   const append = async (drafts: readonly EventDraft[]): Promise<Event[]> => {
     if (drafts.length === 0) return []
@@ -424,6 +434,7 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
     await log.append(events)
     lastSeq += events.length
     for (const d of drafts) preIds.delete(d)
+    if (liveBatch !== undefined) for (const e of events) if (!isModelOutput(e)) liveBatch.events.push(e)
     return events
   }
 
@@ -470,6 +481,8 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
     requested: PauseReason,
     requestedInterruptions: Interruption[],
   ): Promise<{ events: Event[]; result: RunResult }> => {
+    // 暂停即本 run 收尾：当前批到此摘下（R8），收尾结果与 run_paused 不算批里的活动
+    liveBatch = undefined
     const stopped = isStopped(cfg.signal)
     const texts = stopped ? stopTextsOf(cfg.signal?.reason) : undefined
     const reason: PauseReason = texts ? "host" : requested
@@ -543,6 +556,8 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
     payload: ErrorPayload,
     settle: readonly EventDraft[] = [],
   ): Promise<{ events: Event[]; result: RunResult }> => {
+    // 以 error 收尾：当前批到此摘下（R8），与 pause() 同
+    liveBatch = undefined
     const events = await append([
       ...settle,
       { type: "core.error", actor: "system", payload },
@@ -695,6 +710,8 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
       yield* events
       return result
     }
+    // 上一轮的批到此一定已摘下（endTurn 里摘）；这里再清一次，防新增的 continue 出口漏摘、把本轮投影与注入收进上一批
+    liveBatch = undefined
     const turnStartedAt = now()
     let timeline: readonly Event[] = await readTimeline(log, sessionId, { registry })
     /** 本迭代是不是回填收尾轮的候选：只看第一次迭代，用过即清（真正进收尾还要此刻 pending 为空，见下方补跑段的 else） */
@@ -814,7 +831,7 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
 
     const emitted: EventDraft[] = []
     // 本批工具活动：同一个对象随落随更，Socket 经 ctx.batch 只读
-    const batch: MutableToolBatch = { calls: [], results: [], held: [], resumed: false }
+    const batch: MutableToolBatch = { calls: [], results: [], held: [], resumed: false, events: [] }
     const ctx: TurnContext = {
       session: { id: sessionId, turn: turns + 1 },
       ...(cfg.principal ? { principal: cfg.principal } : {}),
@@ -853,6 +870,8 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
       batch.calls.push(...located.calls)
       batch.results.push(...located.results)
       batch.resumed = true
+      // 补跑批从这里开始（R8）：此后落盘的结果、started、Socket 留痕进 batch.events
+      liveBatch = batch
       const settled = yield* executeToolCalls(ctx, pending, timeline, {
         cfg,
         sockets,
@@ -900,7 +919,9 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
         yield* events
         return result
       }
-      // 有新用户消息时由各 Socket 自己判（stopAfter 见批后有 user_message 不收尾，handoff 的意图作废），core 不预判
+      // 有新用户消息时由各 Socket 自己判（stopAfter 见批后有 user_message 不收尾，handoff 的意图作废），core 不预判。
+      // 回填收尾批从这里开始（R8）：本迭代不执行工具，onTurnEnd 时 batch.events 为空（回填的结果属于起步 input，不在批里）
+      liveBatch = batch
       const ended = yield* endTurn(ctx, "continue", flush)
       if (ended) return ended
       continue
@@ -1151,6 +1172,10 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
     if (!outcome)
       throw new Error("runLoop internal error: the model call produced neither an outcome nor a failure")
 
+    // 模型输出到此收完：本批从这里开始（R8），挂在 R7 收尾 append 之前——触顶 / 中止时压着那条的回执要进 batch.events。
+    // 重试前记的 core.error 与 beforeModel 注入都在此之前，不算批里的活动
+    liveBatch = batch
+
     // ---- 压着的调用按结局落盘（BUG-261212-3），都在 afterModel 之前 ----
     // 正常结局（toolUse / stop 等）已在流循环里单独落；到这里还压着的只有 length 与 aborted，与它的"没执行"回执同一次 append。
     // 这次写失败照旧抛出生成器（不在 try 里）：调用与回执同批，要么都在要么都不在，没有 pending 留给下一个 run。
@@ -1298,6 +1323,8 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
         break
       }
     }
+    // 本批到此结束（R8）：onTurnEnd 已问完，之后的留痕、交接、终结事件不算批里的活动
+    liveBatch = undefined
     yield* await flush()
 
     if (decision === "continue") return undefined
@@ -1593,6 +1620,8 @@ interface MutableToolBatch {
   results: ToolResultEvent[]
   held: string[]
   resumed: boolean
+  /** 只由 runLoop 外层 append 在挂上期间推进（liveBatch），别处不写 */
+  events: Event[]
 }
 
 interface ExecuteSummary {

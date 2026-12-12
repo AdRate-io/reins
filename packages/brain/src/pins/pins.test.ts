@@ -313,6 +313,62 @@ describe("pins × runLoop：模型的 pin 工具", () => {
   })
 })
 
+describe("pins：同批写下的 pin 对后续调用可见（BUG-261212-6）", () => {
+  it("同批两次替换 v1（→ v2、→ v3）：第二次报已被取代、不写；整理后只剩 v2", async () => {
+    const log = new InMemoryEventLog()
+    const lowering = new ScriptedLowering([
+      { drafts: [doPin("p1", { text: "limit v1" })] },
+      {
+        drafts: [
+          doPin("p2", { text: "limit v2", replaces: "limit v1" }),
+          doPin("p3", { text: "limit v3", replaces: "limit v1" }),
+        ],
+      },
+      { drafts: [callTool("k1", "compact", { summary: "Working on limits.", keep: [] })] },
+      { drafts: [say("继续")] },
+    ])
+    const sockets = [pins({ pins: ["Never touch the production database."] }), compact()]
+    await drain(runLoop(config(lowering, log, { sockets })))
+    const logged = await all(log)
+    const r3 = resultOf(logged, "p3")
+    expect(r3.payload.isError).toBe(true)
+    expect(textOf(r3)).toMatch(/already been replaced/)
+    const modelNotes = notesOf(logged).filter((n) => n.actor === "model")
+    expect(modelNotes.map((n) => n.payload.text)).toEqual(["limit v1", "limit v2"])
+    const c = logged.find((e): e is Compaction => e.type === "core.compaction") as Compaction
+    expect(c.payload.pinsKept).toContain(modelNotes[1]?.id)
+    expect(c.payload.pinsKept).not.toContain(modelNotes[0]?.id)
+    expect(notesOf(lowering.requests[3]?.events ?? []).map((n) => n.payload.text)).toEqual([
+      "Never touch the production database.",
+      "limit v2",
+    ])
+  })
+
+  it("同批：再钉同文判重；替换同批刚钉的那条正常取代它", async () => {
+    const log = new InMemoryEventLog()
+    const lowering = new ScriptedLowering([
+      {
+        drafts: [
+          doPin("p1", { text: "A" }),
+          doPin("p2", { text: "A" }),
+          doPin("p3", { text: "B", replaces: "A" }),
+          doPin("p4", { text: "C", replaces: "B" }),
+        ],
+      },
+      { drafts: [say("好")] },
+    ])
+    await drain(runLoop(config(lowering, log)))
+    const logged = await all(log)
+    expect(textOf(resultOf(logged, "p2"))).toBe("Already pinned; nothing changed.")
+    expect(textOf(resultOf(logged, "p3"))).toMatch(/replacing the earlier note/)
+    expect(textOf(resultOf(logged, "p4"))).toMatch(/replacing the earlier note/)
+    const modelNotes = notesOf(logged).filter((n) => n.actor === "model")
+    expect(modelNotes.map((n) => n.payload.text)).toEqual(["A", "B", "C"])
+    expect(modelNotes[1]?.payload.supersedes).toEqual([modelNotes[0]?.id])
+    expect(modelNotes[2]?.payload.supersedes).toEqual([modelNotes[1]?.id])
+  })
+})
+
 describe("pins × compact：幸存契约端到端", () => {
   it("整理后 pinsKept 记下宿主 pin 与模型现行 pin，不记被取代的；下一轮视图：摘要 → 幸存者 → 本轮", async () => {
     const log = new InMemoryEventLog()
@@ -467,7 +523,7 @@ describe("pins：构造与纯函数", () => {
       events: [],
       timeline: [],
       log: new InMemoryEventLog(),
-      batch: { calls: [], results: [], held: [], resumed: false },
+      batch: { calls: [], results: [], held: [], resumed: false, events: [] },
       tools: [],
       model: MODEL,
       capabilities: {

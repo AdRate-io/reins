@@ -3,6 +3,7 @@ import {
   type CoreEventOf,
   defineTool,
   type Event,
+  type EventDraft,
   InMemoryEventLog,
   type LoopConfig,
   type RunResult,
@@ -10,12 +11,19 @@ import {
   resolveSocketContributions,
   runLoop,
   type Socket,
+  type TurnContext,
 } from "@reinsjs/core"
 import { callTool, ScriptedLowering, say, think } from "@reinsjs/core/testing"
 import { describe, expect, it } from "vitest"
 import { compact } from "../compact/index.js"
 import { pins } from "../pins/index.js"
-import { composeHandoffNote, handoff, parseHandoffArgs, unfinishedHandoffArgs } from "./handoff.js"
+import {
+  carriedPins,
+  composeHandoffNote,
+  handoff,
+  parseHandoffArgs,
+  unfinishedHandoffArgs,
+} from "./handoff.js"
 import { HANDOFF_RULES } from "./rules.js"
 
 const MODEL = { provider: "scripted", id: "scripted" }
@@ -139,7 +147,10 @@ describe("handoff × runLoop", () => {
     const receipt = resultOf(old, "h1")
     expect(receipt.payload.isError).toBe(false)
     expect(textOf(receipt)).toContain("Handoff scheduled")
-    expect(textOf(receipt)).toContain("3 next steps, 0 pinned notes, the message to act on")
+    // 回执不报 pin 条数（BUG-261212-6）：带走哪些在轮末才定，同批后面的调用还可能写 pin
+    expect(textOf(receipt)).toContain(
+      "3 next steps, the pinned notes still in effect at the end of this turn, the message to act on",
+    )
 
     const ho = old.at(-2) as Handoff
     expect(ho.actor).toBe("model")
@@ -231,7 +242,7 @@ describe("handoff × runLoop", () => {
     const { result } = await drain(runLoop(config(lowering, log, { sockets })))
     if (result.status !== "handoff") throw new Error(result.status)
     const receipt = resultOf(await all(log), "h1")
-    expect(textOf(receipt)).toContain("2 pinned notes")
+    expect(textOf(receipt)).toContain("the pinned notes still in effect at the end of this turn")
 
     const fresh = await all(log, result.toSessionId)
     expect(fresh.map((e) => [e.seq, e.type, e.actor])).toEqual([
@@ -297,7 +308,7 @@ describe("handoff × runLoop", () => {
       runLoop(config(new ScriptedLowering([{ drafts: [doHandoff("h1", ARGS)] }]), log, { sockets })),
     )
     if (result.status !== "handoff") throw new Error(result.status)
-    expect(textOf(resultOf(await all(log), "h1"))).toContain("1 pinned note")
+    expect(textOf(resultOf(await all(log), "h1"))).toContain("the pinned notes still in effect")
     const carried = (await all(log, result.toSessionId)).filter(
       (e): e is Note => e.type === "core.system_note" && e.payload.kind === "pin",
     )
@@ -324,6 +335,10 @@ describe("handoff × runLoop", () => {
     )
     if (result.status !== "handoff") throw new Error(result.status)
     expect(types(await all(log, result.toSessionId))).toEqual(["system_note", "user_message"])
+    // 不带 pin 时回执也不提 pin
+    const receipt = textOf(resultOf(await all(log), "h1"))
+    expect(receipt).not.toContain("pinned")
+    expect(receipt).toContain("3 next steps, the message to act on")
   })
 
   it("同轮其他工具照常执行，交接在轮末；同轮第二次 handoff 报错且只交接一次", async () => {
@@ -518,5 +533,102 @@ describe("handoff × 审批同轮（R2）", () => {
       },
     ]
     expect(unfinishedHandoffArgs(withUserMessage)).toBeUndefined()
+  })
+})
+
+describe("handoff × 同批 pin（BUG-261212-6）：带走的是轮末仍生效的 pin", () => {
+  const pinsIn = (events: readonly Event[]) =>
+    events.filter((e): e is Note => e.type === "core.system_note" && (e as Note).payload.kind === "pin")
+  /** 新会话开场里的 pin 文字，按顺序 */
+  const carriedTexts = async (log: InMemoryEventLog, to: string) =>
+    pinsIn(await all(log, to)).map((n) => n.payload.text)
+
+  it("同批先替换 pin 再 handoff：新会话带新的 v2，不带被取代的 v1", async () => {
+    const log = new InMemoryEventLog()
+    const lowering = new ScriptedLowering([
+      { drafts: [callTool("p1", "pin", { text: "limit v1" })] },
+      {
+        drafts: [callTool("p2", "pin", { text: "limit v2", replaces: "limit v1" }), doHandoff("h1", ARGS)],
+      },
+    ])
+    const { result } = await drain(runLoop(config(lowering, log, { sockets: [handoff(), pins()] })))
+    if (result.status !== "handoff") throw new Error(result.status)
+    expect(await carriedTexts(log, result.toSessionId)).toEqual(["limit v2"])
+  })
+
+  it("handoff 在前、替换 pin 在后（同批）：也带 v2——意图在轮末才算", async () => {
+    const log = new InMemoryEventLog()
+    const lowering = new ScriptedLowering([
+      { drafts: [callTool("p1", "pin", { text: "limit v1" })] },
+      {
+        drafts: [doHandoff("h1", ARGS), callTool("p2", "pin", { text: "limit v2", replaces: "limit v1" })],
+      },
+    ])
+    const { result } = await drain(runLoop(config(lowering, log, { sockets: [handoff(), pins()] })))
+    if (result.status !== "handoff") throw new Error(result.status)
+    expect(textOf(resultOf(await all(log), "p2"))).toMatch(/replacing the earlier note/)
+    expect(await carriedTexts(log, result.toSessionId)).toEqual(["limit v2"])
+  })
+
+  it("beforeModel 注入的宿主 pin + 同批新钉的 pin + handoff：新会话里各只有一份", async () => {
+    const log = new InMemoryEventLog()
+    const lowering = new ScriptedLowering([
+      { drafts: [callTool("p1", "pin", { text: "limit v1" }), doHandoff("h1", ARGS)] },
+    ])
+    const sockets = [handoff(), pins({ pins: ["Never touch the production database."] })]
+    const { result } = await drain(runLoop(config(lowering, log, { sockets })))
+    if (result.status !== "handoff") throw new Error(result.status)
+    expect(await carriedTexts(log, result.toSessionId)).toEqual([
+      "Never touch the production database.",
+      "limit v1",
+    ])
+  })
+
+  it("宿主抽取式 pin 当轮刚变 + handoff：只带新的那条（取代集合含本轮注入的宿主 pin）", async () => {
+    const log = new InMemoryEventLog()
+    const lowering = new ScriptedLowering([
+      { drafts: [callTool("c1", "add", { a: 1, b: 2 })] },
+      { drafts: [doHandoff("h1", ARGS)] },
+    ])
+    const sockets = [
+      handoff(),
+      pins({ tool: false, pins: [{ name: "rule", extract: (ctx) => `rule v${ctx.session.turn}` }] }),
+    ]
+    const { result } = await drain(runLoop(config(lowering, log, { sockets })))
+    if (result.status !== "handoff") throw new Error(result.status)
+    // 第二轮的视图里新旧两条都在（旧的要到下次整理才不幸存）；v2 取代 v1 的说明是本轮注入的，不在轮初快照里
+    expect(pinsIn(lowering.requests[1]?.events ?? []).map((n) => n.payload.text)).toEqual([
+      "rule v1",
+      "rule v2",
+    ])
+    expect(await carriedTexts(log, result.toSessionId)).toEqual(["rule v2"])
+  })
+
+  it("carriedPins(ctx, extra)：extra 里的 pin 接在视图之后、按 id 去重，extra 里的取代说明生效；缺省不传只看视图", () => {
+    const note = (id: string, seq: number, text: string, supersedes?: string[]): Note =>
+      ({
+        id,
+        seq,
+        at: 1_800_000_000_000,
+        sessionId: SESSION,
+        type: "core.system_note",
+        schemaVersion: 1,
+        actor: "model",
+        trust: "model",
+        payload: {
+          kind: "pin",
+          text,
+          meta: { pin: { source: "model" } },
+          ...(supersedes ? { supersedes } : {}),
+        },
+      }) as Note
+    const v1 = note("a", 2, "v1")
+    const other = note("b", 3, "other")
+    const v2 = note("c", 5, "v2", ["a"])
+    const ctx = { timeline: [v1, other], events: [v1, other] } as unknown as TurnContext
+    const texts = (drafts: readonly EventDraft[]) => drafts.map((d) => (d.payload as Note["payload"]).text)
+    expect(texts(carriedPins(ctx))).toEqual(["v1", "other"])
+    // other 同时出现在视图与 extra（填法不同的循环兜底）：只带一份；v2 取代 v1
+    expect(texts(carriedPins(ctx, [other, v2]))).toEqual(["other", "v2"])
   })
 })

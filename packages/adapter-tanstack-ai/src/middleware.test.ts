@@ -663,6 +663,43 @@ describe("reinsMiddleware：脑子模块", () => {
     expect(f.events.every((e) => e.sessionId === SESSION)).toBe(true)
     expect(f.adapter.calls).toHaveLength(1)
   })
+
+  it("handoff × 同批 pin（BUG-261212-6）：同批替换 pin 再交接，新会话带 v2；beforeModel 注入的宿主 pin 只带一份", async () => {
+    const handoffs: [string, string][] = []
+    const seen: string[][] = []
+    const recorder: Socket = {
+      onTurnEnd: (ctx) => {
+        seen.push(ctx.batch.events.map((e) => e.type.replace("core.", "")))
+        return undefined
+      },
+    }
+    const f = fixture(
+      [
+        { blocks: [callTool("p1", "pin", { text: "limit v1" })] },
+        {
+          blocks: [
+            callTool("p2", "pin", { text: "limit v2", replaces: "limit v1" }),
+            callTool("h1", "handoff", { summary: "交接", nextSteps: ["继续"], triggerMessage: "接着" }),
+          ],
+        },
+        { blocks: [say("never")] },
+      ],
+      [recorder, handoff(), pins({ pins: ["Never touch the production database."] })],
+      { onHandoff: (a, b) => void handoffs.push([a, b]) },
+    )
+    await f.run({ messages: [user("改上限")] })
+    const to = handoffs[0]?.[1] ?? ""
+    const opened = await all(f.log, to)
+    expect(
+      opened
+        .filter((e): e is CoreEventOf<"core.system_note"> => e.type === "core.system_note")
+        .filter((n) => n.payload.kind === "pin")
+        .map((n) => n.payload.text),
+    ).toEqual(["Never touch the production database.", "limit v2"])
+    // 批从模型输出收完才开始：流式期间的 budget_usage 与 beforeModel 注入的宿主 pin 都不在 batch.events 里
+    expect(seen[0]).toEqual(["system_note", "tool_result"])
+    expect(seen[1]).toEqual(["system_note", "tool_result", "tool_result"])
+  })
 })
 
 describe("reinsMiddleware：能力位", () => {
