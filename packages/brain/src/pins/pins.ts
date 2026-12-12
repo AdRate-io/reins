@@ -36,6 +36,7 @@ import {
   type ToolResultDraft,
   type TurnContext,
 } from "@reinsjs/core"
+import { batchEventsOf, mergeEvents } from "../shared/batch.js"
 import { ownsTool, ownToolsGuard } from "../shared/own-tools.js"
 import { atRunStart, atSegmentStart, currentSegment, timelineSoFar } from "../shared/segment.js"
 import { PIN_RULES, PIN_TOOL_NAME, pinToolDescription } from "./rules.js"
@@ -425,13 +426,17 @@ export function pins(opts: PinsOptions = {}): Socket {
         return replaceResult(result, err instanceof Error ? err.message : String(err), true)
       }
 
-      // 取代关系按完整时间线算（含本轮投影新造的），与幸存规则同一个 core 函数
-      const superseded = supersededIds(timelineSoFar(ctx))
+      // 同批前面的调用刚写的 pin 只在 batch.events 里（BUG-261212-6）：ctx.events / timeline 是轮初快照，只看它们的话
+      // 同批两次替换同一条都会成功、两条新的一起幸存。现行的 pin = 视图 + 本批写下的；取代关系按"截至此刻"的完整时间线算
+      // （含本轮投影新造的与本批落下的），与幸存规则同一个 core 函数。timelineSoFar 本身不改：compact 的 decidedBy 判定也用它
+      const fresh = batchEventsOf(ctx)
+      const current = mergeEvents(ctx.events, fresh.filter(isPinNoteEvent))
+      const superseded = supersededIds(mergeEvents(timelineSoFar(ctx), fresh))
       let replaced: PinNote | undefined
       if (args.replaces !== undefined) {
-        replaced = findModelPin(ctx.events, args.replaces, superseded)
+        replaced = findModelPin(current, args.replaces, superseded)
         if (!replaced) {
-          if (findModelPin(ctx.events, args.replaces)) {
+          if (findModelPin(current, args.replaces)) {
             // 指向的是自己钉过、但已被后来的 pin 取代的那条：再取代它会让现行的那条与新的同时幸存
             return replaceResult(
               result,
@@ -439,7 +444,7 @@ export function pins(opts: PinsOptions = {}): Socket {
               true,
             )
           }
-          const hostHit = ctx.events.find(
+          const hostHit = current.find(
             (e) => isPinNoteEvent(e) && e.payload.text === args.replaces && pinMetaOf(e)?.source === "host",
           )
           return replaceResult(
@@ -457,7 +462,7 @@ export function pins(opts: PinsOptions = {}): Socket {
             false,
           )
         }
-      } else if (findModelPin(ctx.events, args.text, superseded)) {
+      } else if (findModelPin(current, args.text, superseded)) {
         return replaceResult(result, "Already pinned; nothing changed.", false)
       }
 

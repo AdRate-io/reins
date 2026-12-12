@@ -7,11 +7,12 @@
  * 调 `cfg.onHandoff(from, to)`，返回 `handoff` 态；续跑新会话由宿主再起一次 runLoop。本模块只让模型能用它（宪法一）：
  *
  * 1. **工具** `handoff({ summary, nextSteps, triggerMessage?, reason? })`，静态贡献 + 规则提示 `HANDOFF_RULES`。
- *    工作在 afterTool：解析入参、把意图记在本轮（WeakMap<TurnContext>，轮结束即回收），把结果换成回执；
- *    本轮其余工具调用照常执行，onTurnEnd 时才真正交接 —— 交接只能在轮次边界发生，且不该打断同轮的其他工作。
+ *    afterTool 只解析入参、记在本轮（WeakMap<TurnContext>，轮结束即回收），把结果换成回执；
+ *    本轮其余工具调用照常执行，onTurnEnd 时才算出意图、真正交接 —— 交接只能在轮次边界发生，且不该打断同轮的其他工作。
+ *    带走哪些 pin 在轮末定稿（BUG-261212-6）：同批里 handoff 前后写下的 pin 都算，所以回执不报条数（afterTool 时还没定）。
  * 2. **开场说明**由本模块排版：摘要 + 编号的下一步。`handoff.summary` 与新会话 seq 1 的文字是同一段，
  *    回放旧会话就能看到新会话拿到了什么。
- * 3. **pin 跟着走**：模型当前可见、未被取代的 `system_note(kind=pin)`（宿主的和模型的）原样复制成新会话的开场事件
+ * 3. **pin 跟着走**：轮末仍生效的 `system_note(kind=pin)`（模型可见的 + 本批写下的，宿主的和模型的）原样复制成新会话的开场事件
  *    （`HandoffIntent.opening`，保留 meta.pin 与 actor，provenance 指回旧事件），在新会话里仍是 pin：穿越那边的折叠，
  *    pins() Socket 见同名同文的宿主 pin 也不会再注入一条。方案里"首条 system_note 携带 summary 与 pins"落成
  *    "摘要一条 + pin 各一条"，因为 pin 塞进摘要正文就不再是 pin 了。
@@ -35,7 +36,9 @@ import type {
 } from "@reinsjs/core"
 import { isModelOutput, supersededIds } from "@reinsjs/core"
 import { isSnapshotPin } from "../pins/pins.js"
+import { batchEventsOf, mergeEvents } from "../shared/batch.js"
 import { ownsTool, ownToolsGuard } from "../shared/own-tools.js"
+import { timelineSoFar } from "../shared/segment.js"
 import { HANDOFF_RULES, HANDOFF_TOOL_DESCRIPTION, HANDOFF_TOOL_NAME } from "./rules.js"
 
 export interface HandoffOptions {
@@ -131,13 +134,16 @@ const isPin = (e: Event): e is PinNote =>
   e.type === "core.system_note" && (e as PinNote).payload.kind === "pin"
 
 /**
- * 模型当前可见、未被取代的 pin，按可见顺序复制成新会话的开场草稿。
+ * 未被取代的 pin，按可见顺序复制成新会话的开场草稿：模型当前可见的（`ctx.events`），再接 `extra` 里的（按 seq 去重，同会话内唯一）。
+ * handoff 自己在轮末传本批落下的事件（`ctx.batch.events`），同批刚写的 pin 与它取代的旧 pin 才算得对；缺省不传只看视图。
+ * 取代集合按"截至此刻"的时间线算（轮初快照 + 本轮投影新造与 beforeModel 注入的 + `extra`）：只看轮初快照的话，
+ * 宿主 pin 当轮刚变时新旧两条会一起被带走。
  * 常驻快照（pins 的 `snapshot` spec）不带：新会话是新段，由它自己在段起点取一份当前的，而不是带去旧的再被取代
  */
-export function carriedPins(ctx: TurnContext): EventDraft[] {
-  const superseded = supersededIds(ctx.timeline)
+export function carriedPins(ctx: TurnContext, extra: readonly Event[] = []): EventDraft[] {
+  const superseded = supersededIds(mergeEvents(timelineSoFar(ctx), extra))
   const out: EventDraft[] = []
-  for (const e of ctx.events) {
+  for (const e of mergeEvents(ctx.events, extra)) {
     if (!isPin(e) || superseded.has(e.id) || isSnapshotPin(e)) continue
     const payload: PinNote["payload"] = { kind: "pin", text: e.payload.text }
     if (e.payload.meta !== undefined) payload.meta = e.payload.meta
@@ -163,6 +169,14 @@ export function lastVisibleUserMessage(events: readonly Event[]): string | undef
     return text.length > 0 ? text : undefined
   }
   return undefined
+}
+
+/**
+ * 交接的触发消息：模型给了就用它，否则取视图里最后一条用户消息。回执与轮末意图都调它，说法一致
+ * （批里不会有新的用户消息：起步与中途拉取的输入都在问模型之前落）
+ */
+function triggerMessageOf(ctx: TurnContext, args: HandoffArgs): string | undefined {
+  return args.triggerMessage ?? lastVisibleUserMessage(ctx.events)
 }
 
 /**
@@ -216,8 +230,8 @@ const PLACEHOLDER = `The ${HANDOFF_TOOL_NAME} tool is present but its Socket is 
 
 export function handoff(opts: HandoffOptions = {}): Socket {
   const carryPins = opts.carryPins ?? true
-  /** 本轮记下的交接意图；轮结束随 ctx 回收，两个并发 run 互不干扰 */
-  const intents = new WeakMap<TurnContext, HandoffIntent>()
+  /** 本轮记下的交接入参（意图到 onTurnEnd 才算）；轮结束随 ctx 回收，两个并发 run 互不干扰 */
+  const scheduled = new WeakMap<TurnContext, HandoffArgs>()
 
   const tool: Tool = {
     name: HANDOFF_TOOL_NAME,
@@ -243,7 +257,7 @@ export function handoff(opts: HandoffOptions = {}): Socket {
     afterTool(ctx: TurnContext, call: ToolCallEvent, result: ToolResultDraft) {
       if (call.payload.name !== HANDOFF_TOOL_NAME || result.payload.isError || !ownsTool(ctx, tool))
         return undefined
-      if (intents.has(ctx)) {
+      if (scheduled.has(ctx)) {
         return replaceResult(
           result,
           "A handoff is already scheduled for the end of this turn; this call changed nothing.",
@@ -256,11 +270,13 @@ export function handoff(opts: HandoffOptions = {}): Socket {
       } catch (err) {
         return replaceResult(result, err instanceof Error ? err.message : String(err), true)
       }
-      const { intent, pins, triggerMessage } = intentOf(ctx, args)
-      intents.set(ctx, intent)
+      // 只记入参：带走哪些 pin 要到轮末才定（同批后面的调用还可能写 pin、取代旧的），回执因此不报条数——说早了兑现不了。
+      // 触发消息此刻就定得下：取自视图里的用户消息，本批不会有新的
+      scheduled.set(ctx, args)
+      const triggerMessage = triggerMessageOf(ctx, args)
       const carried = [
         `${args.nextSteps.length} next step${args.nextSteps.length === 1 ? "" : "s"}`,
-        `${pins.length} pinned note${pins.length === 1 ? "" : "s"}`,
+        ...(carryPins ? ["any pinned notes still in effect at the end of this turn"] : []),
         triggerMessage !== undefined
           ? "the message to act on"
           : "no message to act on (the host will supply one)",
@@ -275,30 +291,26 @@ export function handoff(opts: HandoffOptions = {}): Socket {
     onTurnEnd(ctx: TurnContext) {
       // 从日志重建按工具名认 handoff 回执：本 run 绑定的不是自家工具时，那些回执是别人的
       if (!ownsTool(ctx, tool)) return undefined
-      const intent = intents.get(ctx)
-      if (intent) return { handoff: intent }
       // 本轮内存里没有：可能是上一次 run 被打断、这次补齐 pending 后的收尾，从日志重建（R2）。
       // 不限补跑轮（TanStack 的补跑批不调 onTurnEnd，只能在下一轮重建）；用户在回执之后开口即作废，见 unfinishedHandoffArgs
-      const args = unfinishedHandoffArgs(ctx.timeline)
-      return args ? { handoff: intentOf(ctx, args).intent } : undefined
+      const args = scheduled.get(ctx) ?? unfinishedHandoffArgs(ctx.timeline)
+      return args ? { handoff: intentOf(ctx, args) } : undefined
     },
   }
 
-  /** 由入参与当前视图算出交接意图：摘要 + 下一步排版成开场说明，带上可见的 pin 与触发消息 */
-  function intentOf(
-    ctx: TurnContext,
-    args: HandoffArgs,
-  ): { intent: HandoffIntent; pins: EventDraft[]; triggerMessage: string | undefined } {
-    const pins = carryPins ? carriedPins(ctx) : []
-    const triggerMessage = args.triggerMessage ?? lastVisibleUserMessage(ctx.events)
-    const intent: HandoffIntent = {
+  /**
+   * 轮末由入参算出交接意图：摘要 + 下一步排版成开场说明，带上轮末仍生效的 pin（视图 + 本批落下的，见 carriedPins）与触发消息
+   */
+  function intentOf(ctx: TurnContext, args: HandoffArgs): HandoffIntent {
+    const pins = carryPins ? carriedPins(ctx, batchEventsOf(ctx)) : []
+    const triggerMessage = triggerMessageOf(ctx, args)
+    return {
       summary: composeHandoffNote(args),
       reason: args.reason ?? DEFAULT_HANDOFF_REASON,
       by: "model",
       ...(triggerMessage !== undefined ? { triggerMessage } : {}),
       ...(pins.length > 0 ? { opening: pins } : {}),
     }
-    return { intent, pins, triggerMessage }
   }
   if (opts.rules !== false) {
     const rules = opts.rules ?? HANDOFF_RULES

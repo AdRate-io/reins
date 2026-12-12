@@ -476,3 +476,138 @@ describe("toolBatchOf", () => {
     expect(ids(toolBatchOf(timeline, pendingToolCalls(timeline)))).toEqual(["a1"])
   })
 })
+
+describe("ToolBatch.events（BUG-261212-6）：本批开始之后落日志的非模型输出事件，随落随更", () => {
+  /** 事件的短标签：系统说明带文字、与调用相关的带 toolCallId */
+  const label = (e: Event): string => {
+    const p = e.payload as { text?: string; toolCallId?: string }
+    const short = e.type.replace("core.", "")
+    if (e.type === "core.system_note") return `${short}:${p.text}`
+    return p.toolCallId !== undefined ? `${short}:${p.toolCallId}` : short
+  }
+  const note = (text: string): EventDraft => ({
+    type: "core.system_note",
+    actor: "system",
+    payload: { kind: "host", text },
+  })
+  /** 各钩子看到的 batch.events（拷贝成标签） */
+  function recorder(seen: [string, string[]][]): Socket {
+    const snap = (where: string, b: ToolBatch) => seen.push([where, b.events.map(label)])
+    return {
+      beforeModel: (ctx) => void snap("beforeModel", ctx.batch),
+      afterModel: (ctx) => void snap("afterModel", ctx.batch),
+      beforeTool: (ctx, call) => void snap(`beforeTool:${call.payload.toolCallId}`, ctx.batch),
+      onTurnEnd: (ctx) => void snap("onTurnEnd", ctx.batch),
+    }
+  }
+
+  it("模型轮：beforeModel 注入的不算；afterModel 留痕、started、Socket 经 emit 留的痕、结果按落盘顺序进；下一轮是新批", async () => {
+    const log = new InMemoryEventLog()
+    const lowering = new ScriptedLowering([
+      { drafts: [say("开工"), callTool("c1", "act", { x: 1 }), callTool("c2", "act", { x: 2 })] },
+      { drafts: [say("ok")] },
+    ])
+    const tracer: Socket = {
+      beforeModel: (ctx) => void ctx.emit(note(`brief${ctx.session.turn}`)),
+      afterModel: (ctx) => void ctx.emit(note("after")),
+      afterTool: (ctx, call) => {
+        if (call.payload.toolCallId === "c1") ctx.emit(note("trace-c1"))
+        return undefined
+      },
+    }
+    const seen: [string, string[]][] = []
+    const result = await drain(
+      runLoop(config(lowering, log, { input: "go", sockets: [tracer, recorder(seen)] })),
+    )
+    expect(result.status).toBe("done")
+    expect(seen).toEqual([
+      ["beforeModel", []],
+      // afterModel 那一刻批已开始，但它自己的留痕要等钩子跑完才落
+      ["afterModel", []],
+      ["beforeTool:c1", ["system_note:after"]],
+      ["beforeTool:c2", ["system_note:after", "tool_started:c1", "system_note:trace-c1", "tool_result:c1"]],
+      [
+        "onTurnEnd",
+        [
+          "system_note:after",
+          "tool_started:c1",
+          "system_note:trace-c1",
+          "tool_result:c1",
+          "tool_started:c2",
+          "tool_result:c2",
+          "budget_usage",
+        ],
+      ],
+      ["beforeModel", []],
+      ["afterModel", []],
+      ["onTurnEnd", ["system_note:after", "budget_usage"]],
+    ])
+    // 模型输出本身（model_text / tool_call）与 beforeModel 注入的 brief 都不进
+    expect(seen.flatMap(([, labels]) => labels).some((l) => l.startsWith("system_note:brief"))).toBe(false)
+  })
+
+  it("补跑批：从执行前开始，起步写的 tools_bound / run_resumed / approval_decision 不算", async () => {
+    const log = new InMemoryEventLog()
+    const lowering = new ScriptedLowering([
+      { drafts: [callTool("c1", "deploy", {})] },
+      { drafts: [say("ok")] },
+    ])
+    const cfg = config(lowering, log, {})
+    const first = await drain(runLoop({ ...cfg, input: "go" }))
+    if (first.status !== "paused") throw new Error(first.status)
+    const seen: [string, string[]][] = []
+    await drain(
+      runLoop({
+        ...cfg,
+        sockets: [recorder(seen)],
+        resume: first.state,
+        decisions: [{ toolCallId: "c1", approved: true, by: "boss" }],
+      }),
+    )
+    expect(seen[0]).toEqual(["beforeTool:c1", []])
+    expect(seen[1]).toEqual(["onTurnEnd", ["tool_started:c1", "tool_result:c1"]])
+    expect(seen[2]).toEqual(["beforeModel", []])
+  })
+
+  it("回填收尾批：本迭代不执行工具，onTurnEnd 看到的是空批（回填的结果属于起步 input，不在批里）", async () => {
+    const log = new InMemoryEventLog()
+    const lowering = new ScriptedLowering([{ drafts: [callTool("c1", "pick", {})] }, { drafts: [say("ok")] }])
+    const cfg = config(lowering, log, {})
+    await drain(runLoop({ ...cfg, input: "go" }))
+    const seen: [string, string[]][] = []
+    await drain(
+      runLoop({
+        ...cfg,
+        sockets: [recorder(seen)],
+        input: [
+          {
+            type: "core.tool_result",
+            actor: "tool",
+            payload: {
+              toolCallId: "c1",
+              name: "pick",
+              content: [{ type: "text", text: "a" }],
+              isError: false,
+            },
+          },
+        ],
+      }),
+    )
+    expect(seen[0]).toEqual(["onTurnEnd", []])
+  })
+
+  it("输出触顶：压着那条调用的收尾回执（R7，afterModel 之前落）已在 batch.events 里", async () => {
+    const log = new InMemoryEventLog()
+    const lowering = new ScriptedLowering([
+      {
+        drafts: [callTool("c1", "act", { x: 1 }), callTool("c2", "act", { x: 2 })],
+        outcome: { stopReason: "length" },
+      },
+      { drafts: [say("ok")] },
+    ])
+    const seen: [string, string[]][] = []
+    await drain(runLoop(config(lowering, log, { input: "go", sockets: [recorder(seen)] })))
+    expect(seen[1]).toEqual(["afterModel", ["tool_result:c2"]])
+    expect(seen.find(([w]) => w === "beforeTool:c1")?.[1]).toEqual(["tool_result:c2"])
+  })
+})

@@ -477,7 +477,7 @@ describe("budget × 补跑批（BUG-261212-4）", () => {
     // 带 resumed 批：只查 run 级四维
     const resumed = {
       budget: fakeBudget({ toolCalls: 5, lastUsage: { input: 9_999, output: 0 } }),
-      batch: { calls: [], results: [], held: [], resumed: true },
+      batch: { calls: [], results: [], held: [], resumed: true, events: [] },
     } as unknown as TurnContext
     expect(socket.onTurnEnd?.(resumed)).toMatchObject({ pause: { reason: "budget" } })
     const contextOnly = budget({ limits: { contextTokens: 1 } })

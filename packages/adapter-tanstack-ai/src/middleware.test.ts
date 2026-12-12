@@ -663,6 +663,43 @@ describe("reinsMiddleware：脑子模块", () => {
     expect(f.events.every((e) => e.sessionId === SESSION)).toBe(true)
     expect(f.adapter.calls).toHaveLength(1)
   })
+
+  it("handoff × 同批 pin（BUG-261212-6）：同批替换 pin 再交接，新会话带 v2；beforeModel 注入的宿主 pin 只带一份", async () => {
+    const handoffs: [string, string][] = []
+    const seen: string[][] = []
+    const recorder: Socket = {
+      onTurnEnd: (ctx) => {
+        seen.push(ctx.batch.events.map((e) => e.type.replace("core.", "")))
+        return undefined
+      },
+    }
+    const f = fixture(
+      [
+        { blocks: [callTool("p1", "pin", { text: "limit v1" })] },
+        {
+          blocks: [
+            callTool("p2", "pin", { text: "limit v2", replaces: "limit v1" }),
+            callTool("h1", "handoff", { summary: "交接", nextSteps: ["继续"], triggerMessage: "接着" }),
+          ],
+        },
+        { blocks: [say("never")] },
+      ],
+      [recorder, handoff(), pins({ pins: ["Never touch the production database."] })],
+      { onHandoff: (a, b) => void handoffs.push([a, b]) },
+    )
+    await f.run({ messages: [user("改上限")] })
+    const to = handoffs[0]?.[1] ?? ""
+    const opened = await all(f.log, to)
+    expect(
+      opened
+        .filter((e): e is CoreEventOf<"core.system_note"> => e.type === "core.system_note")
+        .filter((n) => n.payload.kind === "pin")
+        .map((n) => n.payload.text),
+    ).toEqual(["Never touch the production database.", "limit v2"])
+    // 批从模型输出收完才开始：流式期间的 budget_usage 与 beforeModel 注入的宿主 pin 都不在 batch.events 里
+    expect(seen[0]).toEqual(["system_note", "tool_result"])
+    expect(seen[1]).toEqual(["system_note", "tool_result", "tool_result"])
+  })
 })
 
 describe("reinsMiddleware：能力位", () => {
@@ -2214,6 +2251,131 @@ describe("reinsMiddleware：TurnContext.batch（2026-11-02）", () => {
     expect(types(events).slice(-2)).toEqual(["handoff", "run_ended"])
     expect(events.at(-1)?.payload).toMatchObject({ status: "handoff" })
     expect(f2.adapter.calls).toHaveLength(1)
+  })
+
+  // 夹具的 deterministic() 每个 fixture 从 id1 重计：续跑共用日志时新事件的 id 会撞上旧事件，两种都要过（BUG-261212-6 返修）
+  it.each([
+    ["夹具 id 跨 fixture 重号", {}],
+    [
+      "夹具 id 跨 fixture 唯一",
+      {
+        newId: (() => {
+          let k = 0
+          return () => `r2-${++k}`
+        })(),
+      },
+    ],
+  ])(
+    "补跑批里两次替换同一条 pin + handoff：第二次报已被取代，新会话只带 v2（%s）",
+    async (_label, idOpts) => {
+      const shared = { log: new InMemoryEventLog() }
+      const sockets = [handoff(), pins(), approval({ ask: ["deploy"], allow: ["*"] })]
+      const args = { summary: "交接", nextSteps: ["继续"], triggerMessage: "接着" }
+      const v2 = { text: "limit v2", replaces: "limit v1" }
+      const v3 = { text: "limit v3", replaces: "limit v1" }
+      const f = fixture(
+        [
+          { blocks: [callTool("p0", "pin", { text: "limit v1" })] },
+          {
+            blocks: [
+              callTool("c1", "deploy", {}),
+              callTool("p2", "pin", v2),
+              callTool("p3", "pin", v3),
+              callTool("h1", "handoff", args),
+            ],
+          },
+        ],
+        sockets,
+        {},
+        shared,
+      )
+      const chunks = await f.run({ messages: [user("go")], tools: [deployTool], runId: "run1" })
+      const finished = chunks.find(
+        (c) =>
+          c.type === "RUN_FINISHED" && (c as { outcome?: { type: string } }).outcome?.type === "interrupt",
+      ) as { runId: string; outcome: { interrupts: Interrupt[] } } | undefined
+      const interrupt = finished?.outcome.interrupts[0]
+      if (!finished || !interrupt) throw new Error("没有暂停")
+      const continuation = genericInterruptContinuationFromDescriptor(interrupt)
+      if (!continuation) throw new Error("不是通用中断")
+
+      const f2 = fixture([{ blocks: [say("ok")] }, { blocks: [say("never")] }], sockets, idOpts, shared)
+      const fn = (id: string, name: string, a: unknown) => ({
+        id,
+        type: "function" as const,
+        function: { name, arguments: JSON.stringify(a) },
+      })
+      await f2.run({
+        messages: [
+          user("go"),
+          { role: "assistant", content: null, toolCalls: [fn("p0", "pin", { text: "limit v1" })] },
+          { role: "tool", toolCallId: "p0", content: "Pinned." },
+          {
+            role: "assistant",
+            content: null,
+            toolCalls: [
+              fn("c1", "deploy", {}),
+              fn("p2", "pin", v2),
+              fn("p3", "pin", v3),
+              fn("h1", "handoff", args),
+            ],
+          },
+        ],
+        tools: [deployTool],
+        parentRunId: finished.runId,
+        resume: [
+          {
+            interruptId: interrupt.id,
+            status: "resolved",
+            payload: { approved: true, by: "boss" },
+            metadata: wrapGenericInterruptContinuation(continuation),
+          },
+        ],
+      })
+      const events = await all(shared.log)
+      const resultOf = (id: string) =>
+        events.find(
+          (e): e is CoreEventOf<"core.tool_result"> =>
+            e.type === "core.tool_result" && e.payload.toolCallId === id,
+        )
+      expect(resultOf("p2")?.payload.isError).toBe(false)
+      expect(resultOf("p3")?.payload.isError).toBe(true)
+      expect(JSON.stringify(resultOf("p3")?.payload.content)).toContain("already been replaced")
+      const ho = events.find((e): e is CoreEventOf<"core.handoff"> => e.type === "core.handoff")
+      if (!ho) throw new Error("没有交接")
+      const opened = await all(shared.log, ho.payload.toSessionId)
+      expect(
+        opened
+          .filter((e): e is CoreEventOf<"core.system_note"> => e.type === "core.system_note")
+          .filter((n) => n.payload.kind === "pin")
+          .map((n) => n.payload.text),
+      ).toEqual(["limit v2"])
+    },
+  )
+
+  it("批在轮末关闭（BUG-261212-6 返修）：存下的上一轮 batch 不再增长，不含下一轮 beforeModel 注入的宿主 pin 与终结事件", async () => {
+    const kept: { batch: ToolBatch; atTurnEnd: string[] }[] = []
+    const label = (e: Event) =>
+      `${e.type.replace("core.", "")}${e.type === "core.system_note" ? `:${(e.payload as { text: string }).text}` : ""}`
+    const keeper: Socket = {
+      onTurnEnd: (ctx) => {
+        kept.push({ batch: ctx.batch, atTurnEnd: ctx.batch.events.map(label) })
+        return undefined
+      },
+    }
+    const f = fixture(
+      [{ blocks: [callTool("c1", "add", { a: 1, b: 2 })] }, { blocks: [say("done")] }],
+      [
+        keeper,
+        pins({ tool: false, pins: [{ name: "rule", extract: (ctx) => `rule v${ctx.session.turn}` }] }),
+      ],
+    )
+    await f.run({ messages: [user("hi")] })
+    expect(types(await all(f.log))).toContain("run_ended")
+    expect(kept).toHaveLength(2)
+    for (const k of kept) expect(k.batch.events.map(label)).toEqual(k.atTurnEnd)
+    expect(kept[0]?.atTurnEnd).toEqual(["tool_started", "tool_result"])
+    expect(kept[1]?.atTurnEnd).toEqual([])
   })
 })
 

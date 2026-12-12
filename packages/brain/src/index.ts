@@ -8,7 +8,7 @@
  * - compact/：自主整理（B2）。compact 工具 + 规则提示；阈值兜底复用 core 投影链；连续整理上限 → 暂停；摘要附被折叠工具结果清单，recall 工具按 seq 逐字取回（E3c）
  * - pins/：幸存契约（B3）。宿主声明的 pin（静态 / 抽取）+ 模型 pin 工具；幸存与重注入本身在 core 投影链
  * - spill/：结果外溢（B4）。超限的工具结果全文进 BlobStore，模型看首尾预览 + blob id，用 fetch_blob 分段取回
- * - handoff/：会话交接（B5）。handoff 工具把摘要、下一步、可见的 pin 带进新会话；机械部分在 core 循环
+ * - handoff/：会话交接（B5）。handoff 工具把摘要、下一步、轮末仍生效的 pin（视图里的 + 本批写下的）带进新会话；机械部分在 core 循环
  * - memory/：记忆（B6）。memory 工具（形状对齐 memory_20250818）读写宿主的 MemoryStore，路径限定 /memories，每次读写留 memory_op
  * - approval/：审批与权限（B7）。deny → ask → allow 策略管线在 beforeTool 里跑：deny 留 approval_decision 再拦，ask 转审批暂停，allow 放行；fail-closed
  * - budget/：预算（B8）。五维上限（contextTokens / totalTokens / turns / toolCalls / wallMs），触顶且模型还要继续 → pause(budget)
@@ -17,7 +17,7 @@
  * - stop-after/：调成功名单里的工具，本轮结束即以 done 收尾（OnSet 建议 10）。只读 ctx.batch，opt-in
  * - forks/：异步分支（OPT-261203-1）。fork 把会话复制到本轮输出之前、写入任务、交宿主起分支 run；fork_send 追加消息；branchReplyOf / branchReplyDraft 把分支最后的回复投回主会话
  * - lazy-tools/：工具懒发现（D1）。`lazy: true` 的宿主工具只以菜单进系统提示，tool_find 取回完整 schema 后才进请求工具表；已取回集合从时间线重建
- * - shared/：memory 与 skills 共用的纯函数（根目录限定的路径规范化、带行号的文件视图）；halt-on-failure 与 stop-after 共用的 batchOf；自带工具的模块共用的撞名判定 own-tools
+ * - shared/：memory 与 skills 共用的纯函数（根目录限定的路径规范化、带行号的文件视图）；halt-on-failure 与 stop-after 共用的 batchOf、pins 与 handoff 共用的 batchEventsOf / mergeEvents；自带工具的模块共用的撞名判定 own-tools
  *
  * `@reinsjs/brain/node`（单独入口）：文件系统技能载体 fsSkillSource(dir)，brain 唯一出现 node:* 的地方。
  */

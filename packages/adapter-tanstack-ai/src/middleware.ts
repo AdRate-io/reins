@@ -49,6 +49,7 @@ import {
   type HandoffIntent,
   handoffOpeningDrafts,
   isModelInvisibleByDefault,
+  isModelOutput,
   isReplayable,
   type LandingRecord,
   type LoweringCapabilities,
@@ -193,7 +194,16 @@ interface TurnState {
     results: CoreEventOf<"core.tool_result">[]
     held: string[]
     resumed: boolean
+    /** 本批开始之后落日志的非模型输出事件（BUG-261212-6，与 runLoop 同一语义）：只在 batchOpen 之后由 append 推进 */
+    events: Event[]
   }
+  /**
+   * 本批进行中（R8）：模型轮在 afterModel 边界（输出已收完）置上，续跑补齐在 beforeTools 的补跑分支置上；
+   * onShouldContinue 问完 onTurnEnd 之后、下一次 beforeModel 开头撤下。
+   * 未置时（流式期间、onUsage、beforeModel 注入的 flush、轮末收尾）落盘的事件不进 batch.events——注入的宿主 pin 已在视图里，
+   * 再进 batch.events 的话 handoff 会带两份
+   */
+  batchOpen: boolean
   /** 本轮送出视图的估算（beforeModel 补丁与注入之后），进 budget_usage.contextEstimate */
   estimate: number
   startedAt: number
@@ -418,6 +428,7 @@ export function reinsMiddleware(options: ReinsMiddlewareOptions): ReinsChatMiddl
         if (e.type === "core.tool_call") s.turn.batch.calls.push(e as ToolCallEvent)
         else if (e.type === "core.tool_result")
           s.turn.batch.results.push(e as CoreEventOf<"core.tool_result">)
+        if (s.turn.batchOpen && !isModelOutput(e)) s.turn.batch.events.push(e)
       }
     }
     for (const e of events) {
@@ -616,7 +627,7 @@ export function reinsMiddleware(options: ReinsMiddlewareOptions): ReinsChatMiddl
       }
     }
     const lastUsage = lastBudgetUsage(timeline)?.payload.tokens
-    const batch: TurnState["batch"] = { calls: [], results: [], held: [], resumed: false }
+    const batch: TurnState["batch"] = { calls: [], results: [], held: [], resumed: false, events: [] }
     const turnCtx: TurnContext = {
       session: { id: sessionId, turn: s.turns },
       ...(options.principal ? { principal: options.principal } : {}),
@@ -645,6 +656,7 @@ export function reinsMiddleware(options: ReinsMiddlewareOptions): ReinsChatMiddl
     return {
       ctx: turnCtx,
       batch,
+      batchOpen: false,
       estimate: projected.stats.estimatedTokens,
       startedAt: turnStartedAt,
       toolCalls: 0,
@@ -699,6 +711,9 @@ export function reinsMiddleware(options: ReinsMiddlewareOptions): ReinsChatMiddl
     s: RunState,
     config: ChatMiddlewareConfig,
   ): Promise<Partial<ChatMiddlewareConfig>> => {
+    // 上一轮的批到此结束（R8 返修）：s.turn 要等下面的注入 flush 之后才换成新一轮，期间落盘的本轮宿主 pin 不能进上一轮的
+    // batch.events。补跑批之后接正常轮也经这里收口
+    if (s.turn) s.turn.batchOpen = false
     syncHostTools(s, config.tools)
     const timeline = await timelineOf()
     s.turns++
@@ -879,6 +894,8 @@ export function reinsMiddleware(options: ReinsMiddlewareOptions): ReinsChatMiddl
       s.turn.batch.calls.push(...located.calls)
       s.turn.batch.results.push(...located.results)
       s.turn.batch.resumed = true
+      // 补跑批从这里开始（R8）：此后的结论、结果、Socket 留痕进 batch.events
+      s.turn.batchOpen = true
     }
     const tctx = s.turn.ctx
     const decisions = new Map<string, CoreEventOf<"core.approval_decision">["payload"]>()
@@ -1308,6 +1325,8 @@ export function reinsMiddleware(options: ReinsMiddlewareOptions): ReinsChatMiddl
         if (s.turn) {
           const leftover = await append(ctx, s, s.assembler.finish())
           s.turn.modelEvents.push(...leftover)
+          // 模型输出到此收完：本批从这里开始（R8），afterModel 的留痕与之后的工具活动进 batch.events
+          s.turn.batchOpen = true
           for (const sock of sockets) await sock.afterModel?.(s.turn.ctx, s.turn.modelEvents)
           await flush(ctx, s)
         }
@@ -1473,6 +1492,8 @@ export function reinsMiddleware(options: ReinsMiddlewareOptions): ReinsChatMiddl
           }
         }
       }
+      // 本批到此结束（R8 返修，与 runLoop endTurn 同序）：onTurnEnd 的留痕、暂停、交接与终结事件不算批里的活动
+      s.turn.batchOpen = false
       await flush(ctx, s)
       if (decision === "continue") return true
       if (decision === "stop") return false

@@ -194,7 +194,7 @@ function fakeCtx(over: {
     events: over.events ?? [],
     timeline: over.timeline ?? over.events ?? [],
     log: new InMemoryEventLog(),
-    batch: { calls: [], results: [], held: [], resumed: false },
+    batch: { calls: [], results: [], held: [], resumed: false, events: [] },
     tools: [],
     model: MODEL,
     capabilities: {
