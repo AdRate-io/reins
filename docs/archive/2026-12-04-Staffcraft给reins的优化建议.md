@@ -13,6 +13,7 @@
 | --- | --- | --- | --- |
 | 1 | Agent 能列出、翻读自己的会话 | core（抽取规则）+ brain（可选模块） | 已实施（2026-12-08），v0.26.0 已发布（2026-12-08） |
 | — | reins 主动告知：PRD 三-P1-4 fork 分身可用 | core（分叉点）+ brain（可选模块） | 已实施（2026-12-08），v0.26.0 已发布（2026-12-08） |
+| 2 | `asTool` 子 run 暂停后，只走 `submit` 的宿主叫不醒父会话 | core（awaiting 口径） | 采纳，方案已定（2026-12-12），排在本周修复之后实施 |
 
 ---
 
@@ -85,6 +86,15 @@
 
 **想确认一件事：** 同事的主会话，你们打算在自己的进程里直接跑（`agent.run` / `runLoop`），还是经 reins 的 HTTP 服务（`createAgentHandler`）跑？如果是后者，有一处缺口：宿主现在没法把自己标好身份的消息（比如分身的回复，要标成不可信）直接递进正在跑的那一轮，HTTP 进来的消息一律会被重新标成用户说的。这个缺口 reins 本版一并补上：`agent.submit` / `handler.submit` 让宿主代码把自己标好身份的消息递进正在跑的那一轮，会话没在跑就经同一套登记与租约起 run。问接法只是想了解你们的形态。
 
+### Staffcraft 回答（2026-12-08，对照 v0.27.0）
+
+- **形态**：进程内跑。Staffcraft 是本机单进程常驻服务（Hono + SQLite，reins 表与业务表同库），同事主会话用 `createAgent` + `agent.run`，不经 reins HTTP 服务；运行登记表进程级建一次、各处共用。管理台旁观会话打算用 `createReadHandler`。
+- **投递**：宿主的投递（完工回调、待办回复、定时、总管来信、抄送、表态）一律走 `agent.submit`，`wake` 对应我们的叫醒 / 不叫醒，`provenance.ref` 记投递号、`provenance.source` 记 `staffcraft:<来源>`；转述外部内容的（外部 Agent 回执与产出、分身回复）带 `trust: "untrusted"`。何时叫醒仍由宿主调度定（一个同事同时只跑一轮），所以 `wake: true` 只在该同事空闲时发。
+- **授权**：`list` / `canRead` 按 `sessionId` 查宿主的会话归属表认出主人再判，不按 principal，cursor 不带授权信息。
+- **记忆索引**：改用 `memory({ index: true })`，不再自拼 pins 快照；记忆格式按"首行是总结"写进同事的通用工作规范。项目说明（项目根 `AGENTS.md`）另用一个 pins 常驻快照带上。
+- **fork 分身**：收到。PRD 里是 P1，v1.0 不接；数据模型已留 `parent_session_id`，"一次一轮"的约束届时排除分身会话。
+- 以上落在 Staffcraft 架构设计 D11、D14～D17。接入中碰到问题带样本再来。
+
 **不再提的候选，第一条有更新：** 那条是对照 `main@2979468` 核对的；12-04 reins 又做了 `memory({ index })`，同一个开关就能在会话开头和每次整理后放入记忆目录（短文件全文、长文件首行），不用再自己拼 pins 快照，记忆格式按"首行是总结"写就行。与本批一起发版，写法见 `2026-11-05-AdRate给reins的优化建议.md` 末节"记忆索引内置"。
 
 ---
@@ -113,7 +123,85 @@
 
 ---
 
+## Staffcraft 建议 2：`asTool` 子 run 暂停后，只走 `submit` 的宿主叫不醒父会话
+
+> 2026-12-09 提出。对照版本：agent 0.10.0、server 0.13.0、core 0.20.0（v0.27.0）。对应 Staffcraft PRD 三-P0-7（"被派方可以是外部 Agent，也可以是同事自己的子代理，v1.0 可用"）。
+
+### 需求
+
+同事要能把一件边界清楚的子任务交给自己的子代理：同一个模型、同样的工具与记忆，从空白上下文开始，只看到任务说明，做完交回结论。适合查阅、整理这类会把主会话上下文塞满的活。这正是 `asTool` 提供的能力，Staffcraft 想直接用它，不在宿主里另写一个。
+
+**宿主形态（与建议 1 回答时相比已定型）**：同事主会话的每一轮都经 `agent.submit` 起（`wake: "always"` 起轮、`"never"` 递进），运行登记表进程级一份；宿主不用 `approval()`（"问我"的调用由宿主包装层拦下、立即返回"已提待办"），不挂 `budget()`；**宿主没有带 `resume` 状态续跑一个 run 的路**——停机、崩溃、用户暂停之后，一律靠再交一份新草稿、`wake: "always"` 把会话叫醒。
+
+**卡住的地方**：子 run 一旦以 `paused` 结束，`asTool` 就把它冒泡成父 run 的 `paused`，`awaiting` 里挂 `kind: "subagent"`；server 叫醒表"waiting for approval, a client-side tool or a sub-agent"一格三种策略都是 `record`。没有审批要答的情况下，子 run 也会暂停：
+
+- 宿主停机，以非 `RunStop` 的原因中止父 run（linked 传给子 run）——**实测**；
+- 子 run 跑满 `maxTurns`（`reins.max_turns`）——**实测**；
+- 子 run 因 `compact` 卡住暂停（`reins.compact_stalled`）——**按源码推断，未实测**：`asTool` 对子 run 的任何 `paused` 结局都返回 `subagentPause`（`agent/dist/index.js` 第 101～105 行），不区分原因。
+
+这时父会话再也叫不醒：之后交给它的任何草稿都只是记下（`recorded`），同事这件事就此停住。用户停止（`RunStop`）不受影响——父会话 `stopped`、`awaiting` 为空，`always` 叫得醒（实测）。
+
+**为什么不是"用 `resume` 续跑就行"**：带签名状态续跑的路确实存在——HTTP 的 `POST { sessionId, resume, decisions }`，以及进程内 `agent.run({ resume })`。但 server README「In-process delivery」写明 `submit` neither carries approval decisions nor fills in tool results，那两样只走 HTTP `resume` / `decisions` 或进程内 `agent.run`。Staffcraft 的每一轮都经 `submit` 占名额（排队、租约、`onEvent` 记账、停止都挂在名额上，`agent.run` 不占名额），没有一条既占名额又带 `resume` 的路；而这里父会话等的也不是谁的答复——子 run 只是被中止或跑满了。问题只出在只走 `submit` 的宿主。
+
+### 复现（`memoryStore()` + `InMemoryRunRegistry` + `ScriptedLowering`）
+
+父 agent 的工具表只有 `asTool(child, { name: "subagent", … })`；子 agent 有一个执行时挂起、收到中止即以中止原因拒绝的 `gate` 工具。
+
+1. `parent.submit({ sessionId: s, drafts: [user_message], wake: "always" })` → `started`；子 run 进入 `gate`。
+2. `runs.get(s).controller.abort(err)`，`err` 是一个普通 `Error`（宿主的停机原因，不是 `RunStop`）；等 `done`。
+3. `runStatusOf({ held: false, lastMarker: lastRunMarker(timeline) })` 得：
+
+   ```json
+   {"state":"paused","reason":"host","stopped":false,
+    "awaiting":[{"kind":"subagent","toolCallId":"c1","name":"subagent","childSessionId":"<父>:c1","reason":"host"}]}
+   ```
+
+   父会话时间线里没有 `c1` 的 `tool_result`。
+4. `parent.submit({ sessionId: s, drafts: [新的 user_message], wake: "always" })` → **`recorded`**，状态与第 3 步相同。
+
+把第 2 步换成子 agent `maxTurns: 2`、子 run 一直调工具：子 `paused(budget, code reins.max_turns)`，父 `paused(budget)`、`awaiting` 含 `subagent`，第 4 步同样 **`recorded`**。第 2 步换成 `RunStop`：父 `stopped`、`awaiting: []`，第 4 步 `started`，`c1` 收尾为"Interrupted: the run was stopped by the user while this call was in progress; it may have partly taken effect."。
+
+### 期望的语义
+
+**只走 `submit` 的宿主，在子 run 因中止或步数、整理等原因暂停（不是在等审批或客户端工具的答复）之后，仍能用 `wake: "always"` 叫醒父会话，并且父会话的模型看得到"子代理没做完"。** 等审批的子 run 照旧冒泡，那一格不变。
+
+验收条件（怎么实现由 reins 定）：
+
+1. 子 run 因上述原因结束于 `paused` 后，父会话**要么当场拿到这次调用的结果、父 run 接着跑；要么父 run 暂停，但之后宿主再交新草稿、`wake: "always"` 能叫醒它**。两种都行。
+2. 无论哪种，父模型都要在这次调用上看到"子代理没做完"（及原因，如被中止、跑满步数）和**子会话 id**，好用 `session_read` 去看子代理做到哪、决定是否重派。
+3. 若父 run 暂停后被叫醒时自动接着续跑同一个子 run（`asTool` 现有的"补跑同一调用即续跑子 run"），也满足——只要叫醒不必经 `resume` 状态。
+4. 等审批、等客户端工具的子 run 照旧冒泡，那一格不变；用户停止的现状（父 `stopped`、`always` 叫得醒、这次调用收尾为"被停止时进行中"）已满足。
+5. 进程被杀、父 run 中断时（按叫醒表"interrupted"一格现状 `always` 叫得醒，未实测），续跑不重复子代理已做的副作用：续跑子 run，或回"结果未知，先核对"，二者择一。
+
+供参考：我们用一个"子 run 暂停即返回普通工具结果（`isError`，写明原因与子会话 id）"的对照工具实测过停机中止、用户停止、跑满步数三种（`memoryStore` + `ScriptedLowering`）：前两种父会话 `paused` 且 `awaiting` 为空，`always` → `started` → `done`；跑满步数时父 run 当场拿到结果、`done`。子 run 出错的现状（`isError` 结果、带错误首行）按源码已满足第 1、2 条，未实测。
+
+### Staffcraft 侧现状
+
+子代理推迟到 reins 回复之后再做，不在宿主里另写一个不冒泡的版本。宿主的 reins 前提测试会锁住上面第 1～4 步（停机那一种，随 Staffcraft T3.6a 落地）：reins 修好后它变红，我们据此开工接入。
+
+### reins 回复（2026-12-12）：采纳，按验收第 3 条的路子修；排在本周修复之后实施
+
+问题属实，根因在 core：`awaitingOf` 把子代理的每一种暂停都当成"在等外部答复"写进 `run_paused.awaiting`，叫醒判定见 awaiting 非空就一律不起。方案：`docs/implementation-plans/2026-12-12-子代理暂停可叫醒.md`。
+
+**改法**：冒泡照旧，只改"算不算在等外部答复"。只有子代理（或更深一层）真有审批 / 客户端工具在等时，这次调用才进父的 awaiting；被中止、跑满步数、预算、Socket 暂停（含整理卡住）冒泡上来时，父按自己同因暂停处理——awaiting 为空，host / budget 暂停 `always` 叫得醒、`auto` 只记。叫醒后父先补跑这次调用，即续跑同一个子 run（不追加任务，子拿一份新的 run 预算接着做）。对应你们验收第 3 条；第 1、5 条随之满足，第 4 条不变。
+
+**没选"当场把结果交回父模型"**（你们对照工具的做法）：跑满步数、预算、整理卡住这几类，是宿主给子代理设的边界，本意是让宿主介入。交回父模型等于让它重派一个新子会话绕过去，已有宿主给专家设的预算也会失效。所以第 2 条（父模型看到"没做完"）在这条路径上不出现——你们已写明第 3 条也满足。
+
+**宿主看得见、也有出路**：awaiting 不再收这类条目后，`run_paused`（及 `runStatusOf` / `pgRunStates` 给出的状态）新增可选字段 `subagents: [{ toolCallId, childSessionId, reason, code?, note? }]`，列出冒泡上来的子代理暂停与原因码。其中两类续跑帮不上忙：子代理整理卡住（`reins.compact_stalled`）与上下文预算触顶——每次叫醒都会续跑一次子代理然后又停，用户的新消息一直排在后面。见到这两类，请改为停止会话（`RunStop`）：这次调用收尾为"做了一半"，下一次叫醒由父模型接手、决定怎么办。
+
+**花费**：叫醒一次相当于批一份子代理预算，单次的上限是子代理自己的 `budget` / `maxTurns`（你们现在不挂 `budget()`，就是 `maxTurns`）。父的 budget 按单次 run 计、只在轮末检查，拦不住正在跑的子 run；子的花费也不写进父会话的 `budget_usage`。跨多次叫醒的总量请按子会话的 `budget_usage` 自己汇总做配额。
+
+**两处请留意**：
+
+- 判据只看子代理本次 run 判定过的调用：子 run 刚起步就被中止、或被中止时批里还有没走到审批判定的调用，父会短暂显示为可叫醒，叫醒后再冒泡一次审批。结局正确。
+- 叫醒要带草稿：只叫醒、不带草稿的 submit 不会起这类会话（与父自己同因暂停时一致）。
+- 升级前已经卡住的父会话（awaiting 里留着旧的子代理条目），升级后仍需一次 `agent.run` 或 HTTP POST 解开，之后的新暂停按新口径写。
+
+修好后你们的前提测试第 4 步会从 `recorded` 变成 `started`。
+
+---
+
 ## 已核对、不再提的候选
 
-- **会话创建 / 压缩时注入记忆列表与总结行**（PRD 三-P0-8、P0-26 首条候选）：reins 已有"常驻上下文"配方（brain README "Resident context that survives compaction"，`resident-context.recipe.test.ts`；源自 OnSet 建议 5，2026-10-31 定口径）——`pins` 的快照在段起点取一份记忆索引，段内不刷新，整理后按当前实际再取。正是 PRD 要的行为。配方示例只列路径，Staffcraft 要的"每条带一行总结"由宿主自己的索引函数读出，记忆格式归宿主，不需要 reins 改动（2026-12-07 核对于 reins `main@2979468`）。
-- **审批放行**（PRD 三-P0-11、14）：brain `approval` 模块的 ask → 暂停 → 宿主批完以 `decisions` 续跑、批准有效期 `ttlMs`，即 Staffcraft 选定的"用户批准后运行时直接执行这次调用、结果回原会话"。宿主侧接审批表与待办即可，暂无建议；接入中发现缺口再提。
+- **会话创建 / 压缩时注入记忆列表与总结行**（PRD 三-P0-8、P0-26 首条候选）：reins 已有"常驻上下文"配方（brain README "Resident context that survives compaction"，`resident-context.recipe.test.ts`；源自 OnSet 建议 5，2026-10-31 定口径）——`pins` 的快照在段起点取一份记忆索引，段内不刷新，整理后按当前实际再取。正是 PRD 要的行为。配方示例只列路径，Staffcraft 要的"每条带一行总结"由宿主自己的索引函数读出，记忆格式归宿主，不需要 reins 改动（2026-12-07 核对于 reins `main@2979468`）。**2026-12-08 更新**：reins 已内置 `memory({ index: true })`，Staffcraft 改用它（见上方回答）。
+- **审批放行**（PRD 三-P0-11、14）：2026-12-07 数据模型审查后，Staffcraft **不用** `approval` 的 ask 暂停——它会让整个会话挂到用户批完为止，用户可能隔几小时才批，期间发给这个会话的消息都得排队。改为宿主的工具包装层拦下"问我"的调用、立即返回"已提待办"，批准后宿主执行、结果作投递回原会话，与外部 Agent 回执同一节奏。纯属宿主侧取舍，不需要 reins 改动；也不是 reins 的缺口。
