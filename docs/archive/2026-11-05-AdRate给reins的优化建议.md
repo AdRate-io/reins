@@ -1624,3 +1624,4 @@ memory({
 - **索引**：`PG_SEARCH_TRGM_INDEX_SQL`（GIN 三元组，要 `pg_trgm`）与 `PG_SEARCH_ORDER_INDEX_SQL`（按扫描顺序的部分 B-tree）作为字符串导出，宿主自己决定建不建。中文 1～2 字的查询用不上三元组索引，每批都是扫描；`statement_timeout` 请设在搜索专用的连接池上。
 - **会话 id 排序**：pg 版按 `COLLATE "C"`（字节序）排，与你们库的 locale 无关。
 - **`session_recall`** 已改成定点读：取用户消息、回复、交接摘要只读那一条，工具调用 / 结果仍读整段。输出逐字不变。
+- **行为小样本**（2026-12-13）：DeepSeek `deepseek-flash`，15 个合成会话，只给"staging 后台的口令"这条线索，10/10 先 `session_search`、0 次逐个翻读、答出口令。多数次先搜"staging 口令"这种多词组合，原文里两词不相邻、子串匹配搜不到，模型看到"搜过的记录里没有"后换单词一次搜到。你们的 eval 正向夹具可以把"多词查询后自行换词"也算作正常路径。
