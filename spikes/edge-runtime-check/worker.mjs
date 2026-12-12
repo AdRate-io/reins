@@ -17,10 +17,14 @@
  *
  * F4（2026-09-15）追加 fetch 版降级层（@reinsjs/lowering-fetch）的同形探针，前缀 /fetch-*，实现在 fetch-probes.mjs：
  *   /fetch-load、/fetch-fake、/fetch-live-chat、/fetch-live-anthropic、/fetch-live-responses。
+ *
+ * 2026-12-13 追加 /clock：brain 的 clock() 在被测运行时里用固定时刻出 current_time 文本，编排器与 Node 逐字比对（clock-probe.mjs）。
  */
+import { clock } from "../../packages/brain/dist/index.js"
 import { createCoreEvent, createCoreRegistry } from "../../packages/core/dist/index.js"
 import { LOSS_MATRIX, PiAiLowering } from "../../packages/lowering-pi/dist/index.js"
 import { httpTransport, mcpTools } from "../../packages/tools-mcp/dist/index.js"
+import { clockProbe } from "./clock-probe.mjs"
 import { fetchProbeLoad, fetchProbeStream, fetchTargetFor } from "./fetch-probes.mjs"
 
 const registry = createCoreRegistry()
@@ -179,6 +183,7 @@ export default {
     const url = new URL(request.url)
     try {
       if (url.pathname === "/load") return json(await probeLoad())
+      if (url.pathname === "/clock") return json({ ok: true, 输出: await clockProbe(clock) })
       if (url.pathname === "/mcp") {
         if (!env.MCP_BASE) return json({ ok: false, 原因: "未设 MCP_BASE" }, 400)
         return json(await probeMcp(env.MCP_BASE))
@@ -223,6 +228,7 @@ export default {
         ok: true,
         路由: [
           "/load",
+          "/clock",
           "/mcp",
           "/fake",
           "/live",

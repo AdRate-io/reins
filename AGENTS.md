@@ -127,7 +127,7 @@
 ```
 @reinsjs/agent（createAgent / asTool，总包）─ @reinsjs/server ─ @reinsjs/ui-agui
                           │
-                     @reinsjs/core ←── @reinsjs/brain（十四个 Socket；/node 有 fsSkillSource）
+                     @reinsjs/core ←── @reinsjs/brain（十五个 Socket；/node 有 fsSkillSource）
                           ↑           @reinsjs/lowering-pi（pi-ai）
                           ├── @reinsjs/lowering-fetch（零依赖；Chat / Anthropic Messages / Responses 三线；新宿主推荐）
                           ├── @reinsjs/store-sqlite / store-pg
@@ -136,7 +136,7 @@
                           └── @reinsjs/tools-mcp（MCP 服务器 → 一个 Socket；/node 有 stdio）
 ```
 
-脑子十四个模块：perception / compact / pins / spill / budget / approval 推荐默认；memory / handoff 不默认；skills / lazy-tools / halt-on-failure / stop-after / sessions / forks opt-in（缺省依据见全景图「核心设计决策」）。宿主：AdRate（投放工具，dogfood，经官方 CLI 与 TikTok MCP）、OnSet（多角色长期会话）、Staffcraft（Agent 当同事，规划中）。版本以各包 `package.json` / `CHANGELOG.md` 为准；最近一次发版：2026-12-08（tag `v0.27.0`，brain 0.14.0；同日 `v0.26.0`：core 0.20.0 / server 0.13.0 / agent 0.10.0 / ui-agui 0.9.0）。
+脑子十五个模块：perception / compact / pins / spill / budget / approval 推荐默认；memory / handoff 不默认；skills / lazy-tools / halt-on-failure / stop-after / sessions / forks / clock opt-in（缺省依据见全景图「核心设计决策」）。宿主：AdRate（投放工具，dogfood，经官方 CLI 与 TikTok MCP）、OnSet（多角色长期会话）、Staffcraft（Agent 当同事，规划中）。版本以各包 `package.json` / `CHANGELOG.md` 为准；最近一次发版：2026-12-08（tag `v0.27.0`，brain 0.14.0；同日 `v0.26.0`：core 0.20.0 / server 0.13.0 / agent 0.10.0 / ui-agui 0.9.0）。
 
 ## 技术栈
 
@@ -277,7 +277,7 @@ pnpm changeset    # 改公开行为就加一条；发布前 pnpm changeset versi
 | `authorizeSession` 不设 | 不检查会话归属，知道 sessionId 即可读写 | 单租户与本地开发是主流；README Security notes 明示，**多租户必须设** |
 | `allowConfigDrift: true` | 续跑时配置变了照样放行 | 宿主显式声明自担；缺省拒绝 |
 | spill 缺 BlobStore | 外溢关闭、大结果原样进上下文（不是截断），告警一次 | 静默截断会在宿主不知情时丢数据；感知与预算兜底 |
-| 自带工具的脑子模块被同名工具顶掉（宿主或排在前面的 Socket，如 MCP） | 该模块本 run 整个停摆、告警一次：spill 不外溢（大结果原样进上下文）、compact 不请整理也不数连续整理、handoff / memory / skills / lazy-tools 不注册，pins 只剩宿主 pin | 规则与钩子会把模型和调用导向别人的工具（取回、交接、折叠落错地方），比少一道机制更糟；阈值兜底、感知与预算仍在 |
+| 自带工具的脑子模块被同名工具顶掉（宿主或排在前面的 Socket，如 MCP） | 该模块本 run 整个停摆、告警一次：spill 不外溢（大结果原样进上下文）、compact 不请整理也不数连续整理、handoff / memory / skills / lazy-tools / sessions / forks / clock 不注册，pins 只剩宿主 pin | 规则与钩子会把模型和调用导向别人的工具（取回、交接、折叠落错地方），比少一道机制更糟；阈值兜底、感知与预算仍在 |
 | MCP `optional: true` | run 起步 `tools/list` 失败 → 空表 + 告警，run 照跑 | 宿主显式声明这台服务器可缺；缺省抛 |
 | skills 单份 SKILL.md 不合规 | 跳过该份、告警一次，其余技能照常进菜单 | 一份坏技能不该拖垮整个菜单 |
 | lazy-tools `groupOf` / `collapsed` 给了未声明的组名（`groupOf` 返回其它非字符串同此；null 即不分组） | 那件工具按不分组逐行列出 / 那个名字忽略，各告警一次 | 上游 MCP 新加一类工具不该让所有会话起不来，后果只是菜单多几行或少折一组；`collapsed` 返回值不是字符串数组仍起步抛错 |
@@ -332,7 +332,7 @@ pnpm changeset    # 改公开行为就加一条；发布前 pnpm changeset versi
 - **skills 的载体是 `SkillSource = Pick<MemoryStore, "list" | "read">`，布局 `${root}/<name>/SKILL.md`** — `name` 须与目录名一致且匹配 `^[a-z0-9][a-z0-9-]{0,63}$`；缺 source 或无一份合规技能不注册；菜单进 configHash，技能表变了只影响下一 run。
 - **`skill_read` 缺省上限 40k 字符是硬上限（带 range 也截、超长单行切开），`resultPolicy.maxTokens = 2 × maxReadChars + 256`** — 上界不能按"token ≤ 字符"取，core 粗估非 ASCII 一字一 token（踩坑 22 / 23）。若将来允许模型写技能，模型写的必须回 untrusted。
 - **`memories` 段归记忆工具独占：skills 的 root 带它或是 `/memories` 的祖先即构造期拒绝，菜单与 `skill_read` 把带它的键当不存在；memory 的 namespace 也不许带它** — 记忆键恒为 `<namespace>/memories/…`，namespace 撞技能根时模型 `memory create` 一份 SKILL.md 下一 run 就是 system 信任的技能；判据只走 `hasMemorySegment`。工具表已有同名 `skill_read` 时 skills 整个不注册（见下条）。
-- **自带工具的模块（compact / recall、spill、pins、handoff、memory、skills、lazy-tools）见到工具表里已有同名、却不是自家对象的工具（宿主或排在前面的 Socket，如 MCP），整个不注册、钩子停手、告警一次** — core 先到者赢不改；判定只走 `shared/own-tools.ts`（`ownToolsGuard` + 钩子里 `ownsTool`），新加带工具的模块照此接入；停摆后各模块的放行语义只记在 fail-open 例外登记表。静态贡献因此是按 setup 解析的函数，断言规则文案的用例要经 `resolveSocketContributions` 取。
+- **自带工具的模块（compact / recall、spill、pins、handoff、memory、skills、lazy-tools、sessions、forks、clock）见到工具表里已有同名、却不是自家对象的工具（宿主或排在前面的 Socket，如 MCP），整个不注册、钩子停手、告警一次** — core 先到者赢不改；判定只走 `shared/own-tools.ts`（`ownToolsGuard` + 钩子里 `ownsTool`），新加带工具的模块照此接入；停摆后各模块的放行语义只记在 fail-open 例外登记表。静态贡献因此是按 setup 解析的函数，断言规则文案的用例要经 `resolveSocketContributions` 取。
 - **`memory({ index })` 的索引是一份 pins 常驻快照（spec 名 `memory-index`，缺省 untrusted），由 memory 内部的 `pins()` 实例写** — 宿主别再用自己的 `pins()` 声明同名快照（新快照取代同名全部生效的旧快照，份数有上限，但会两份并存）；namespace 在工具与索引两条路径都只拿到 `{ sessionId, principal }`，多人共用会话时应按会话主人算（按请求新建 `memory()` 闭包主人，或把主人编进 sessionId）；快照函数从不抛错，读不出来（含能列不能读）一律出"自己 view"句、部分文件读失败跳过并告警一次——给了 `index.onError` 改为每次取索引报一次、不告警（不沿用旧索引：上一段的"目录是空的"在本段可能已不成立），这句会留到下次整理。
 - **sessions 的 `canRead` / `list` / `search` 要按发起会话（回调里的 `sessionId`）推出主人再判，`principal` 只作参考、`cursor` 不可信** — 审批人续跑、asTool 子 run 继承时 principal 不是会话主人；规则末句指向本会话 `recall` 只在解析时工具表里已有 `recall` 时带，所以 sessions 注册在 compact 之后。
 - **`session_search` 的宿主只回命中位置，正文由库定点读出并过 `canRead` 复核；`incomplete` 或有 cursor 时无命中不说"没有"** — 宿主给的 seq 不再含关键词就只列 seq，正文绝不由宿主给；命中只由 core `searchHitOf` 定，SQL 只是超集预筛。没给 `search` 时工具、守卫、规则逐字不变（加进守卫会让自有同名工具的宿主整个模块停摆）。宿主搜的范围必须是 `canRead` 的子集：复核只保护正文，参考实现的游标带最后扫到的会话 id、多出条数在复核前计。pg 的会话 id 比较与排序必须 `COLLATE "C"`——CI 的 alpine（musl）等同字节序，去掉了测不出，只靠用例锁 SQL 文本。

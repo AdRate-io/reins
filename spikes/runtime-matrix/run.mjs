@@ -19,6 +19,8 @@
  */
 import { spawn } from "node:child_process"
 import { writeFile } from "node:fs/promises"
+import { clock } from "../../packages/brain/dist/index.js"
+import { clockCheckOf, clockProbe } from "../edge-runtime-check/clock-probe.mjs"
 import { FETCH_CELLS, fetchChecksOf, PI_CELLS, piChecksOf } from "../edge-runtime-check/fetch-verdict.mjs"
 import { probeEnv } from "../edge-runtime-check/secrets.mjs"
 
@@ -160,6 +162,7 @@ async function runArm(name, env) {
     name,
     label,
     load: null,
+    clock: null,
     mcp: null,
     fake: null,
     live: null,
@@ -185,6 +188,7 @@ async function runArm(name, env) {
     }
     // pi 版：加载 → MCP → 假端点 → （--live）两条协议真往返
     await step("load", "/load")
+    await step("clock", "/clock")
     await step("mcp", "/mcp")
     await step("fake", "/fake")
     if (live) {
@@ -214,6 +218,8 @@ async function runArm(name, env) {
 }
 
 // ---- 主流程 ----
+// clock 探针的期望值：同一个探针函数在 Node 里跑一遍（各宿主的输出须与它逐字相同）
+const clockExpected = await clockProbe(clock)
 console.log("起本地假 Anthropic 端点与假 MCP 服务器（都跑在 Node 里，与被测宿主无关）…")
 const fake = sh("node", ["fake-upstream.mjs"], {
   cwd: SIBLING.pathname,
@@ -260,6 +266,8 @@ for (const r of results) {
   const fe = fetchChecksOf(r)
   console.log(`  lowering-pi    : ${PI_CELLS.map(([k]) => `${k}=${mark(pi[k])}`).join("  ")}`)
   console.log(`  lowering-fetch : ${FETCH_CELLS.map(([k]) => `${k}=${mark(fe[k])}`).join("  ")}`)
+  const ck = clockCheckOf(r, clockExpected)
+  console.log(`  brain clock()  : ${mark(ck)}${ck.通过 === false ? ` ${ck.说明}` : ""}`)
   for (const [k, c] of [
     ...Object.entries(pi).map(([k, c]) => [`pi/${k}`, c]),
     ...Object.entries(fe).map(([k, c]) => [`fetch/${k}`, c]),
@@ -279,7 +287,12 @@ await writeFile(
       跑于: new Date().toISOString(),
       打了真API: live,
       核对: Object.fromEntries(
-        results.map((r) => [r.name, r.启动失败 ? null : { pi: piChecksOf(r), fetch: fetchChecksOf(r) }]),
+        results.map((r) => [
+          r.name,
+          r.启动失败
+            ? null
+            : { pi: piChecksOf(r), fetch: fetchChecksOf(r), clock: clockCheckOf(r, clockExpected) },
+        ]),
       ),
       结果: results,
     },

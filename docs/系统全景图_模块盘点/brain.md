@@ -4,7 +4,7 @@
 
 ## 架构概览
 
-`@reinsjs/brain` 是 reins 预装的"驾驭经验"。`package.json` 里只有一个依赖：`@reinsjs/core`（`workspace:*`）；主入口零 Node 内置依赖，只用 Web 标准 API，唯一的 `node:*` 在子路径 `@reinsjs/brain/node`（文件系统技能载体 `fsSkillSource`，tsup `removeNodeProtocol: false`，`pnpm check:dist` 核对）。它不含循环、不含存储实现、不含降级层，只提供十四个可单独装拆的模块。
+`@reinsjs/brain` 是 reins 预装的"驾驭经验"。`package.json` 里只有一个依赖：`@reinsjs/core`（`workspace:*`）；主入口零 Node 内置依赖，只用 Web 标准 API，唯一的 `node:*` 在子路径 `@reinsjs/brain/node`（文件系统技能载体 `fsSkillSource`，tsup `removeNodeProtocol: false`，`pnpm check:dist` 核对）。它不含循环、不含存储实现、不含降级层，只提供十五个可单独装拆的模块。
 
 每个模块都是一个工厂函数 `xxx(options): Socket`，返回 core 定义的 `Socket`（`packages/core/src/loop/types.ts`）。Socket 只有五个钩子（`beforeModel` / `afterModel` / `beforeTool` / `afterTool` / `onTurnEnd`）加两项静态贡献（`tools` / `systemPrompt`，run 起步时算一次、整个 run 不变，用于满足 prompt cache 约束、续跑补齐 pending 时在场、并计入 `configHash`）。模块只依赖这份契约，不依赖 `runLoop` 的实现。
 
@@ -25,13 +25,14 @@
 | stop-after | beforeModel（名单校验）、onTurnEnd | 无 | opt-in | 不依赖存储 |
 | lazy-tools | beforeModel、beforeTool | 工具 `tool_find`（`resultTrust: "system"`）与规则提示 `LAZY_TOOL_RULES` + 菜单（每件 `lazy: true` 的工具一行（宿主 + 注册在它之前的 Socket 贡献，2026-09-22 起）），按 `SocketSetup` 算一次的函数形态 | opt-in：装了即开（无 eval 不进 README 推荐，eval 见 `examples/eval/fixtures/tool-discovery`） | 宿主没有一件 `lazy: true` 的工具、或已有同名 `tool_find` → **工具与菜单都不注册**并告警一次 |
 | sessions（2026-12-07；搜索 2026-12-12） | 无钩子 | 工具 `session_list` / `session_search`（宿主给了 `source.search` 才有）/ `session_read` / `session_recall`（结果缺省 untrusted）与规则提示 `sessionsRules(withRecall, withSearch)`，按 `SocketSetup` 算的函数形态 | opt-in：要给 `source`（宿主的 `SessionSource`） | 不依赖存储（读 `ctx.log`；外溢原件读 `ctx.blobs`，没有就回一句"no blob store"） |
+| clock（2026-12-13） | 无钩子 | 工具 `current_time`（`risk: "low"`、`replayable: true`、结果缺省 untrusted），按 `SocketSetup` 算的函数形态；**不贡献系统提示** | opt-in：装了即开 | 不依赖存储 |
 | forks（2026-12-08） | 无钩子 | 工具 `fork` / `fork_send`（`risk: "low"`、`replayable: true`）与规则提示 `FORKS_RULES`，按 `SocketSetup` 算的函数形态 | opt-in：要给 `dispatch` | 不依赖存储（读写 `ctx.log`：复制主会话、写任务）；分支须与主会话共用 EventLog / BlobStore / 注册表 |
 
 缺省开关的依据：`docs/archive/2026-10-30-决策日志DECISIONS-0.1至0.4.md` 2026-09-09 **E3** 行（spill 8k → 16k；compact / memory / handoff 不默认；perception / pins / budget / approval 推荐默认）与 2026-09-10 **E3c 结论**行（compact 含清单与 recall 后改为**推荐默认**，memory / handoff 仍不默认，其余不变），以及 `docs/待处理任务.md` 的 E3 / E3c 行。
 
 注册顺序有两处敏感（`onTurnEnd` 第一个给意见的 Socket 说了算）：handoff 应排在 compact 等可能返回 `pause` 的模块**之前**（否则回执说了交接却被别人暂停，回执撒谎）；budget 应排在 handoff **之后**（模型已决定交接就让它交接）。stop-after 排在 handoff 之后、compact / budget 之前（排在 handoff 前会吞掉已回执的交接）；halt-on-failure 建议排在**最前**（block 短路，后面的 Socket 看不到被拦的调用）。approval 建议排在 `sockets` **末尾**（至少在会 `rewrite` 入参的钩子之后），这样判定的是真正要执行的入参。
 
-十四个模块共用的几条写法约定：
+十五个模块共用的几条写法约定：
 
 - **规则提示同一形状**：带规则提示的模块（compact / pins / spill / handoff / memory / approval）都接受 `rules?: string | false`——缺省用内置文案，传字符串替换，传 `false` 则本模块完全不碰系统提示（宿主自己把导出的常量放进去）。
 - **给模型看的文字一律英文**：进的是模型上下文而不是给人看的日志，英文 token 更省、各家模型都熟；给人看的告警与构造期错误则是中文。
@@ -45,7 +46,11 @@
 | --- | --- |
 | `packages/brain/package.json` | 包声明：`@reinsjs/brain`，唯一依赖 `@reinsjs/core`，ESM、`sideEffects: false`；exports `.` 与 `./node` 两个入口 |
 | `packages/brain/tsup.config.ts` | 两个入口（index / node）；`removeNodeProtocol: false` 保住 `node:` 前缀 |
-| `packages/brain/src/index.ts` | 门面：十二个模块目录的 `export *`，文件头一句话概括每个模块 |
+| `packages/brain/src/index.ts` | 门面：十五个模块目录的 `export *`，文件头一句话概括每个模块 |
+| `packages/brain/src/clock/index.ts` | clock 子模块聚合导出 |
+| `packages/brain/src/clock/clock.ts` | `clock(options): Socket`（2026-12-13）：构造期三项校验；`ClockOptions`；内部 `validateCurrentTimeArgs`（只判形状、精确去重保序）、`isValidTimeZone`（构造期与执行期共用）、`localTime`（`formatToParts` 自拼，偏移自己算不读 `longOffset`，踩坑 63）、`renderCurrentTime`；撞名经 `ownToolsGuard` |
+| `packages/brain/src/clock/rules.ts` | `CLOCK_SOCKET_NAME`、`CURRENT_TIME_TOOL_NAME`、`currentTimeToolDescription(defaultTimeZone?)`（末句按是否配缺省时区二选一）、`CURRENT_TIME_INPUT_SCHEMA`、上限 `CURRENT_TIME_MAX_ZONES` 10 / `CURRENT_TIME_ZONE_MAX` 64 |
+| `packages/brain/src/clock/clock.test.ts` | 输出逐字（UTC 一行、多时区与不认识、去重、原文行首、defaultTimeZone 三种、日界线、夏令时前后、零点 h23、非整点偏移、同一次只取一次时刻）；入参校验各文案与码点长度；构造期校验；工具形状与说明二选一；不贡献系统提示；同名顶掉告警一次；与 runLoop 集成（untrusted、无 `tool_started`、Invalid arguments） |
 | `packages/brain/src/node.ts` | `@reinsjs/brain/node` 入口：`fsSkillSource(dir, { root? })`，`<dir>/<name>/SKILL.md` → `${root}/<name>/SKILL.md`；隐藏项与符号链接不列，read 二次防穿越并 realpath 防链接逃逸；ENAMETOOLONG / ELOOP / EACCES 等当"不存在"（不让宿主绝对路径进模型上下文） |
 | `packages/brain/src/node.test.ts` | fsSkillSource 在真实临时目录上的用例（列 / 读 / 越界 / 隐藏 / 符号链接 / 接到 skills()） |
 | `packages/brain/src/redaction.recipe.test.ts` | D5 脱敏配方的可执行版本（与根 README "Redacting what reaches the log" 逐字一致）：afterTool 草稿脱敏 + `append` 包装，锁住"脱敏 Socket 须排在 spill 前否则 blob 漏原文""包装管日志与模型视图、管不到 yield 出去的对象""客户端回填结果只有包装拦得住" |
@@ -55,7 +60,7 @@
 | `packages/brain/src/composition.test.ts` | 按 README 推荐顺序整套同装的集成用例（全库审查 2026-11-25 #70）：haltOnFailure → handoff → stopAfter → compact → budget → pins → lazyTools → approval 装在一起时的顺序约定与跨 run 的停止 / 续跑场景 |
 | `packages/brain/src/act-then-announce.recipe.test.ts` | "先做再通知"配方（与 brain README "Act, then announce" 逐字一致）：锁住"同批前一个失败则通知与收尾都被拦、run 不停"与"全部成功则本轮即 done" |
 | `packages/brain/src/shared/batch.ts` | `batchOf(ctx, module)`：取 `ctx.batch`，缺失（宿主装出两份 core、旧循环不填）时抛可读错误，halt-on-failure 与 stop-after 共用；`batchEventsOf(ctx)`（`ctx.batch.events`，旧循环不填时为空）与 `mergeEvents(head, tail)`（同一会话两段事件拼接、按 seq 去重，不按宿主 `newId` 生成的 id，踩坑 62），pins、handoff、compact 共用（2026-12-12，BUG-261212-6） |
-| `packages/brain/src/shared/own-tools.ts` | 自带工具撞名的统一处置（全库审查 #51）：`shadowingToolName(bound, own)`（同名且不是同一对象；给名字时同名即撞）、`shadowedToolWarning`、`ownToolsGuard`（按名字只告警一次）、`ownsTool(ctx, tool)`（钩子确认本 run 绑定的是自家那件）；compact / spill / pins / handoff / memory / skills / lazy-tools 共用 |
+| `packages/brain/src/shared/own-tools.ts` | 自带工具撞名的统一处置（全库审查 #51）：`shadowingToolName(bound, own)`（同名且不是同一对象；给名字时同名即撞）、`shadowedToolWarning`、`ownToolsGuard`（按名字只告警一次）、`ownsTool(ctx, tool)`（钩子确认本 run 绑定的是自家那件）；compact / spill / pins / handoff / memory / skills / lazy-tools / sessions / forks / clock 共用 |
 | `packages/brain/src/shared/paths.ts` | memory 与 skills 共用的根目录限定路径规范化 `resolveRootedPath(raw, root, field)`：拒绝 `.` / `..` / 反斜杠 / 百分号编码 / 控制字符 / 段首尾空白，折叠重复斜杠 |
 | `packages/brain/src/shared/segment.ts` | 段判据（compact、pins、perception 共用）：`atSegmentStart`、`modelActedSinceLastCompaction`、`currentSegment`、`timelineSoFar`，全从时间线读 |
 | `packages/brain/src/shared/view.ts` | 共用的带行号文件视图 `formatFileView`（范围、按字符上限逐行截断并提示续读；`enforceLimit` 硬上限模式给 skills：带范围也截、超长单行切开）与 `byteLength` / `humanSize` / `splitLines` / `numbered` |
@@ -226,6 +231,13 @@
 2. `fork({ task })`：读本会话原始行（只留壳）→ 最后一条 tools_bound 没有 `marksEnd`（TanStack 路径）拒 → 本会话是分支（`forkTaskOf`）拒 → `forkPointOf(本会话, toolCallId)` 得 atSeq → 推导分支 id → 中止检查（复制前最后一次）→ `forkSession` 复制 `[1, atSeq]`（目标非空时，seq = atSeq 的事件 id 与主会话一致即视为重放）→ 在 atSeq + 1 写任务 user_message（actor model、来源 `fork.task`、ref 主会话；已是本次的任务就跳过）→ 中止检查 → `dispatch({ kind: "start", …, atSeq, deliveryId })` → started 文案。
 3. `fork_send({ branch, message })`：本会话是分支拒 → 本会话时间线里找成功（结果 `isError === false`）的 fork 调用、按它的 toolCallId 重新推导 id 等于 `branch` 的那条 → 中止检查 → `dispatch({ kind: "message", …, forkToolCallId, draft })`（草稿 actor model、来源 `fork.message`、ref = deliveryId）。
 4. 宿主（不在本模块）：分支 run 收尾后 `branchReplyOf` → 按时机 `branchReplyDraft` → 进程内投回主会话；进程死后 `forkMessagesOf` 从主会话日志重建追加消息原样再交。
+
+### clock
+
+1. 构造期：`defaultTimeZone` 给了就必须是 1～64 码点、Intl 认得的字符串；`now` / `warn` 给了就必须是函数。
+2. run 起步：`tools` 先过 `ownToolsGuard`（`current_time` 被占用就不注册、告警一次）；不贡献系统提示。
+3. `current_time` 的 validate：`undefined` / `null` 当 `{}`、`timeZones: null` 当没给；非普通对象、多余键、`timeZones` 不是数组 / 超 10 项 / 项不是 1～64 码点的字符串 → RangeError（循环落 `Invalid arguments: …`）；按原文精确去重保序，不 trim、不判时区合法。
+4. execute：取一次 `now()`（不是有限数就抛一句说清的错误）；时区 = 模型给的，没给且配了 `defaultTimeZone` 就是它；第一行 `Now: <ISO 去毫秒> (UTC)`，每个时区一行 `<原文>: YYYY-MM-DD Weekday HH:mm (GMT±HH:MM)`（`formatToParts` 取数字段自拼，偏移 = 本地墙钟按 UTC 解读 − 时刻），Intl 不认的整行换提示。同步纯计算，不查 signal。
 
 ### approval
 

@@ -14,6 +14,8 @@
  */
 import { spawn } from "node:child_process"
 import { rm, writeFile } from "node:fs/promises"
+import { clock } from "../../packages/brain/dist/index.js"
+import { clockCheckOf, clockProbe } from "./clock-probe.mjs"
 import { FETCH_CELLS, fetchChecksOf } from "./fetch-verdict.mjs"
 import { readCf, readDeepSeek, readGateway } from "./secrets.mjs"
 
@@ -100,6 +102,7 @@ async function runArch(configFile, label, vars) {
   const result = {
     label,
     load: null,
+    clock: null,
     mcp: null,
     fake: null,
     live: null,
@@ -116,6 +119,8 @@ async function runArch(configFile, label, vars) {
     console.log("worker 就绪，开始探测")
     result.load = await probe("/load")
     console.log(`  /load  → HTTP ${result.load.status}`)
+    result.clock = await probe("/clock")
+    console.log(`  /clock → HTTP ${result.clock.status}`)
     // P1 ③：tools-mcp 主入口在 workerd 里连本地假 MCP 服务器（list + call），不出外网
     result.mcp = await probe("/mcp")
     console.log(`  /mcp   → HTTP ${result.mcp.status}`)
@@ -157,6 +162,8 @@ async function runArch(configFile, label, vars) {
 }
 
 // ---- 主流程 ----
+// clock 探针的期望值：同一个探针函数在 Node 里跑一遍（被测运行时的输出须与它逐字相同）
+const clockExpected = await clockProbe(clock)
 const ds = live ? await readDeepSeek() : null
 const gw = live ? await readGateway() : null
 const cf = live ? await readCf() : null
@@ -252,6 +259,17 @@ for (const [名, r] of [
     for (const [kind, c] of Object.entries(fetchChecksOf(r)))
       if (c.通过 === false) console.log(`      ✗ ${kind}: ${c.说明}`)
 }
+console.log("\n@reinsjs/brain clock()（与 Node 逐字比对）：")
+for (const [名, r] of [
+  ["最严档 2023，无 compat  ", old],
+  ["严格档 2026，无 compat  ", strict],
+  ["宽松档 nodejs_compat 开 ", compat],
+]) {
+  const c = r && !r.启动失败 ? clockCheckOf(r, clockExpected) : null
+  console.log(
+    `  ${名}: ${c ? (c.通过 === null ? "跳过" : c.通过 ? `通过（${c.说明}）` : `✗ ${c.说明}`) : r ? "启动/等待失败" : "未跑"}`,
+  )
+}
 for (const [名, r] of [
   ["最严档", old],
   ["严格档", strict],
@@ -270,6 +288,11 @@ await writeFile(
     {
       跑于: new Date().toISOString(),
       打了真API: live,
+      clock核对: {
+        最严档: old ? clockCheckOf(old, clockExpected) : null,
+        严格档: strict ? clockCheckOf(strict, clockExpected) : null,
+        宽松档: compat ? clockCheckOf(compat, clockExpected) : null,
+      },
       fetch版核对: {
         最严档: old ? fetchChecksOf(old) : null,
         严格档: strict ? fetchChecksOf(strict) : null,
@@ -289,6 +312,7 @@ for (const r of [old, strict, compat]) {
   if (!r) continue
   for (const [k, v] of Object.entries({
     load: r.load,
+    clock: r.clock,
     mcp: r.mcp,
     fake: r.fake,
     live: r.live,

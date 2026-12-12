@@ -39,7 +39,7 @@ Observing a run needs no hook in-process: `agent.run()` is an async generator th
 | package | what |
 | --- | --- |
 | `@reinsjs/core` | event timeline, store interfaces, projection, loop, run state, socket, replay |
-| `@reinsjs/brain` | perception, compact, pins, spill, handoff, memory, approval, budget, skills, lazy-tools, halt-on-failure, stop-after (`./node` has `fsSkillSource`) |
+| `@reinsjs/brain` | perception, compact, pins, spill, handoff, memory, approval, budget, skills, lazy-tools, halt-on-failure, stop-after, sessions, forks, clock (`./node` has `fsSkillSource`) |
 | `@reinsjs/lowering-fetch` | zero-dependency provider lowering on `fetch`: OpenAI Chat Completions, Anthropic Messages, OpenAI Responses |
 | `@reinsjs/lowering-pi` | provider lowering on top of pi-ai |
 | `@reinsjs/server` | Web-standard `(Request) => Response` handler, SSE, replay from `lastSeq`; `./node` adapter |
