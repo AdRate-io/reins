@@ -10,11 +10,19 @@
  * childSessionId 写进结果 JSON（模型可见，回放顺着它找子会话）。
  *
  * 子会话 id 缺省 `${父 sessionId}:${toolCallId}`：确定性派生，续跑时不靠内存、不靠宿主传回就能找回子会话。
- * **父日志里本次调用已有 `core.tool_started`** 即父在补跑同一个调用 → 续跑子 run（不带 input，宿主给子会话的结论从 `ctx.decisions`
- * 原样下传，多层嵌套逐层传）；循环在本工具返回 `subagentPause` 后必补写这条，所以识别得出。否则当这个专家的新一轮（带 input）——
- * 传自己的 `childSessionId` 就能跟同一个专家多轮对话。新一轮遇到子会话还有遗留 pending（子在等审批时父被停止，子收不到 signal），
- * 先用预中止的 `RunStop("host")` 跑一次子会话收尾（只收尾、不问模型，遗留调用落"之前的 run 中断了"），再带新任务开跑。
- * （2026-11-05 起；之前按"子日志末条是 run_paused"判，停止后同一专家的新任务会被吞掉。）
+ *
+ * **委派身份**（2026-12-12，BUG-261212-2）：新一轮写进子会话的任务带 `meta.parentToolCallId`。execute 一开头读子时间线，
+ * 找本次调用派的单（`delegationOf`），按它的段终点分四支：
+ * - 段以 `run_ended` 收尾 → 子早已做完（父的结果没落盘、或父进程在落盘前死了）：不跑子 run，从日志算结局直接返回；
+ * - 段被后来的一条用户消息截断（同一专家后来接了别的单、或宿主直接在子会话里跑过）→ 回 isError"被取代、结局未知"，不续跑；
+ * - 段还没终点（子在等审批，或父进程在子干活时死了）→ 续跑子 run（不带 input，宿主给子会话的结论从 `ctx.decisions` 原样下传，
+ *   多层嵌套逐层传）；
+ * - 找不到（这次调用没派过单，或 2026-12-12 之前写下、任务不带 meta 的旧子会话）→ 退回旧判据：父日志里本调用已有
+ *   `core.tool_started`（循环在本工具返回 `subagentPause` 后必补写）即续跑，否则当这个专家的新一轮（带 input）——传自己的
+ *   `childSessionId` 就能跟同一个专家多轮对话。新一轮遇到子会话还有遗留 pending（子在等审批时父被停止，子收不到 signal），
+ *   先用预中止的 `RunStop("host")` 跑一次子会话收尾（只收尾、不问模型，遗留调用落"之前的 run 中断了"），再带新任务开跑。
+ * 结局（`SubagentOutcome`）一律由 `subagentOutcomeOf` 从子时间线的委派段算：首次执行与恢复调同一个函数，逐字相同由构造保证。
+ * 边界：子 run 不占租约——父丢租约被别的实例接手、子 run 还在原进程里跑时，"段没终点 → 续跑"会让两个子 run 并发、撞 seq_conflict。
  * 深度守卫仍靠工具表：专家 agent 的工具表里不放 asTool 类工具。
  */
 import {
@@ -56,7 +64,7 @@ export interface AsToolOptions {
   childSessionId?: (ctx: ToolContext, input: SubagentTask) => string
 }
 
-/** 子 run 的用量汇总（从子会话时间线算，含续跑之前的部分） */
+/** 子 run 的用量汇总（从子会话时间线算到本次委派的段尾：含续跑之前的部分与同一子会话更早的委派，不含段尾之后的） */
 export interface SubagentUsage {
   requests: number
   input: number
@@ -72,7 +80,9 @@ export interface SubagentOutcome {
   childSessionId: string
   /** 只会是 done / handoff / error：paused 不落结果而是冒泡 */
   status: RunResult["status"]
-  /** 子 run 最后一轮的文本（最后一次工具调用之后的 model_text 拼接） */
+  /**
+   * 本次委派最后的文本：委派段内最后一次工具调用之后的 model_text 拼接（2026-12-12 起按段算，子暂停后续跑完成的含暂停前那段尾部文本）
+   */
   answer?: string
   /** handoff 时的目标会话，error 时的错误 */
   detail?: string
@@ -98,16 +108,116 @@ export const SUBAGENT_TASK_SCHEMA: Record<string, unknown> = {
  */
 export const SUBAGENT_TASK_SOURCE = "subagent.task"
 
-/** 新一轮子 run 的任务草稿：父模型写的话记在模型名下 */
-function subagentTaskDraft(task: string, parentSessionId: string): EventDraft[] {
+/** 新一轮子 run 的任务草稿：父模型写的话记在模型名下；`meta.parentToolCallId` 是委派身份（模型不可见） */
+function subagentTaskDraft(task: string, parentSessionId: string, parentToolCallId: string): EventDraft[] {
   return [
     {
       type: "core.user_message",
       actor: "model",
       provenance: { source: SUBAGENT_TASK_SOURCE, ref: parentSessionId },
-      payload: { content: [{ type: "text", text: task }] },
+      payload: { content: [{ type: "text", text: task }], meta: { parentToolCallId } },
     },
   ]
+}
+
+/**
+ * 委派被取代时回给父模型的话：段被后来的用户消息截断，子会话里这单的结局已无从判定。
+ * 不续跑——续跑会让子模型接着后来那段对话往下说，拿到的结局是别人的
+ */
+export const SUBAGENT_SUPERSEDED_TEXT =
+  "This delegation was interrupted and superseded by later input to the same expert session; its outcome is unknown."
+
+/**
+ * 子时间线里的一次委派（下标都指向子时间线数组）：`start` 是任务消息；`stop` 是段终点——
+ * 第一条 `run_ended`（含在段内）、下一条 `core.user_message`（不含，属于别人）、或还没有
+ */
+interface Delegation {
+  start: number
+  stop: { kind: "ended"; index: number } | { kind: "superseded"; index: number } | { kind: "open" }
+}
+
+/**
+ * 找本次调用派的单：最后一条 `provenance = { source: SUBAGENT_TASK_SOURCE, ref: 父会话 }` 且 `meta.parentToolCallId` 是本调用的
+ * user_message，段从它开始，到其后**先出现的** run_ended 或下一条 user_message（任何来源）为止。
+ * 下一条用户消息也算终点：同一专家的后一单会先用 RunStop("host") 收尾前一单的遗留（落的是 run_paused 不是 run_ended）再追加任务，
+ * 只截到 run_ended 的话前一单会拿到后一单的结局
+ */
+function delegationOf(
+  timeline: readonly Event[],
+  parentSessionId: string,
+  parentToolCallId: string,
+): Delegation | undefined {
+  let start = -1
+  for (let i = timeline.length - 1; i >= 0; i--) {
+    const e = timeline[i] as Event
+    if (e.type !== "core.user_message") continue
+    if (e.provenance?.source !== SUBAGENT_TASK_SOURCE || e.provenance.ref !== parentSessionId) continue
+    const meta = (e.payload as { meta?: unknown } | null)?.meta
+    if (
+      typeof meta === "object" &&
+      meta !== null &&
+      (meta as { parentToolCallId?: unknown }).parentToolCallId === parentToolCallId
+    ) {
+      start = i
+      break
+    }
+  }
+  if (start < 0) return undefined
+  for (let i = start + 1; i < timeline.length; i++) {
+    const type = (timeline[i] as Event).type
+    if (type === "core.run_ended") return { start, stop: { kind: "ended", index: i } }
+    if (type === "core.user_message") return { start, stop: { kind: "superseded", index: i } }
+  }
+  return { start, stop: { kind: "open" } }
+}
+
+/**
+ * 委派段 → 写进父 tool_result 的结局（纯函数，首次执行与恢复共用，逐字相同由此保证）。
+ * `segment.start` 是任务消息下标，`segment.end` 是收尾那条 `run_ended` 的下标（含）：
+ * - status 取段尾 run_ended；载荷不合规（绕过循环写进来的）按 error 报，不猜；
+ * - answer（done / handoff）= 段内最后一个 tool_call 之后的 model_text，换行拼接——子暂停后续跑完成的，含暂停前那段尾部文本；
+ * - detail：handoff 取 toSessionId，error 取段内 run_ended 之前最近一条 core.error 的 message（`fail()` 同批写，就是终结那条）；
+ * - usage 算到段尾为止（子时间线 [0, end]）：委派结束后宿主又在子会话里跑的段不算进来
+ */
+function subagentOutcomeOf(
+  timeline: readonly Event[],
+  segment: { start: number; end: number },
+  opts: { childSessionId: string; role?: string | undefined },
+): { outcome: SubagentOutcome; isError: boolean } {
+  const ended = (timeline[segment.end] as Event).payload as { status?: unknown; toSessionId?: unknown } | null
+  const toSessionId = typeof ended?.toSessionId === "string" ? ended.toSessionId : undefined
+  const status: SubagentOutcome["status"] =
+    ended?.status === "done" ? "done" : ended?.status === "handoff" && toSessionId ? "handoff" : "error"
+  // 键序与 2026-12-12 之前的实现一致（role, childSessionId, status, usage, answer, detail）：模型看到的 JSON 形状不变
+  const outcome: SubagentOutcome = {
+    ...(opts.role !== undefined ? { role: opts.role } : {}),
+    childSessionId: opts.childSessionId,
+    status,
+    usage: usageOf(timeline.slice(0, segment.end + 1)),
+  }
+  const inSegment = timeline.slice(segment.start, segment.end)
+  if (status === "error") {
+    let message: unknown
+    for (const e of inSegment)
+      if (e.type === "core.error") message = (e.payload as { message?: unknown }).message
+    outcome.detail = `expert failed: ${typeof message === "string" ? message : "unknown error"}`
+    return { outcome, isError: true }
+  }
+  let answer: string[] = []
+  for (const e of inSegment) {
+    if (e.type === "core.tool_call")
+      answer = [] // 答案 = 最后一次工具调用之后的文本
+    else if (e.type === "core.model_text") answer.push((e.payload as { text: string }).text)
+  }
+  outcome.answer = answer.join("\n")
+  if (status === "handoff")
+    outcome.detail = `expert handed off to session ${toSessionId}; its work continues there`
+  return { outcome, isError: false }
+}
+
+/** 结局 → 父 tool_result（JSON，模型可见） */
+function outcomeResult({ outcome, isError }: { outcome: SubagentOutcome; isError: boolean }): ToolResult {
+  return { content: [{ type: "text", text: JSON.stringify(outcome, null, 2) }], isError }
 }
 
 /** 缺省子会话 id：父会话 + 这次调用，确定性派生 */
@@ -134,9 +244,22 @@ export function asTool(agent: Agent, opts: AsToolOptions): Tool {
     },
     async execute(input, ctx) {
       const childSessionId = (opts.childSessionId ?? defaultChildSessionId)(ctx, input)
-      // 父日志里本调用已开始动手 → 父在补跑同一个调用：续跑子 run，不再追加 input
-      const resuming = await hasStarted(ctx.log, ctx.sessionId, ctx.toolCallId)
-      if (!resuming && pendingToolCalls(await readTimeline(log, childSessionId, { registry })).length > 0) {
+      const outcomeOpts = { childSessionId, role: opts.role }
+      const before = await readTimeline(log, childSessionId, { registry })
+      // 委派身份：本调用派过的单在子会话里走到哪了（四支见文件头）
+      const delegation = delegationOf(before, ctx.sessionId, ctx.toolCallId)
+      if (delegation?.stop.kind === "ended") {
+        // 子早已做完：结局从日志算，不跑子 run、不再 ctx.spend（这次没有新花费）
+        return outcomeResult(
+          subagentOutcomeOf(before, { start: delegation.start, end: delegation.stop.index }, outcomeOpts),
+        )
+      }
+      if (delegation?.stop.kind === "superseded") {
+        return { content: [{ type: "text", text: SUBAGENT_SUPERSEDED_TEXT }], isError: true }
+      }
+      // 段没终点 → 续跑；找不到 → 旧子会话（任务无 meta）退回"父日志里本调用已开始动手"判续跑
+      const resuming = delegation !== undefined || (await hasStarted(ctx.log, ctx.sessionId, ctx.toolCallId))
+      if (!resuming && pendingToolCalls(before).length > 0) {
         // 新一轮，但子会话还有遗留 pending：先按停止收尾，否则带新任务开跑时会先补跑 / 再挂起那些旧调用。
         // 用 RunStop("host")：遗留可能是父进程中途死亡留下的，也可能是用户停止时子在等审批——这里分不清，
         // 子模型读到的是"之前的 run 中断了"，不说"用户停止"
@@ -154,14 +277,13 @@ export function asTool(agent: Agent, opts: AsToolOptions): Tool {
         sessionId: childSessionId,
         // 任务是父模型写的：如实记 actor model（宪法二），provenance 指回父会话。trust 不写，按 actor 缺省为 model；
         // 降级层只看 untrusted 决定包不包标记，所以模型看到的字节与此前（actor user、trust principal）逐字相同
-        ...(resuming ? {} : { input: subagentTaskDraft(input.task, ctx.sessionId) }),
+        ...(resuming ? {} : { input: subagentTaskDraft(input.task, ctx.sessionId, ctx.toolCallId) }),
         // 宿主给别的会话的结论原样下传：子循环把 sessionId 等于自己的拿去校验并记事件，其余再转发给它的工具（多层嵌套）
         ...(ctx.decisions && ctx.decisions.length > 0 ? { decisions: ctx.decisions } : {}),
         ...(ctx.principal ? { principal: ctx.principal } : {}),
         ...(abort === "linked" && ctx.signal ? { signal: ctx.signal } : {}),
       })
 
-      let answer: string[] = []
       let result: RunResult
       while (true) {
         const step = await run.next()
@@ -169,19 +291,9 @@ export function asTool(agent: Agent, opts: AsToolOptions): Tool {
           result = step.value
           break
         }
-        const e = step.value
-        switch (e.type) {
-          case "core.budget_usage":
-            // 预算合算：子的每次模型请求都记到父 run 的账上
-            ctx.spend?.((e.payload as BudgetUsagePayload).tokens)
-            break
-          case "core.tool_call":
-            answer = [] // 答案 = 最后一次工具调用之后的文本
-            break
-          case "core.model_text":
-            answer.push((e.payload as { text: string }).text)
-            break
-        }
+        // 预算合算：子的每次模型请求都记到父 run 的账上。答案不在这里攒：结局一律从日志算（subagentOutcomeOf）
+        if (step.value.type === "core.budget_usage")
+          ctx.spend?.((step.value.payload as BudgetUsagePayload).tokens)
       }
 
       if (result.status === "paused") {
@@ -194,28 +306,17 @@ export function asTool(agent: Agent, opts: AsToolOptions): Tool {
         })
       }
 
-      const outcome: SubagentOutcome = {
-        ...(opts.role !== undefined ? { role: opts.role } : {}),
-        childSessionId,
-        status: result.status,
-        usage: usageOf(await readTimeline(log, childSessionId, { registry })),
-      }
-      let isError = false
-      switch (result.status) {
-        case "done":
-          outcome.answer = answer.join("\n")
-          break
-        case "handoff":
-          outcome.answer = answer.join("\n")
-          outcome.detail = `expert handed off to session ${result.toSessionId}; its work continues there`
-          break
-        case "error":
-          isError = true
-          outcome.detail = `expert failed: ${(result.error.payload as { message?: string }).message ?? "unknown error"}`
-          break
-      }
-      const res: ToolResult = { content: [{ type: "text", text: JSON.stringify(outcome, null, 2) }], isError }
-      return res
+      // done / handoff / error：与恢复路径同一个函数、同一种段，从子时间线算结局
+      const after = await readTimeline(log, childSessionId, { registry })
+      const end = after.findIndex((e) => e.seq === result.lastSeq)
+      if (end < 0 || (after[end] as Event).type !== "core.run_ended")
+        throw new Error(`expert session ${childSessionId} has no run_ended at seq ${result.lastSeq}`)
+      const upToEnd = after.slice(0, end + 1)
+      const own = delegationOf(upToEnd, ctx.sessionId, ctx.toolCallId)
+      // 段起点：本次委派的任务消息；旧子会话续跑（任务无 meta）退回段尾之前最后一条用户消息，即那单的任务
+      const start =
+        own?.stop.kind === "ended" && own.stop.index === end ? own.start : lastUserMessageBefore(upToEnd, end)
+      return outcomeResult(subagentOutcomeOf(after, { start, end }, outcomeOpts))
     },
   })
 }
@@ -227,6 +328,12 @@ async function hasStarted(parentLog: EventLog, sessionId: string, toolCallId: st
       return true
   }
   return false
+}
+
+/** 下标 end 之前最后一条 user_message 的下标；没有就是 0（整段从头算） */
+function lastUserMessageBefore(timeline: readonly Event[], end: number): number {
+  for (let i = end - 1; i >= 0; i--) if ((timeline[i] as Event).type === "core.user_message") return i
+  return 0
 }
 
 /** 子会话时间线里的用量合计：每条 budget_usage 一次请求，tool_call 计工具次数 */

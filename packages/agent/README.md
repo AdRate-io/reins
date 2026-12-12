@@ -58,6 +58,15 @@ const lead = createAgent({
 
 Whether to call an expert, what to ask, and whether to trust the answer are the parent model's decisions; there is no orchestrator. `asTool` handles what a hand-rolled wrapper gets wrong: when the child pauses for approval the **parent pauses too** (`Interruption { kind: "subagent" }` carries the child's interruptions), the host answers with `decisions: [{ toolCallId, sessionId: childSessionId, approved, by }]`, and the child's tokens count against the parent's budget. With the default `abort: "linked"`, stopping the parent (`abort(new RunStop())`) stops the child too and closes its pending calls; a later call to the same expert starts a fresh task instead of resuming the stopped one. The task is recorded in the child session as written by the parent model — `actor: "model"`, `provenance: { source: SUBAGENT_TASK_SOURCE, ref: parentSessionId }` (since 0.10; older child sessions keep `actor: "user"`); what the child model sees is unchanged. `examples/team` in the repository is a complete three-role setup on Postgres.
 
+**Recovery.** The task message also carries `payload.meta: { parentToolCallId }` — the parent call that delegated it; it never reaches any model. When the parent run replays that call (its result was not saved, or the parent process died while the expert was working), `asTool` looks the delegation up in the child session instead of starting over:
+
+- the expert already finished (`run_ended`): the outcome is rebuilt from the child log and returned without running the expert again — byte-for-byte the result the first execution produced;
+- the expert is still mid-task (waiting for approval, or cut off by the crash): the child run is resumed where it stopped; the task is not sent again;
+- later input reached the same child session first (another call to the same expert with a fixed `childSessionId`, or your host ran it directly): the call returns `isError` with `SUBAGENT_SUPERSEDED_TEXT` — its outcome is unknown, and the expert is not resumed into someone else's conversation;
+- no delegation found (child sessions written before this release): the previous rule applies — resume if the parent log has `core.tool_started` for the call, otherwise start a new task.
+
+The outcome is computed from the delegation's segment of the child log, from its task message to the run that ended it: `answer` is the text after the last tool call in that segment — so a delegation that paused and was resumed also includes text written before the pause — and `usage` counts the child session up to the end of that segment, not runs your host started there afterwards. Child runs do not take the run lease: if another instance takes over the parent while the original process is still running the expert, both can run the child and one fails with `seq_conflict`.
+
 ## What you get for free
 
 - An append-only timeline you can replay, fork and audit — the model reads what actually happened, in order.

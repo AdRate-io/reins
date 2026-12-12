@@ -15,6 +15,12 @@ import type { ContentPart, Event } from "./base.js"
 /** 用户说话。中途插话不需要特殊机制，再 append 一条即可。 */
 export interface UserMessagePayload {
   content: ContentPart[]
+  /**
+   * 写入方附带的读侧记录，**不进模型上下文**（降级层、transcriptOf、handoff 只取 content）。目前只有 asTool 子代理任务的
+   * `parentToolCallId`：子会话据此认出"这是父会话哪一次调用派的单"，父续跑时按它恢复结局或续跑。可选字段，不升版本。
+   * 经 HTTP 进来的用户消息由 server 重建、带不进来
+   */
+  meta?: Record<string, unknown>
 }
 
 /** 模型正文。流式增量在降级层聚合，日志里只存完整的一段。 */

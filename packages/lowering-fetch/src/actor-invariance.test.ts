@@ -23,7 +23,7 @@ const model = (api: FetchApi): FetchModel => ({
 })
 
 /** 一段时间线：第一条用户消息的写入者按 variant 不同，其余逐字相同 */
-function timeline(variant: "user" | "subagent"): Event[] {
+function timeline(variant: "user" | "subagent" | "subagent-meta"): Event[] {
   const task =
     variant === "user"
       ? { actor: "user" as const, trust: "principal" as const }
@@ -35,7 +35,11 @@ function timeline(variant: "user" | "subagent"): Event[] {
   return [
     createCoreEvent(registry, {
       type: "core.user_message",
-      payload: { content: [{ type: "text", text: "check the Q4 budget" }] },
+      payload: {
+        content: [{ type: "text", text: "check the Q4 budget" }],
+        // asTool 委派身份（2026-12-12）：读侧记录，不进模型上下文
+        ...(variant === "subagent-meta" ? { meta: { parentToolCallId: "p1" } } : {}),
+      },
       sessionId: "s1",
       seq: 1,
       at: 1,
@@ -82,7 +86,7 @@ describe("user_message 的写入者不改变请求体", () => {
     it(`${api}：actor user / principal 与 actor model / model + subagent.task 的请求体逐字相同`, () => {
       const m = model(api)
       const lowering = new FetchLowering({ apiKey: () => "k", models: [m] })
-      const body = (v: "user" | "subagent") =>
+      const body = (v: "user" | "subagent" | "subagent-meta") =>
         JSON.stringify(
           (
             lowering.toRequest({ events: timeline(v), model: { provider: m.provider, id: m.id } })
@@ -93,6 +97,8 @@ describe("user_message 的写入者不改变请求体", () => {
         )
       expect(body("subagent")).toBe(body("user"))
       expect(body("user")).toContain("check the Q4 budget")
+      // 任务带 payload.meta（委派身份）时请求体逐字不变：meta 不进模型上下文
+      expect(body("subagent-meta")).toBe(body("subagent"))
     })
   }
 })

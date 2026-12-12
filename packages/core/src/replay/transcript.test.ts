@@ -244,6 +244,22 @@ describe("transcriptOf：消息身份", () => {
     expect(t.rows[1]).toMatchObject({ kind: "message", actor: "host", source: "cron" })
     expect(t.rows[2]).toMatchObject({ kind: "message", actor: "model", source: "subagent.task" })
   })
+
+  it("payload.meta（asTool 委派身份）不进抽取：带与不带逐字相同", () => {
+    const task = { actor: "model", trust: "model", provenance: { source: "subagent.task", ref: "parent" } }
+    const plain = transcriptOf([user(1, "do X", task), text(2, "done")])
+    const withMeta = transcriptOf([
+      ev(
+        1,
+        "core.user_message",
+        { content: [{ type: "text", text: "do X" }], meta: { parentToolCallId: "p1" } },
+        task,
+      ),
+      text(2, "done"),
+    ])
+    expect(withMeta).toEqual(plain)
+    expect(JSON.stringify(withMeta)).not.toContain("parentToolCallId")
+  })
 })
 
 describe("transcriptOf：分轮与配对", () => {
