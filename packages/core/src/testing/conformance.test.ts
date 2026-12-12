@@ -5,11 +5,17 @@
 import { describe, expect, it } from "vitest"
 import type { Event } from "../events/base.js"
 import { StoreError } from "../store/errors.js"
-import { InMemoryBlobStore, InMemoryEventLog, InMemoryRunLease } from "../store/in-memory.js"
+import {
+  InMemoryBlobStore,
+  InMemoryEventLog,
+  InMemoryMemoryStore,
+  InMemoryRunLease,
+} from "../store/in-memory.js"
 import type { BlobMeta, BlobStore, EventLog, ReadOptions } from "../store/types.js"
 import { blobStoreConformance } from "./blob-store.js"
 import { eventLogConformance } from "./event-log.js"
 import type { TestHarness } from "./harness.js"
+import { memoryStoreConformance } from "./memory-store.js"
 import { runLeaseConformance } from "./run-lease.js"
 
 /** 让出一次事件循环：并发写入者在"查"与"写"之间被交错 */
@@ -109,7 +115,36 @@ class AliasingBlobStore implements BlobStore {
   }
 }
 
+/** 条件写先读、让出一次事件循环、再写：比较与写入不是一个原子动作，并发两次都会以为自己命中 */
+class RacyMemoryStore extends InMemoryMemoryStore {
+  override async writeIf(path: string, expected: string | null, content: string | null): Promise<boolean> {
+    const current = await this.read(path)
+    await tick()
+    if (current !== expected) return false
+    if (content === null) await this.delete(path)
+    else await this.write(path, content)
+    return true
+  }
+}
+
+/** 条件写用 `||` 取值：空串被折成"不存在"（比较本身仍原子，只坏这一处） */
+class FalsyMemoryStore extends InMemoryMemoryStore {
+  override async writeIf(path: string, expected: string | null, content: string | null): Promise<boolean> {
+    return super.writeIf(path, expected || null, content)
+  }
+}
+
 describe("conformance suites catch broken backends", () => {
+  it("MemoryStore: a read-yield-write writeIf fails the concurrent writeIf case", async () => {
+    const failed = await failingCases((t) => memoryStoreConformance(t, () => new RacyMemoryStore()))
+    expect(failed).toEqual(["two concurrent writeIf calls with the same expected content: exactly one wins"])
+  })
+
+  it('MemoryStore: a writeIf that folds "" into null with || fails the empty-string case', async () => {
+    const failed = await failingCases((t) => memoryStoreConformance(t, () => new FalsyMemoryStore()))
+    expect(failed).toEqual(['an empty string as expected means "exists and is empty", distinct from null'])
+  })
+
   it("EventLog: a check-then-write backend without a unique (session, seq) fails the concurrent append case", async () => {
     const failed = await failingCases((t) => eventLogConformance(t, () => new RacyEventLog()))
     expect(failed).toContain(
@@ -141,5 +176,6 @@ describe("conformance suites catch broken backends", () => {
     expect(await failingCases((t) => eventLogConformance(t, () => new InMemoryEventLog()))).toEqual([])
     expect(await failingCases((t) => runLeaseConformance(t, () => new InMemoryRunLease()))).toEqual([])
     expect(await failingCases((t) => blobStoreConformance(t, () => new InMemoryBlobStore()))).toEqual([])
+    expect(await failingCases((t) => memoryStoreConformance(t, () => new InMemoryMemoryStore()))).toEqual([])
   })
 })

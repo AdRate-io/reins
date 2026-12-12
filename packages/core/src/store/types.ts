@@ -83,6 +83,17 @@ export interface MemoryStore {
   write(path: string, content: string): Promise<void>
   /** 幂等：不存在也不报错 */
   delete(path: string): Promise<void>
+  /**
+   * 可选：条件写（比较并交换，BUG-261212-7）。当前内容严格等于 `expected` 才动手，返回是否生效：
+   * - `expected` 为 null 表示"此刻不存在"；空串是"存在且为空"，与 null 不同
+   * - `content` 为 null 表示删除，否则整份写入
+   * - 比较与写入必须是一个原子动作：同一个 `expected` 并发两次（写不同的新内容），恰好一次返回 true
+   * - 条件不符返回 false、什么都不动，不抛错；存储不可用时照常抛
+   *
+   * 两个会话改同一份记忆时，brain 的编辑与单文件改名靠它把"读到的版本"带进写入，后写的一方收到冲突而不是悄悄覆盖。
+   * 不实现时 memory 工具退回覆盖写并告警一次。官方三家（内存 / sqlite / pg）都提供
+   */
+  writeIf?(path: string, expected: string | null, content: string | null): Promise<boolean>
 }
 
 /**

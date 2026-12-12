@@ -1,5 +1,5 @@
 import type { MemoryStore } from "@reinsjs/core"
-import type { PgClient } from "./client.js"
+import type { PgClient, PgQueryResult } from "./client.js"
 import { assertTableName, DEFAULT_MEMORY_TABLE } from "./schema.js"
 
 export interface PgMemoryStoreOptions {
@@ -48,6 +48,37 @@ export class PgMemoryStore implements MemoryStore {
 
   async delete(path: string): Promise<void> {
     await this.client.query(`DELETE FROM ${this.table} WHERE path = $1`, [path])
+  }
+
+  /**
+   * 条件写（BUG-261212-7）：每种情形一条语句、不开事务（本包的通则，传连接池即可），按 `RETURNING` 的行数判是否生效。
+   * 并发安全靠 Postgres 自身：两个 UPDATE / DELETE 撞同一行时后到者等行锁，放行后按新版本重判 WHERE，内容已变即零行；
+   * 两个 INSERT 撞同一主键时后到者等前者提交，再走 DO NOTHING
+   */
+  async writeIf(path: string, expected: string | null, content: string | null): Promise<boolean> {
+    const t = this.table
+    let res: PgQueryResult
+    if (expected === null && content === null) {
+      res = await this.client.query(`SELECT path FROM ${t} WHERE path = $1`, [path])
+      return res.rows.length === 0
+    }
+    if (expected === null) {
+      res = await this.client.query(
+        `INSERT INTO ${t} (path, content, updated_at) VALUES ($1, $2, $3) ON CONFLICT (path) DO NOTHING RETURNING path`,
+        [path, content, this.now()],
+      )
+    } else if (content === null) {
+      res = await this.client.query(`DELETE FROM ${t} WHERE path = $1 AND content = $2 RETURNING path`, [
+        path,
+        expected,
+      ])
+    } else {
+      res = await this.client.query(
+        `UPDATE ${t} SET content = $1, updated_at = $2 WHERE path = $3 AND content = $4 RETURNING path`,
+        [content, this.now(), path, expected],
+      )
+    }
+    return res.rows.length > 0
   }
 }
 

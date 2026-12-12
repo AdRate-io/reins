@@ -99,7 +99,7 @@ function config(
 }
 
 /** 记下每次 list / read 的存储包装，可让某一类操作抛错 */
-function spyStore(inner: MemoryStore, fail: { list?: boolean; read?: boolean } = {}) {
+function spyStore(inner: InMemoryMemoryStore, fail: { list?: boolean; read?: boolean } = {}) {
   const calls = { list: 0, read: 0, listPrefixes: [] as string[] }
   const store: MemoryStore = {
     async list(prefix) {
@@ -115,6 +115,7 @@ function spyStore(inner: MemoryStore, fail: { list?: boolean; read?: boolean } =
     },
     write: (p, c) => inner.write(p, c),
     delete: (p) => inner.delete(p),
+    writeIf: (p, e, c) => inner.writeIf(p, e, c),
   }
   return { store, calls }
 }
@@ -251,6 +252,7 @@ describe("loadMemoryIndex：读与 memory 工具同一块存储", () => {
       },
       write: (p, c) => inner.write(p, c),
       delete: (p) => inner.delete(p),
+      writeIf: (p, e, c) => inner.writeIf(p, e, c),
     }
     await expect(loadMemoryIndex(bindMemoryFs(asyncFail), LIMITS)).rejects.toThrow("read down")
     const syncFail: MemoryStore = {
@@ -291,6 +293,7 @@ describe("loadMemoryIndex：读与 memory 工具同一块存储", () => {
       },
       write: (p, c) => inner.write(p, c),
       delete: (p) => inner.delete(p),
+      writeIf: (p, e, c) => inner.writeIf(p, e, c),
     }
     const errors: unknown[] = []
     expect(await loadMemoryIndex(bindMemoryFs(store), LIMITS, { onReadError: (e) => errors.push(e) })).toBe(
@@ -335,6 +338,7 @@ describe("loadMemoryIndex：读与 memory 工具同一块存储", () => {
       read: async () => null,
       write: (p, c) => inner.write(p, c),
       delete: (p) => inner.delete(p),
+      writeIf: (p, e, c) => inner.writeIf(p, e, c),
     }
     expect(await loadMemoryIndex(bindMemoryFs(vanishing), LIMITS)).toBeUndefined()
   })
@@ -442,6 +446,7 @@ describe("memory({ index }) × runLoop", () => {
     const store: MemoryStore = {
       write: (p, c) => inner.write(p, c),
       delete: (p) => inner.delete(p),
+      writeIf: (p, e, c) => inner.writeIf(p, e, c),
       list: async (p) => {
         if (flaky.fail) throw new Error("store down")
         return inner.list(p)
@@ -541,6 +546,7 @@ describe("memory({ index }) × runLoop", () => {
       },
       write: (p, c) => inner.write(p, c),
       delete: (p) => inner.delete(p),
+      writeIf: (p, e, c) => inner.writeIf(p, e, c),
     }
     const log = new InMemoryEventLog()
     await drain(
@@ -594,6 +600,7 @@ describe("memory({ index }) × runLoop", () => {
             },
             write: (p, c) => two.write(p, c),
             delete: (p) => two.delete(p),
+            writeIf: (p, e, c) => two.writeIf(p, e, c),
           },
           signal: ac3.signal,
           sockets: [memory({ index: { onError: (e) => errors.push(e) } })],
@@ -694,6 +701,7 @@ describe("memory({ index }) × runLoop", () => {
       },
       write: (p, c) => inner.write(p, c),
       delete: (p) => inner.delete(p),
+      writeIf: (p, e, c) => inner.writeIf(p, e, c),
     }
     const partialSeen: unknown[] = []
     const log = new InMemoryEventLog()

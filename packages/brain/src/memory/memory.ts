@@ -118,7 +118,7 @@ export interface MemoryOptions {
   /**
    * 告警出口（各自每个 memory() 实例只告警一次）：没有 MemoryStore；namespace 返回值不合规（给了 `index.onError` 时索引路径上的改由它报，工具路径照旧告警）；工具表里已有别家的 memory 工具
    * （宿主或排在前面的 Socket，如 MCP，此时本模块整个不注册）；索引读取失败（给了 `index.onError` 时改由它逐次报）；
-   * `index.onError` 自己抛错。缺省 console.warn
+   * `index.onError` 自己抛错；MemoryStore 没有 `writeIf`（编辑与改名退回覆盖写，只转发四个方法的包装层也算）。缺省 console.warn
    */
   warn?: (message: string) => void
 }
@@ -257,9 +257,23 @@ export function memory(opts: MemoryOptions = {}): Socket {
     warn,
   })
 
+  /**
+   * 存储没有条件写（`writeIf`）：编辑与改名退回覆盖写，两个会话同时改同一文件时后写的悄悄盖掉先写的（BUG-261212-7）。
+   * 告警一次（独立标志，与"没有 MemoryStore"那条互不影响）。宿主自己包了一层只转发四个方法的 store 也会走到这里
+   */
+  let warnedNoWriteIf = false
   /** 本次 setup 下工具与规则是否注册：有 MemoryStore 且没被顶掉。tools 与 systemPrompt 共用，告警各只一次 */
   const available = (setup: SocketSetup): boolean => {
-    if (setup.memory) return registers(setup)
+    if (setup.memory) {
+      if (!registers(setup)) return false
+      if (typeof setup.memory.writeIf !== "function" && !warnedNoWriteIf) {
+        warnedNoWriteIf = true
+        warn(
+          "[reins/memory] The MemoryStore has no writeIf, so memory edits and renames fall back to plain overwrites: if two sessions edit the same memory file at the same time, the later write silently replaces the earlier one. Implement writeIf on the store (and forward it from any wrapper around it) to get conflict detection.",
+        )
+      }
+      return true
+    }
     if (!warned) {
       warned = true
       warn(

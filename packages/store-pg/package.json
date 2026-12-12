@@ -39,6 +39,7 @@
   },
   "devDependencies": {
     "@electric-sql/pglite": "0.5.8",
+    "@reinsjs/brain": "workspace:*",
     "@reinsjs/server": "workspace:*",
     "@types/node": "^22.0.0",
     "@types/pg": "^8.23.0",

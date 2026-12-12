@@ -2,7 +2,8 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
-import { InMemoryEventLog, type StoreError } from "@reinsjs/core"
+import { bindMemoryFs, executeMemoryCommand, parseMemoryCommand } from "@reinsjs/brain"
+import { InMemoryEventLog, InMemoryMemoryStore, type MemoryStore, type StoreError } from "@reinsjs/core"
 import {
   blobStoreConformance,
   collect,
@@ -15,6 +16,7 @@ import {
   DEFAULT_MEMORY_TABLE,
   migrateSqlite,
   SQLITE_SCHEMA_SQL,
+  type SqliteDatabase,
   SqliteEventLog,
   SqliteMemoryStore,
   sqliteStores,
@@ -33,6 +35,31 @@ memoryStoreConformance(
   { describe, it },
   () => sqliteStores(memoryDb()).memory as NonNullable<ReturnType<typeof sqliteStores>["memory"]>,
 )
+
+/**
+ * bun:sqlite 形状：查不到时 `get()` 返回 null（node:sqlite 返回 undefined）。CI 不装 bun，用包装把 node:sqlite 改成这个形状，
+ * 记忆一致性套件再跑一遍，挡住"按 === undefined 判空"一类只在 bun 上错的写法
+ */
+function bunShaped(db: DatabaseSync): SqliteDatabase {
+  return {
+    exec: (sql) => db.exec(sql),
+    prepare: (sql) => {
+      const stmt = db.prepare(sql)
+      return {
+        run: (...params) => stmt.run(...params),
+        all: (...params) => stmt.all(...params),
+        get: (...params) => stmt.get(...params) ?? null,
+      }
+    },
+  }
+}
+describe("bun:sqlite 形状的驱动（get 查不到返回 null）", () => {
+  memoryStoreConformance(
+    { describe, it },
+    () =>
+      sqliteStores(bunShaped(memoryDb())).memory as NonNullable<ReturnType<typeof sqliteStores>["memory"]>,
+  )
+})
 
 describe("@reinsjs/store-sqlite：SQLite 特有行为", () => {
   const dir = mkdtempSync(join(tmpdir(), "reins-sqlite-"))
@@ -160,6 +187,190 @@ describe("@reinsjs/store-sqlite：SQLite 特有行为", () => {
     expect(new SqliteMemoryStore(db, { table: `m_63_${"x".repeat(58)}` })).toBeInstanceOf(SqliteMemoryStore)
   })
 })
+
+describe("@reinsjs/store-sqlite：记忆条件写 writeIf（BUG-261212-7）", () => {
+  const dir = mkdtempSync(join(tmpdir(), "reins-sqlite-writeif-"))
+  afterAll(() => rmSync(dir, { recursive: true, force: true }))
+
+  it("官方实现提供 writeIf", () => {
+    expect(typeof sqliteStores(memoryDb()).memory?.writeIf).toBe("function")
+  })
+
+  it("writeIf 的语句首次调用时才编译、只编译一次；老 SQLite（没有 RETURNING）上只有条件写不可用，其余照常", async () => {
+    const db = memoryDbWithSchema()
+    const prepared: string[] = []
+    const spy = (rejectReturning: boolean): SqliteDatabase => ({
+      exec: (sql) => db.exec(sql),
+      prepare: (sql) => {
+        prepared.push(sql)
+        if (rejectReturning && sql.includes("RETURNING")) throw new Error('near "RETURNING": syntax error')
+        return db.prepare(sql)
+      },
+    })
+    const store = new SqliteMemoryStore(spy(false))
+    expect(prepared.filter((s) => s.includes("RETURNING"))).toEqual([])
+    expect(await store.writeIf("/memories/a.md", null, "v1")).toBe(true)
+    expect(await store.writeIf("/memories/a.md", "v1", "v2")).toBe(true)
+    expect(await store.writeIf("/memories/a.md", "v2", null)).toBe(true)
+    expect(prepared.filter((s) => s.includes("RETURNING"))).toHaveLength(3)
+
+    const old = new SqliteMemoryStore(spy(true))
+    await old.write("/memories/b.md", "x")
+    expect(await old.read("/memories/b.md")).toBe("x")
+    expect(await old.list("/memories/")).toEqual(["/memories/b.md"])
+    await expect(old.writeIf("/memories/b.md", "x", "y")).rejects.toThrow(/SQLite 3\.35 or later/)
+    // 失败不缓存：每次调用都重新尝试编译
+    await expect(old.writeIf("/memories/b.md", "x", "y")).rejects.toThrow(/RETURNING/)
+    await old.delete("/memories/b.md")
+    expect(await old.read("/memories/b.md")).toBeNull()
+  })
+
+  // node:sqlite 是同步驱动，Promise.all 里两次调用实际先后执行，这里证明的是跨连接可见（后到的连接看得见前者已改）；
+  // "读与写交错"由下面 memory 命令那组的"两边都读完再写"调度保证
+  it("两个连接（多进程共用文件库）：同一 expected 各写一次，后到的连接看得见前者的改动、恰好一个生效", async () => {
+    const path = join(dir, "two-conns.db")
+    const a = sqliteStores(openSqlite(path)).memory as SqliteMemoryStore
+    const b = sqliteStores(openSqlite(path)).memory as SqliteMemoryStore
+    await a.write("/memories/a.md", "v0")
+    const got = await Promise.all([
+      a.writeIf("/memories/a.md", "v0", "A"),
+      b.writeIf("/memories/a.md", "v0", "B"),
+    ])
+    expect(got.filter(Boolean)).toHaveLength(1)
+    expect(await b.read("/memories/a.md")).toBe(got[0] ? "A" : "B")
+  })
+
+  // brain 的 memory 命令跑在 sqlite 上：两个会话各用一个连接改同一文件，结果等价于某种串行顺序
+  for (const [name, a, b] of MEMORY_PAIRS) {
+    for (const schedule of MEMORY_SCHEDULES) {
+      it(`memory 命令 ${name}：${schedule}`, async () => {
+        const path = join(dir, `${name.replace(/\W+/g, "-")}-${schedule.replace(/\W+/g, "-")}.db`)
+        const sa = sqliteStores(openSqlite(path)).memory as SqliteMemoryStore
+        const sb = sqliteStores(openSqlite(path)).memory as SqliteMemoryStore
+        for (const [p, c] of Object.entries(MEMORY_SEED)) await sa.write(p, c)
+        const [ra, rb] = await runMemoryPair(sa, sb, schedule, a, b)
+        await expectSerializable(sa, [ra, rb], a, b, schedule)
+      })
+    }
+  }
+})
+
+// ---- 记忆并发编辑的调度与判据（与 brain write-if.test.ts、store-pg pg.test.ts 同一组） ----
+
+type MemoryInput = Record<string, unknown>
+const MEMORY_LIMITS = { maxFileBytes: 64 * 1024, maxViewChars: 16_000 }
+const runMemory = (store: MemoryStore, input: MemoryInput) =>
+  executeMemoryCommand(bindMemoryFs(store), parseMemoryCommand(input), MEMORY_LIMITS)
+const MEMORY_SEED = { "/memories/todo.md": "- a\n" }
+const MEMORY_PAIRS: [string, MemoryInput, MemoryInput][] = [
+  [
+    "insert × insert",
+    { command: "insert", path: "/memories/todo.md", insert_line: 1, insert_text: "- from A" },
+    { command: "insert", path: "/memories/todo.md", insert_line: 1, insert_text: "- from B" },
+  ],
+  [
+    "rename × str_replace",
+    { command: "rename", old_path: "/memories/todo.md", new_path: "/memories/done.md" },
+    { command: "str_replace", path: "/memories/todo.md", old_str: "- a", new_str: "- a (B)" },
+  ],
+]
+const MEMORY_SCHEDULES = ["A then B", "B then A", "concurrent", "both read first"] as const
+
+/** 两边都到了第一个写动作才一起放行：读全部发生在任何写之前 */
+function gatedPair(sa: MemoryStore, sb: MemoryStore): [MemoryStore, MemoryStore] {
+  let arrived = 0
+  let open!: () => void
+  const opened = new Promise<void>((r) => {
+    open = r
+  })
+  const gated = (store: MemoryStore): MemoryStore => {
+    let passed = false
+    const gate = async () => {
+      if (passed) return
+      passed = true
+      if (++arrived === 2) open()
+      await opened
+    }
+    const writeIf = store.writeIf?.bind(store)
+    return {
+      list: (p) => store.list(p),
+      read: (p) => store.read(p),
+      write: async (p, c) => {
+        await gate()
+        return store.write(p, c)
+      },
+      delete: async (p) => {
+        await gate()
+        return store.delete(p)
+      },
+      ...(writeIf
+        ? {
+            writeIf: async (p: string, e: string | null, c: string | null) => {
+              await gate()
+              return writeIf(p, e, c)
+            },
+          }
+        : {}),
+    }
+  }
+  return [gated(sa), gated(sb)]
+}
+
+async function runMemoryPair(
+  sa: MemoryStore,
+  sb: MemoryStore,
+  schedule: (typeof MEMORY_SCHEDULES)[number],
+  a: MemoryInput,
+  b: MemoryInput,
+) {
+  if (schedule === "A then B") {
+    const ra = await runMemory(sa, a)
+    return [ra, await runMemory(sb, b)] as const
+  }
+  if (schedule === "B then A") {
+    const rb = await runMemory(sb, b)
+    return [await runMemory(sa, a), rb] as const
+  }
+  if (schedule === "concurrent") return Promise.all([runMemory(sa, a), runMemory(sb, b)])
+  const [ga, gb] = gatedPair(sa, sb)
+  return Promise.all([runMemory(ga, a), runMemory(gb, b)])
+}
+
+async function memorySnapshot(store: MemoryStore) {
+  const paths = await store.list("/memories/")
+  return Object.fromEntries(await Promise.all(paths.map(async (p) => [p, await store.read(p)] as const)))
+}
+
+async function serialMemory(inputs: MemoryInput[]) {
+  const store = new InMemoryMemoryStore()
+  for (const [p, c] of Object.entries(MEMORY_SEED)) await store.write(p, c)
+  for (const input of inputs) await runMemory(store, input)
+  return memorySnapshot(store)
+}
+
+/** 两边都成功：等于某个串行顺序；一边失败：等于只跑了另一边。两边都读完再写时必有一边撞冲突 */
+async function expectSerializable(
+  store: MemoryStore,
+  [ra, rb]: readonly [{ isError: boolean; text: string }, { isError: boolean; text: string }],
+  a: MemoryInput,
+  b: MemoryInput,
+  schedule: string,
+) {
+  const final = await memorySnapshot(store)
+  if (!ra.isError && !rb.isError) {
+    expect([await serialMemory([a, b]), await serialMemory([b, a])]).toContainEqual(final)
+  } else if (!ra.isError) {
+    expect(final).toEqual(await serialMemory([a]))
+  } else {
+    expect(rb.isError, `both sides failed: ${ra.text} / ${rb.text}`).toBe(false)
+    expect(final).toEqual(await serialMemory([b]))
+  }
+  if (schedule === "both read first") {
+    expect(
+      [ra, rb].filter((r) => r.isError && r.text.includes("changed or removed by another session")),
+    ).toHaveLength(1)
+  }
+}
 
 function memoryDbWithSchema(): DatabaseSync {
   const db = memoryDb()

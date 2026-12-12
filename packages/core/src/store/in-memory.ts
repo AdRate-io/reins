@@ -134,6 +134,14 @@ export class InMemoryMemoryStore implements MemoryStore {
   async delete(path: string): Promise<void> {
     this.files.delete(path)
   }
+
+  /** 比较与写入之间没有 await，单线程下天然原子；取值用 `?? null`（空串是"存在且为空"，不能用 `||` 折成不存在） */
+  async writeIf(path: string, expected: string | null, content: string | null): Promise<boolean> {
+    if ((this.files.get(path) ?? null) !== expected) return false
+    if (content === null) this.files.delete(path)
+    else this.files.set(path, content)
+    return true
+  }
 }
 
 /**
