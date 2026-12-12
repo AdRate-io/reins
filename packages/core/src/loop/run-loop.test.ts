@@ -7,6 +7,7 @@ import { LoweringError } from "../lowering/errors.js"
 import { estimateTotal, roughTokenEstimate } from "../projection/estimate.js"
 import { project } from "../projection/project.js"
 import { InMemoryEventLog, InMemoryMemoryStore } from "../store/in-memory.js"
+import type { ReadOptions } from "../store/types.js"
 import { callTool, ScriptedLowering, type ScriptedTurn, say, think } from "../testing/scripted-lowering.js"
 import { BUILTIN_APPROVAL_POLICY, runLoop } from "./run-loop.js"
 import { resolveSocketContributions } from "./static.js"
@@ -2505,5 +2506,82 @@ describe("厂商复用 / 不给 toolCallId（全库审查 2026-11-25 #50）", ()
     expect(new Set(ids).size).toBe(2)
     for (const id of ids) expect(id).toMatch(/^reins_org_x+(_\d+)?$/)
     for (const id of ids) expect(id).toMatch(/^[A-Za-z0-9_-]{1,64}$/)
+  })
+})
+
+/** 数全历史读的次数（OPT-261212-1） */
+class CountingLog extends InMemoryEventLog {
+  reads = 0
+  override read(sessionId: string, opts?: ReadOptions): AsyncIterable<Event> {
+    this.reads++
+    return super.read(sessionId, opts)
+  }
+}
+
+describe("run 起步少读全历史（OPT-261212-1）", () => {
+  it("普通 run：到第一轮投影为止读 2 次（起步 + 每轮开头）；tools_bound 比对照常出说明", async () => {
+    const log = new CountingLog()
+    const first = new ScriptedLowering([{ drafts: [say("好")] }])
+    await drain(runLoop(baseConfig(first, log, { input: "一" })))
+
+    let readsAtModel: number | undefined
+    const probe: Socket = {
+      beforeModel: () => {
+        readsAtModel ??= log.reads
+        return undefined
+      },
+    }
+    log.reads = 0
+    const second = new ScriptedLowering([{ drafts: [say("好")] }])
+    const extra = defineTool<Record<string, never>>({
+      name: "extra",
+      description: "",
+      inputSchema: { type: "object" },
+      risk: "low",
+      execute: () => "ok",
+    })
+    const { result } = await drain(
+      runLoop(baseConfig(second, log, { input: "二", tools: [addTool, extra], sockets: [probe] })),
+    )
+    expect(result.status).toBe("done")
+    expect(readsAtModel).toBe(2)
+    // 起步那份时间线照样拿去比对上一条 tools_bound：工具变了照出说明
+    const notes = (await all(log)).filter(
+      (e): e is CoreEventOf<"core.system_note"> => e.type === "core.system_note",
+    )
+    expect(notes.at(-1)?.payload.text).toContain("Added: extra")
+  })
+
+  it("续跑 run：到补跑执行为止读 2 次（起步 + 每轮开头），续跑校验与 tools_bound 都用起步那份", async () => {
+    const log = new CountingLog()
+    let readsAtExecute: number | undefined
+    const deploy = defineTool<Record<string, never>>({
+      name: "deploy",
+      description: "",
+      inputSchema: { type: "object" },
+      needsApproval: true,
+      execute: () => {
+        readsAtExecute ??= log.reads
+        return "deployed"
+      },
+    })
+    const lowering = new ScriptedLowering([
+      { drafts: [callTool("c1", "deploy", {})] },
+      { drafts: [say("好了")] },
+    ])
+    const cfg = baseConfig(lowering, log, { tools: [deploy], secret: "k" })
+    const first = await drain(runLoop({ ...cfg, input: "上线" }))
+    if (first.result.status !== "paused") throw new Error("expected paused")
+
+    log.reads = 0
+    const second = await drain(
+      runLoop({
+        ...cfg,
+        resume: first.result.state,
+        decisions: [{ toolCallId: "c1", approved: true, by: "boss" }],
+      }),
+    )
+    expect(second.result.status).toBe("done")
+    expect(readsAtExecute).toBe(2)
   })
 })

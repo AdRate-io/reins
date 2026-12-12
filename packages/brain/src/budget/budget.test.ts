@@ -389,3 +389,98 @@ describe("budget × runLoop", () => {
     expect(result.status).toBe("handoff")
   })
 })
+
+describe("budget × 补跑批（BUG-261212-4）", () => {
+  /** 等审批的写工具与第二个工具，各记执行次数 */
+  function gatedSetup() {
+    const counts = { gated: 0, second: 0 }
+    const gated = defineTool<Record<string, never>>({
+      name: "gated",
+      description: "",
+      inputSchema: { type: "object" },
+      risk: "low",
+      needsApproval: true,
+      execute: () => {
+        counts.gated++
+        return "gated ok"
+      },
+    })
+    const second = defineTool<Record<string, never>>({
+      name: "second",
+      description: "",
+      inputSchema: { type: "object" },
+      risk: "low",
+      execute: () => {
+        counts.second++
+        return "second ok"
+      },
+    })
+    return { counts, tools: [gated, second] }
+  }
+  const approve = [{ sessionId: SESSION, toolCallId: "c1", approved: true, by: "boss" }]
+
+  it("toolCalls: 1，审批续跑：补跑执行 1 次后即暂停，模型不再被问、第二个工具执行 0 次", async () => {
+    const log = new InMemoryEventLog()
+    const { counts, tools } = gatedSetup()
+    const sockets = [budget({ limits: { toolCalls: 1 } })]
+    const first = new ScriptedLowering([{ drafts: [callTool("c1", "gated", {})] }])
+    const r1 = await drain(runLoop(config(first, log, { tools, sockets })))
+    expect(r1.result).toMatchObject({ status: "paused", reason: "approval" })
+
+    const second = new ScriptedLowering([{ drafts: [callTool("c2", "second", {})] }, { drafts: [say("完")] }])
+    const { input: _input, ...rest } = config(second, log, { tools, sockets, decisions: approve })
+    const r2 = await drain(runLoop(rest))
+    expect(pausedBudget(r2.result)).toContain("toolCalls 1/1")
+    expect(counts).toEqual({ gated: 1, second: 0 })
+    expect(second.requests).toHaveLength(0)
+  })
+
+  it("补跑后没触顶：照常问模型；模型收尾作答（无工具调用）不暂停，run 以 done 结束", async () => {
+    const log = new InMemoryEventLog()
+    const { counts, tools } = gatedSetup()
+    const sockets = [budget({ limits: { toolCalls: 2 } })]
+    const first = new ScriptedLowering([{ drafts: [callTool("c1", "gated", {})] }])
+    await drain(runLoop(config(first, log, { tools, sockets })))
+    const second = new ScriptedLowering([{ drafts: [say("完")] }])
+    const { input: _input, ...rest } = config(second, log, { tools, sockets, decisions: approve })
+    const r2 = await drain(runLoop(rest))
+    expect(r2.result.status).toBe("done")
+    expect(counts.gated).toBe(1)
+    expect(second.requests).toHaveLength(1)
+  })
+
+  it("只设 contextTokens、日志里上次请求已超限：补跑批不空停（只查 run 级四维），下一轮模型请求后才按原口径停", async () => {
+    const log = new InMemoryEventLog()
+    const { counts, tools } = gatedSetup()
+    const big = { input: 1200, output: 5 }
+    const sockets = [budget({ limits: { contextTokens: 1000 } })]
+    const first = new ScriptedLowering([{ drafts: [callTool("c1", "gated", {})], outcome: { usage: big } }])
+    const r1 = await drain(runLoop(config(first, log, { tools, sockets })))
+    expect(r1.result).toMatchObject({ status: "paused", reason: "approval" })
+
+    const second = new ScriptedLowering([
+      { drafts: [callTool("c2", "second", {})], outcome: { usage: big } },
+      { drafts: [say("不该到这")] },
+    ])
+    const { input: _input, ...rest } = config(second, log, { tools, sockets, decisions: approve })
+    const r2 = await drain(runLoop(rest))
+    expect(pausedBudget(r2.result)).toContain("contextTokens 1200/1000")
+    // 补跑批没停：模型被问了一次，那一轮之后才停
+    expect(second.requests).toHaveLength(1)
+    expect(counts).toEqual({ gated: 1, second: 1 })
+  })
+
+  it("onTurnEnd 读 ctx.batch 容忍缺失（自己复制的旧循环）：没有 afterModel 记录就不拦、不抛", () => {
+    const socket = budget({ limits: { toolCalls: 1 } })
+    const ctx = { budget: fakeBudget({ toolCalls: 5 }) } as unknown as TurnContext
+    expect(socket.onTurnEnd?.(ctx)).toBeUndefined()
+    // 带 resumed 批：只查 run 级四维
+    const resumed = {
+      budget: fakeBudget({ toolCalls: 5, lastUsage: { input: 9_999, output: 0 } }),
+      batch: { calls: [], results: [], held: [], resumed: true },
+    } as unknown as TurnContext
+    expect(socket.onTurnEnd?.(resumed)).toMatchObject({ pause: { reason: "budget" } })
+    const contextOnly = budget({ limits: { contextTokens: 1 } })
+    expect(contextOnly.onTurnEnd?.(resumed)).toBeUndefined()
+  })
+})

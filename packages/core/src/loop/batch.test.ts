@@ -7,6 +7,7 @@ import { callTool, ScriptedLowering, say } from "../testing/scripted-lowering.js
 import { toolBatchOf } from "./batch.js"
 import { runLoop } from "./run-loop.js"
 import { pendingToolCalls } from "./state.js"
+import { RunStop } from "./stop.js"
 import { defineTool } from "./tools.js"
 import type { LoopConfig, RunResult, Socket, Tool, ToolBatch, ToolCallEvent } from "./types.js"
 
@@ -203,6 +204,211 @@ describe("TurnContext.batch：runLoop 随落随更", () => {
       held: [],
       resumed: true,
     })
+  })
+})
+
+describe("回填收尾轮（BUG-261212-5）：input 补齐上次那批的最后几个结果，先让 Socket 收尾再问模型", () => {
+  const filled = (toolCallId: string): EventDraft => ({
+    type: "core.tool_result",
+    actor: "tool",
+    payload: { toolCallId, name: "pick", content: [{ type: "text", text: "a.txt" }], isError: false },
+  })
+
+  it("补齐最后一项：先 onTurnEnd（原批全部、预置已落结果、resumed），再拉 pullInput、再问模型；没意见照常继续", async () => {
+    const log = new InMemoryEventLog()
+    const lowering = new ScriptedLowering([
+      { drafts: [callTool("c1", "pick", {}), callTool("c2", "act", { x: 1 })] },
+      { drafts: [say("收到")] },
+    ])
+    const snaps: Snap[] = []
+    const order: string[] = []
+    const cfg = config(lowering, log, { sockets: [probe(snaps)] })
+    const first = await drain(runLoop({ ...cfg, input: "go" }))
+    expect(first.status).toBe("paused")
+
+    snaps.length = 0
+    const second = await drain(
+      runLoop({
+        ...cfg,
+        input: [filled("c1")],
+        sockets: [
+          probe(snaps),
+          {
+            onTurnEnd: () => void order.push("onTurnEnd"),
+            beforeModel: () => void order.push("beforeModel"),
+          },
+        ],
+        pullInput: () => {
+          order.push("pull")
+          return []
+        },
+      }),
+    )
+    expect(second.status).toBe("done")
+    expect(snaps[0]).toEqual({
+      where: "onTurnEnd",
+      calls: ["c1", "c2"],
+      results: ["c2", "c1"],
+      held: [],
+      resumed: true,
+    })
+    expect(snaps[1]).toMatchObject({ where: "beforeModel", resumed: false, calls: [] })
+    // 收尾轮不拉 pullInput：本迭代不问模型
+    expect(order.slice(0, 3)).toEqual(["onTurnEnd", "pull", "beforeModel"])
+    expect(lowering.requests).toHaveLength(2)
+  })
+
+  it("Socket 在收尾轮判 stop：不再问模型、run_ended(done)", async () => {
+    const log = new InMemoryEventLog()
+    const lowering = new ScriptedLowering([
+      { drafts: [callTool("c1", "pick", {})] },
+      { drafts: [say("不该被请求")] },
+    ])
+    const cfg = config(lowering, log, {})
+    await drain(runLoop({ ...cfg, input: "go" }))
+    const finisher: Socket = { onTurnEnd: (ctx) => (ctx.batch.resumed ? "stop" : undefined) }
+    const result = await drain(runLoop({ ...cfg, input: [filled("c1")], sockets: [finisher] }))
+    expect(result.status).toBe("done")
+    expect(lowering.requests).toHaveLength(1)
+    const tail = (await log.tail(SESSION, 1))[0]
+    expect(tail?.type).toBe("core.run_ended")
+  })
+
+  it("部分回填（还剩 pending）：走原补跑段，行为不变；补齐最后一项那次才进收尾轮", async () => {
+    const log = new InMemoryEventLog()
+    const lowering = new ScriptedLowering([
+      { drafts: [callTool("c1", "pick", {}), callTool("c2", "pick", {})] },
+      { drafts: [say("收到")] },
+    ])
+    const snaps: Snap[] = []
+    const cfg = config(lowering, log, { sockets: [probe(snaps)] })
+    await drain(runLoop({ ...cfg, input: "go" }))
+
+    snaps.length = 0
+    const partial = await drain(runLoop({ ...cfg, input: [filled("c1")] }))
+    expect(partial).toMatchObject({ status: "paused", reason: "host" })
+    // 补跑段：c2 又转等客户端、批里有挂起，不进 onTurnEnd
+    expect(snaps.map((s) => s.where)).toEqual(["beforeTool:c2"])
+    expect(lowering.requests).toHaveLength(1)
+
+    snaps.length = 0
+    const rest = await drain(runLoop({ ...cfg, input: [filled("c2")] }))
+    expect(rest.status).toBe("done")
+    expect(snaps[0]).toEqual({
+      where: "onTurnEnd",
+      calls: ["c1", "c2"],
+      results: ["c1", "c2"],
+      held: [],
+      resumed: true,
+    })
+  })
+
+  it("投影期间被停止：收尾轮先查中止，以 paused(host, stopped) 收场，不进 onTurnEnd（Socket 判 handoff 也不交接）", async () => {
+    const log = new InMemoryEventLog()
+    const lowering = new ScriptedLowering([{ drafts: [callTool("c1", "pick", {})] }])
+    const cfg = config(lowering, log, {})
+    await drain(runLoop({ ...cfg, input: "go" }))
+
+    const ac = new AbortController()
+    let turnEnds = 0
+    const handing: Socket = {
+      onTurnEnd: () => {
+        turnEnds++
+        return { handoff: { summary: "交接", reason: "test" } }
+      },
+    }
+    const result = await drain(
+      runLoop({
+        ...cfg,
+        input: [filled("c1")],
+        sockets: [handing],
+        signal: ac.signal,
+        // 投影估算时停止：循环顶部那道检查已过
+        projection: {
+          estimate: () => {
+            if (!ac.signal.aborted) ac.abort(new RunStop())
+            return 1
+          },
+        },
+      }),
+    )
+    expect(result).toMatchObject({ status: "paused", reason: "host" })
+    expect(turnEnds).toBe(0)
+    const tail = (await log.tail(SESSION, 1))[0]
+    expect(tail?.type).toBe("core.run_paused")
+    expect(tail?.payload).toMatchObject({ stopped: true })
+    const types: string[] = []
+    for await (const e of log.read(SESSION)) types.push(e.type)
+    expect(types).not.toContain("core.handoff")
+  })
+
+  it("非停止中止（断线、丢租约）不丢收尾：投影期间、或回填落盘后循环顶部之前到达，收尾 Socket 照样判 stop，不再问模型", async () => {
+    for (const when of ["projection", "after-input"] as const) {
+      const log = new InMemoryEventLog()
+      const lowering = new ScriptedLowering([
+        { drafts: [callTool("c1", "pick", {})] },
+        { drafts: [say("不该被请求")] },
+      ])
+      const cfg = config(lowering, log, {})
+      await drain(runLoop({ ...cfg, input: "go" }))
+
+      const ac = new AbortController()
+      const finisher: Socket = { onTurnEnd: (ctx) => (ctx.batch.resumed ? "stop" : undefined) }
+      const gen = runLoop({
+        ...cfg,
+        input: [filled("c1")],
+        sockets: [finisher],
+        signal: ac.signal,
+        ...(when === "projection"
+          ? {
+              projection: {
+                estimate: () => {
+                  if (!ac.signal.aborted) ac.abort()
+                  return 1
+                },
+              },
+            }
+          : {}),
+      })
+      let result: RunResult | undefined
+      while (result === undefined) {
+        const step = await gen.next()
+        if (step.done) result = step.value
+        // 消费方收到回填结果时中止：input 已落盘，循环顶部那道检查还没到
+        else if (when === "after-input" && step.value.type === "core.tool_result") ac.abort()
+      }
+      expect(result.status, when).toBe("done")
+      expect(lowering.requests, when).toHaveLength(1)
+    }
+  })
+
+  it("非停止中止、收尾 Socket 没意见：不问模型，下一次迭代在循环顶部按中止暂停", async () => {
+    const log = new InMemoryEventLog()
+    const lowering = new ScriptedLowering([
+      { drafts: [callTool("c1", "pick", {})] },
+      { drafts: [say("不该被请求")] },
+    ])
+    const snaps: Snap[] = []
+    const cfg = config(lowering, log, { sockets: [probe(snaps)] })
+    await drain(runLoop({ ...cfg, input: "go" }))
+    const ac = new AbortController()
+    snaps.length = 0
+    const result = await drain(
+      runLoop({
+        ...cfg,
+        input: [filled("c1")],
+        signal: ac.signal,
+        projection: {
+          estimate: () => {
+            if (!ac.signal.aborted) ac.abort()
+            return 1
+          },
+        },
+      }),
+    )
+    expect(result).toMatchObject({ status: "paused", reason: "host" })
+    expect(snaps.map((s) => s.where)).toEqual(["onTurnEnd"])
+    expect(lowering.requests).toHaveLength(1)
   })
 })
 
