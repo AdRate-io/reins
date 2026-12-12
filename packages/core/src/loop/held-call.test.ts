@@ -432,3 +432,82 @@ describe("重试判据：压着的调用计一次输出（BUG-261212-3）", () =
     expect(executed).toEqual([])
   })
 })
+
+describe("放出压着的调用那次 append 失败（审查返修）", () => {
+  /** 只让第一次写 tool_call 的 append 失败；`stopOnFail` 时失败前先用户停止（模拟写库期间点了停止） */
+  async function runWith(
+    drafts: ScriptedTurn["drafts"],
+    opts: { stopOnFail?: boolean } = {},
+  ): Promise<{ result: RunResult; events: CoreEvent[]; executed: unknown[]; log: FlakyLog }> {
+    const ac = new AbortController()
+    const log = new FlakyLog((events) => {
+      if (!hasType("core.tool_call")(events)) return false
+      if (opts.stopOnFail) ac.abort(new RunStop())
+      return true
+    })
+    const executed: unknown[] = []
+    const lowering = new ScriptedLowering((_input, turn) =>
+      turn === 0 ? { drafts } : { drafts: [say("好")] },
+    )
+    const result = await drain(
+      runLoop({
+        sessionId: SESSION,
+        log,
+        lowering,
+        model: MODEL,
+        ...deterministic(),
+        tools: [payTool(executed)],
+        retry: { sleep: async () => {} },
+        input: "付",
+        signal: ac.signal,
+      }),
+    )
+    const events = await all(log)
+    expectResultsLinked(events)
+    return { result, events, executed, log }
+  }
+
+  it("正常结局、流结束时单独写压着的调用那次失败：与流抛错同一出口，以 run_ended(error) 收口，下一个 run 不执行", async () => {
+    // 改前（本批第一个提交）：这次写在重试循环的 try 外，失败直接抛出生成器、日志没有终结事件（会话判 interrupted）
+    const { result, events, executed, log } = await runWith([say("我付一下"), callTool("a", "pay", { n: 1 })])
+    expect(result.status).toBe("error")
+    if (result.status === "error")
+      expect(result.error.payload).toMatchObject({ category: "lowering", message: "disk full" })
+    expect(events.slice(2).map(short)).toEqual(["text", "call:a", "result:a:FAILED", "error", "ended:error"])
+    // 调用、回执、error、run_ended 同一次 append
+    expect(new Set(events.slice(-4).map((e) => e.at)).size).toBe(1)
+    expect(pendingToolCalls(events)).toEqual([])
+
+    const second = await drain(
+      runLoop({
+        sessionId: SESSION,
+        log,
+        lowering: new ScriptedLowering([{ drafts: [say("好，不付了")] }]),
+        model: MODEL,
+        ...deterministic(),
+        tools: [payTool(executed)],
+        input: "算了",
+      }),
+    )
+    expect(second.status).toBe("done")
+    expect(executed).toEqual([])
+  })
+
+  it("同上、写库期间用户停止：走暂停出口，调用与停止口径的回执同批落", async () => {
+    const { result, events } = await runWith([say("我付一下"), callTool("a", "pay", { n: 1 })], {
+      stopOnFail: true,
+    })
+    expect(result).toMatchObject({ status: "paused", reason: "host" })
+    expect(events.slice(2).map(short)).toEqual(["text", "call:a", "result:a:STOPPED", "paused"])
+    expect(pendingToolCalls(events)).toEqual([])
+  })
+
+  it("压着 A 时 B 到达、放出 A 那次失败：B 从未落盘，A 与回执随 error 落，没有 pending（审查探针 P1）", async () => {
+    const { result, events } = await runWith([callTool("a", "pay", { n: 1 }), callTool("b", "pay", { n: 2 })])
+    expect(result.status).toBe("error")
+    expect(events.slice(2).map(short)).toEqual(["call:a", "result:a:FAILED", "error", "ended:error"])
+    expect(pendingToolCalls(events)).toEqual([])
+    // partialOutput 偏大：B 已计数却被丢弃（只影响诊断字段，见 run-loop.ts attemptOutput 注释）
+    if (result.status === "error") expect(result.error.payload.detail).toMatchObject({ partialOutput: 2 })
+  })
+})
