@@ -382,6 +382,48 @@ describe("回填收尾轮（BUG-261212-5）：input 补齐上次那批的最后�
     }
   })
 
+  it("解析赢了、写 tools_bound 之前被非停止中止：不收尾、按中止暂停，不写 run_ended(done)（每个 run 以 tools_bound 开头）", async () => {
+    /** 第一次被读时中止的日志：runLoop 的第一次读是起步时间线，此时 Socket 解析已赢、tools_bound 还没写 */
+    class AbortOnFirstRead extends InMemoryEventLog {
+      armed: AbortController | undefined
+      override read(sessionId: string, opts?: Parameters<InMemoryEventLog["read"]>[1]) {
+        const ac = this.armed
+        this.armed = undefined
+        ac?.abort()
+        return super.read(sessionId, opts)
+      }
+    }
+    const log = new AbortOnFirstRead()
+    const lowering = new ScriptedLowering([
+      { drafts: [callTool("c1", "pick", {})] },
+      { drafts: [say("不该被请求")] },
+    ])
+    const cfg = config(lowering, log, {})
+    await drain(runLoop({ ...cfg, input: "go" }))
+
+    const ac = new AbortController()
+    log.armed = ac
+    let turnEnds = 0
+    const finisher: Socket = {
+      onTurnEnd: (ctx) => {
+        turnEnds++
+        return ctx.batch.resumed ? "stop" : undefined
+      },
+    }
+    const before = (await log.tail(SESSION, 1))[0]?.seq ?? 0
+    const result = await drain(
+      runLoop({ ...cfg, input: [filled("c1")], sockets: [finisher], signal: ac.signal }),
+    )
+    expect(ac.signal.aborted).toBe(true)
+    expect(result).toMatchObject({ status: "paused", reason: "host" })
+    expect(turnEnds).toBe(0)
+    expect(lowering.requests).toHaveLength(1)
+    const types: string[] = []
+    for await (const e of log.read(SESSION, { fromSeq: before + 1 })) types.push(e.type)
+    // 本 run 没有 tools_bound：回填照写（input 已过校验），以 run_paused 收尾
+    expect(types).toEqual(["core.tool_result", "core.run_paused"])
+  })
+
   it("非停止中止、收尾 Socket 没意见：不问模型，下一次迭代在循环顶部按中止暂停", async () => {
     const log = new InMemoryEventLog()
     const lowering = new ScriptedLowering([
