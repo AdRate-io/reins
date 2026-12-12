@@ -30,7 +30,7 @@ import { MEMORY_TOOL_NAME } from "./rules.js"
 
 const LIMITS: MemoryLimits = { maxFileBytes: DEFAULT_MAX_FILE_BYTES, maxViewChars: DEFAULT_MAX_VIEW_CHARS }
 const MODEL = { provider: "scripted", id: "scripted" }
-const CONFLICT = "was changed by another session after it was read"
+const CONFLICT = "was changed or removed by another session after it was read"
 
 type Input = Record<string, unknown>
 const run = (store: MemoryStore, input: Input): Promise<MemoryOutcome> =>
@@ -241,7 +241,7 @@ describe("单文件 rename 的条件写分支", () => {
     expect(out.isError).toBe(true)
     expect(out.op).toBeUndefined()
     expect(out.text).toBe(
-      "Error: The file /memories/a.md was changed by another session after it was read; nothing was renamed. View it again and redo the rename.",
+      "Error: The file /memories/a.md was changed or removed by another session after it was read; nothing was renamed. View it again and redo the rename.",
     )
     expect(await snapshot(inner)).toEqual({ "/memories/a.md": "edited by B" })
   })
@@ -260,7 +260,7 @@ describe("单文件 rename 的条件写分支", () => {
     })
     const out = await run(store, RENAME)
     expect(out.isError).toBe(true)
-    expect(out.text).toContain("/memories/a.md was changed by another session")
+    expect(out.text).toContain("/memories/a.md was changed or removed by another session")
     expect(out.text).toContain("/memories/b.md was written as part of the rename")
     expect(await snapshot(inner)).toEqual({
       "/memories/a.md": "edited by B",
@@ -358,7 +358,7 @@ describe("memory 工具 × 条件写", () => {
     expect(toolResult?.payload.content).toEqual([
       {
         type: "text",
-        text: "Error: The file /memories/todo.md was changed by another session after it was read; nothing was written. View it again and redo the edit.",
+        text: "Error: The file /memories/todo.md was changed or removed by another session after it was read; nothing was written. View it again and redo the edit.",
       },
     ])
     expect(events.some((e) => e.type === "core.memory_op")).toBe(false)

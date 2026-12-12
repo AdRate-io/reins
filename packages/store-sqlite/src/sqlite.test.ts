@@ -36,6 +36,31 @@ memoryStoreConformance(
   () => sqliteStores(memoryDb()).memory as NonNullable<ReturnType<typeof sqliteStores>["memory"]>,
 )
 
+/**
+ * bun:sqlite 形状：查不到时 `get()` 返回 null（node:sqlite 返回 undefined）。CI 不装 bun，用包装把 node:sqlite 改成这个形状，
+ * 记忆一致性套件再跑一遍，挡住"按 === undefined 判空"一类只在 bun 上错的写法
+ */
+function bunShaped(db: DatabaseSync): SqliteDatabase {
+  return {
+    exec: (sql) => db.exec(sql),
+    prepare: (sql) => {
+      const stmt = db.prepare(sql)
+      return {
+        run: (...params) => stmt.run(...params),
+        all: (...params) => stmt.all(...params),
+        get: (...params) => stmt.get(...params) ?? null,
+      }
+    },
+  }
+}
+describe("bun:sqlite 形状的驱动（get 查不到返回 null）", () => {
+  memoryStoreConformance(
+    { describe, it },
+    () =>
+      sqliteStores(bunShaped(memoryDb())).memory as NonNullable<ReturnType<typeof sqliteStores>["memory"]>,
+  )
+})
+
 describe("@reinsjs/store-sqlite：SQLite 特有行为", () => {
   const dir = mkdtempSync(join(tmpdir(), "reins-sqlite-"))
   afterAll(() => rmSync(dir, { recursive: true, force: true }))
@@ -200,7 +225,9 @@ describe("@reinsjs/store-sqlite：记忆条件写 writeIf（BUG-261212-7）", ()
     expect(await old.read("/memories/b.md")).toBeNull()
   })
 
-  it("两个连接（多进程共用文件库）：同一 expected 各写一次，恰好一个生效", async () => {
+  // node:sqlite 是同步驱动，Promise.all 里两次调用实际先后执行，这里证明的是跨连接可见（后到的连接看得见前者已改）；
+  // "读与写交错"由下面 memory 命令那组的"两边都读完再写"调度保证
+  it("两个连接（多进程共用文件库）：同一 expected 各写一次，后到的连接看得见前者的改动、恰好一个生效", async () => {
     const path = join(dir, "two-conns.db")
     const a = sqliteStores(openSqlite(path)).memory as SqliteMemoryStore
     const b = sqliteStores(openSqlite(path)).memory as SqliteMemoryStore
@@ -339,7 +366,9 @@ async function expectSerializable(
     expect(final).toEqual(await serialMemory([b]))
   }
   if (schedule === "both read first") {
-    expect([ra, rb].filter((r) => r.isError && r.text.includes("changed by another session"))).toHaveLength(1)
+    expect(
+      [ra, rb].filter((r) => r.isError && r.text.includes("changed or removed by another session")),
+    ).toHaveLength(1)
   }
 }
 

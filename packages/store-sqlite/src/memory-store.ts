@@ -66,7 +66,8 @@ export class SqliteMemoryStore implements MemoryStore {
    * 驱动是同步的，两次调用之间不会交错；语句本身原子，多个连接（多进程共用文件库）也成立
    */
   async writeIf(path: string, expected: string | null, content: string | null): Promise<boolean> {
-    if (expected === null && content === null) return this.stmts.read.get(path) === undefined
+    // 查不到时 node:sqlite 的 get() 返回 undefined、bun:sqlite 返回 null：与 read() 同口径按真假判
+    if (expected === null && content === null) return !this.stmts.read.get(path)
     const stmts = this.compileWriteIf()
     const rows =
       expected === null

@@ -257,7 +257,7 @@ const notFound = (path: string) => fail(`The path ${path} does not exist. Please
 /** 条件写落空：读到之后被别的会话改过（或删了），这次什么都没写。不写 memory_op；不自动重试，交给模型重读后再改 */
 const conflict = (path: string) =>
   fail(
-    `Error: The file ${path} was changed by another session after it was read; nothing was written. View it again and redo the edit.`,
+    `Error: The file ${path} was changed or removed by another session after it was read; nothing was written. View it again and redo the edit.`,
   )
 
 /**
@@ -533,7 +533,7 @@ async function rename(fs: MemoryFs, oldPath: string, newPath: string): Promise<M
  * 单文件改名的条件写版本（BUG-261212-7），仍是"先写后删"：
  * 1. 目标只在此刻不存在时写入——调用方的预检与这一步之间别人建了同名文件，回"目标已存在"
  * 2. 源只在内容仍是读到的那份时删除——落空说明源刚被别人改过（或删了）：撤掉第 1 步写的目标（同样只在它没被动过时），回冲突；
- *    撤不掉（目标在这期间也被别人改了）就留着，文案里点出两个路径
+ *    撤不掉（目标在这期间也被别人改了或删了）就不再动它，文案里点出两个路径
  * 成功返回 undefined
  */
 async function renameFileIf(
@@ -548,10 +548,10 @@ async function renameFileIf(
   if (await writeIf(oldPath, content, null)) return undefined
   if (await writeIf(newPath, content, null)) {
     return fail(
-      `Error: The file ${oldPath} was changed by another session after it was read; nothing was renamed. View it again and redo the rename.`,
+      `Error: The file ${oldPath} was changed or removed by another session after it was read; nothing was renamed. View it again and redo the rename.`,
     )
   }
   return fail(
-    `Error: The file ${oldPath} was changed by another session after it was read, so it was not renamed; ${newPath} was written as part of the rename but was also changed by another session in the meantime, so it was left in place. View both files and decide what to keep.`,
+    `Error: The file ${oldPath} was changed or removed by another session after it was read, so it was not renamed; ${newPath} was written as part of the rename but was also changed or removed by another session in the meantime, so it was not undone. View both files and decide what to keep.`,
   )
 }

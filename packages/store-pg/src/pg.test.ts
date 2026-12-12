@@ -647,7 +647,7 @@ for (const backend of backends) {
         )
         const final = (await store.read("/memories/todo.md")) ?? ""
         outcomes.forEach((o, i) => {
-          if (o.isError) expect(o.text).toContain("changed by another session")
+          if (o.isError) expect(o.text).toContain("changed or removed by another session")
           expect(final.includes(`- from ${i}\n`), `${i}: ${o.text}`).toBe(!o.isError)
         })
         expect(outcomes.some((o) => !o.isError)).toBe(true)
@@ -782,6 +782,8 @@ async function expectSerializable(
     expect(final).toEqual(await serialMemory([b]))
   }
   if (schedule === "both read first") {
-    expect([ra, rb].filter((r) => r.isError && r.text.includes("changed by another session"))).toHaveLength(1)
+    expect(
+      [ra, rb].filter((r) => r.isError && r.text.includes("changed or removed by another session")),
+    ).toHaveLength(1)
   }
 }
