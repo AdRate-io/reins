@@ -6,7 +6,7 @@
  * （形状与发起者由 core `handoffOpeningDrafts` 定：摘要记在模型名下，触发消息逐字是用户原话才记为用户），
  * 调 `cfg.onHandoff(from, to)`，返回 `handoff` 态；续跑新会话由宿主再起一次 runLoop。本模块只让模型能用它（宪法一）：
  *
- * 1. **工具** `handoff({ summary, nextSteps, triggerMessage?, reason? })`，静态贡献 + 规则提示 `HANDOFF_RULES`。
+ * 1. **工具** `handoff({ summary, nextSteps, triggerMessage?, reason? })`，静态贡献 + 规则提示 `HANDOFF_RULES`（说明与规则按 carryPins 取 `handoffToolDescription` / `handoffRules`）。
  *    afterTool 只解析入参、记在本轮（WeakMap<TurnContext>，轮结束即回收），把结果换成回执；
  *    本轮其余工具调用照常执行，onTurnEnd 时才算出意图、真正交接 —— 交接只能在轮次边界发生，且不该打断同轮的其他工作。
  *    带走哪些 pin 在轮末定稿（BUG-261212-6）：同批里 handoff 前后写下的 pin 都算，所以回执不报条数（afterTool 时还没定）。
@@ -39,7 +39,7 @@ import { isSnapshotPin } from "../pins/pins.js"
 import { batchEventsOf, mergeEvents } from "../shared/batch.js"
 import { ownsTool, ownToolsGuard } from "../shared/own-tools.js"
 import { timelineSoFar } from "../shared/segment.js"
-import { HANDOFF_RULES, HANDOFF_TOOL_DESCRIPTION, HANDOFF_TOOL_NAME } from "./rules.js"
+import { HANDOFF_TOOL_NAME, handoffRules, handoffToolDescription } from "./rules.js"
 
 export interface HandoffOptions {
   /** 是否把当前可见、未被取代的 pin 复制到新会话开头。缺省 true */
@@ -235,7 +235,8 @@ export function handoff(opts: HandoffOptions = {}): Socket {
 
   const tool: Tool = {
     name: HANDOFF_TOOL_NAME,
-    description: HANDOFF_TOOL_DESCRIPTION,
+    // 说明与规则跟 carryPins 走：不带 pin 时不说新会话会带上 pinned notes（回执同理）
+    description: handoffToolDescription(carryPins),
     inputSchema: HANDOFF_INPUT_SCHEMA as unknown as Record<string, unknown>,
     validate: parseHandoffArgs,
     risk: "low",
@@ -313,7 +314,7 @@ export function handoff(opts: HandoffOptions = {}): Socket {
     }
   }
   if (opts.rules !== false) {
-    const rules = opts.rules ?? HANDOFF_RULES
+    const rules = opts.rules ?? handoffRules(carryPins)
     socket.systemPrompt = (setup) => (registers(setup) ? rules : undefined)
   }
   return socket

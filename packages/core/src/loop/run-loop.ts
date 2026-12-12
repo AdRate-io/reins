@@ -634,8 +634,12 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
   // 带 marksEnd 承诺本 run 以终结事件收尾（会话运行状态）。审批结论若排在它前面，进程死在两者之间时最后一条标记仍是旧的
   // paused(approval)，而那个调用其实已有结论。说明先于用户这次的话，模型读到问题时已知道手里的工具变了。
   // 起步时已中止的 run（server 空闲停止、asTool 收尾子会话）不问模型，快照与说明一起跳过：只跳说明的话，
-  // 下一个真 run 与这条快照比对不出变化，模型就永远收不到"工具变了"；这种 run 仍以 run_paused 收尾
+  // 下一个真 run 与这条快照比对不出变化，模型就永远收不到"工具变了"；这种 run 仍以 run_paused 收尾。
+  // 起步解析赢了、却在其后几次 await（算 configHash、读起步时间线、校验图片引用）里被中止的 run 同样跳过，记在 boundWritten 里，
+  // 下面的回填收尾据此不放行——没有 tools_bound 的 run 只许以 run_paused 收尾
+  let boundWritten = false
   if (!cfg.signal?.aborted) {
+    boundWritten = true
     yield* await append(
       toolsBoundDrafts({
         // 同上：本 run 到此还没写过任何东西，起步那份就是当前日志（OPT-261212-1）
@@ -685,7 +689,9 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
    * 残余窗口（审查定案）："这批该收尾"只在本 run 内存里：回填落盘后、收尾 endTurn 之前进程死亡，下一个 run 起步已没有 pending、
    * 不再收尾，模型多被问一轮。取舍为不从日志重建（要认出"上一个 run 的最后动作是回填且没收尾"得新增判据，收益只在这个窄窗口）。
    * 起步解析输给了中止（abortedWhileResolving）的 run 也不收尾：手里只有宿主工具表，Socket 的 onTurnEnd 判不准（如 handoff 认不出
-   * 自家工具），与其按残缺工具表收尾，不如同属上面那个残余窗口
+   * 自家工具），与其按残缺工具表收尾，不如同属上面那个残余窗口。
+   * 解析赢了、但写 tools_bound 之前就被中止（!boundWritten）的 run 同理不收尾：本 run 没有 tools_bound，收尾轮若判出 stop / handoff
+   * 就成了"没有开头标记却以 run_ended 收场"，违反"每个 run 以 tools_bound 开头"（只许以 run_paused 收尾）；按中止暂停，并入同一残余窗口
    */
   const backfilled = new Set(
     input
@@ -693,6 +699,7 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
       .map((d) => (d.payload as { toolCallId: string }).toolCallId),
   )
   let closeBackfilledBatch =
+    boundWritten &&
     !abortedWhileResolving &&
     pendingBefore.length > 0 &&
     pendingBefore.every((c) => backfilled.has(c.payload.toolCallId))
@@ -700,7 +707,8 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
   while (true) {
     // 宿主中止：先于投影与"补齐 pending"检查。先于补齐：否则上一轮在工具批中途被中止时，余下的调用会在这里被当成 pending
     // 继续执行，一轮一个直到跑完才暂停 —— 中止就成了空话；没执行的调用留作 pending，恢复时再补。
-    // 先于投影：不问模型的 run 不该触发阈值整理、往日志里写 compaction。
+    // 先于投影：不问模型的 run 不该触发阈值整理、往日志里写 compaction（回填收尾在非停止中止下放行时，投影仍可能写一条阈值整理，
+    // 属下面"非停止中止照样收尾"取舍的附带效果）。
     // 例外：第一次迭代要做回填收尾、且中止不是用户停止（断线、丢租约）时先让收尾轮跑——"这批该收尾"只在内存里，
     // 这里暂停就永远丢了（补跑段的 pending 留在日志里、下个 run 还能补，收尾没有这个退路）；收尾没结局时下一次迭代照常在这里暂停
     if (cfg.signal?.aborted && !(closeBackfilledBatch && !isStopped(cfg.signal))) {
