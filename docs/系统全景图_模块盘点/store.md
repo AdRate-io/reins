@@ -14,6 +14,7 @@
         │ dependencies: workspace:*        │
 @reinsjs/store-sqlite                 @reinsjs/store-pg
    └ /node 子路径 → node:sqlite        └ devDep: pg / @electric-sql/pglite / postgres 3 + 4 / drizzle-orm（仅测试）
+   （两包另有 devDep `@reinsjs/brain`，只给记忆条件写的跨包并发用例，2026-12-12）
 ```
 
 - 两个 store 包**互不依赖**，也不被 core 依赖；core 不知道它们存在。
@@ -30,7 +31,7 @@
 | `packages/store-sqlite/src/schema.ts` | `sqliteSchemaSql({ memoryTable })` 三张建表语句（`SQLITE_SCHEMA_SQL` 是缺省表名版）+ 幂等 `migrateSqlite(db, opts)`；`assertTableName` 表名白名单、`DEFAULT_MEMORY_TABLE` |
 | `packages/store-sqlite/src/event-log.ts` | `SqliteEventLog`：预编译 5 条语句，append / read / tail / fork |
 | `packages/store-sqlite/src/blob-store.ts` | `SqliteBlobStore`：BLOB 列存字节，`slice` 用 `substr` 库内切，`stat` 用不取 bytes 列的预编译语句 |
-| `packages/store-sqlite/src/memory-store.ts` | `SqliteMemoryStore(db, { table?, now? })`：path→content KV，前缀查询用 `substr`，表名构造期过白名单 |
+| `packages/store-sqlite/src/memory-store.ts` | `SqliteMemoryStore(db, { table?, now? })`：path→content KV，前缀查询用 `substr`，表名构造期过白名单；`writeIf`（2026-12-12）每种情形一条带 `RETURNING path` 的语句、按返回行数判，三条语句首次调用才编译（`compileWriteIf`，失败不缓存），"此刻不存在"按 `get()` 真假判（node 回 undefined、bun 回 null，踩坑 60） |
 | `packages/store-sqlite/src/stores.ts` | `sqliteStores(db, { migrate?, memoryTable?, now? })` 组装 `Stores`，缺省建表，`memoryTable` 同时透传给建表与 MemoryStore |
 | `packages/store-sqlite/src/node.ts` | `/node` 子路径：`openSqlite(path, opts)` 用 `node:sqlite` 开库，文件库缺省 WAL + busy_timeout |
 | `packages/store-pg/src/index.ts` | 桶文件；文件头说明"只认 query，不开事务，连接池友好" |
@@ -39,14 +40,14 @@
 | `packages/store-pg/src/schema.ts` | `pgSchemaStatements({ memoryTable })` 逐条 DDL（`PG_SCHEMA_STATEMENTS` / `PG_SCHEMA_SQL` 是缺省表名版）+ 幂等 `migratePg(client, opts)`；`assertTableName`、`DEFAULT_MEMORY_TABLE` |
 | `packages/store-pg/src/event-log.ts` | `PgEventLog`：append / fork 各是一条语句（事件绑 `text[]`、SQL 内 `::json`），read 分页、tail 倒排（取 `data::text`，`sql.ts` 的 `eventOf` 自己解析，字符串标量旧行再解一层） |
 | `packages/store-pg/src/blob-store.ts` | `PgBlobStore`：`bytea` 列，`slice` 用 `substring(... FROM ... FOR ...)`，`stat` 的 SELECT 不取 bytes 列 |
-| `packages/store-pg/src/memory-store.ts` | `PgMemoryStore(client, { table?, now? })`：`left()` 前缀匹配，`ORDER BY path COLLATE "C"`，表名构造期过白名单 |
+| `packages/store-pg/src/memory-store.ts` | `PgMemoryStore(client, { table?, now? })`：`left()` 前缀匹配，`ORDER BY path COLLATE "C"`，表名构造期过白名单；`writeIf`（2026-12-12）每种情形一条语句（`INSERT … ON CONFLICT DO NOTHING` / `UPDATE … WHERE content = $n` / `DELETE … WHERE content = $n`，都 `RETURNING path`；两个 null 是一条 SELECT），不开事务 |
 | `packages/store-pg/src/run-lease.ts` | D4 `PgRunLease(client)`：`reins_runs` 上三条单语句（acquire = `INSERT … ON CONFLICT DO UPDATE … WHERE 已过期 OR owner 相同 RETURNING`、renew = 条件 UPDATE、release = 按 owner DELETE），过期比的是 `(extract(epoch from now()) * 1000)::bigint` 库时钟；acquire 的抢占条件 `NOT (…)` 与 renew 的"持有中"条件都取自 `heldSql` |
 | `packages/store-pg/src/run-states.ts` | 会话运行状态（2026-11-15）：`pgRunStates(client, ids)` 一条 SQL——`unnest($1::text[])` ⋈ `reins_runs`（`heldSql("r")`）⋈ LATERAL 按主键倒序取最后一条 `type = ANY($2)` 的事件（`$2` 绑 core `RUN_MARKER_TYPES`），解码走 `eventOf`、分类走 core `runStatusOf`（paused 带暂停原因码 `code`，2026-11-23，本包不改代码）；入参最多 `PG_RUN_STATES_MAX` = 500 个非空字符串，空数组回空 Map、重复合并、不存在的会话为 idle。PG 16.13 实测：单会话 20 万条非标记事件约 15 ms，500 会话一批 46～85 ms，不加索引 |
 | `packages/store-pg/src/sql.ts` | 包内共享（不经 index 导出）：`DB_NOW_MS`（库时钟毫秒）、`heldSql(table)`（租约持有中判据，真源；别名在此一处拼）、`eventOf`（读侧解码，含二次编码旧行兼容） |
 | `packages/store-pg/src/stores.ts` | `pgStores(client, { migrate?, memoryTable?, now? })` 组装 `Stores`（异步，因为建表要 await），含 `runLease` |
 | `packages/store-pg/src/run-lease.cross.test.ts` | 跨包用例：两个 `@reinsjs/server` handler 各一个 `leasedRunRegistry`，共用 PGlite 里的租约与日志——第二个 POST 409、第一个跑完 `reins_runs` 清空、第二个再起成功、两个 run 的 seq 连续；另一例包一层租约，在 `release` 被调用那一刻查最后一条标记（done / 审批暂停 / error / 停止收尾 run 都已是终结事件，此刻 `pgRunStates` 判 running），锁住“终结事件先于释放租约”的无空档前提；第三例（2026-12-07，handler 进程内投递）：A 经 `submit` 起 run 占租约，B 对同会话 `submit` 得 `busy(other_instance)`、停止撞租约回原答复，释放后 B 再交同一草稿 `recorded`、新草稿 `started` |
 | `packages/store-pg/src/run-states.recipe.test.ts` | README “Session status for a session list” 配方（`badgeOf` / `canDelete`）的可执行版本，与 README 逐字一致 |
-| `sqlite.test.ts` / `pg.test.ts` | 各自挂一致性套件（pg 多一份 `runLeaseConformance`），再加特有行为：持久化与 WAL、`migrate:false`、与内存实现 deepEqual、千级事件分页、并发写 `seq_conflict`、前缀含 `%` `_` 的字面匹配、`memoryTable` 两表隔离 + 非法表名在建表前拒绝且不发语句、pg 租约（两实例同时 acquire 恰一个成功、过期后接手行被改写、`pgStores` 带 `runLease`）、pg 库内形状（`json_typeof = 'object'` 且 `data::text` 逐字等于 `JSON.stringify`，append 与 fork）与字符串标量旧行兼容、主键冲突在 `err.code = 23505` 被认出、真库并发 append 同一 seq 撞主键翻成 `seq_conflict`（仅真库列，20 轮至少撞到一次）；列按 `BackendKind`（direct / real）决定跑哪些用例；pg 缺省只有 PGlite 直连，设 `REINS_PG_URL` 再加 pg、postgres.js 3 / 4、Drizzle 包过的 postgres.js 3 / 4 五列真库列（CI 必设，没设直接失败） |
+| `sqlite.test.ts` / `pg.test.ts` | 各自挂一致性套件（pg 多一份 `runLeaseConformance`），再加特有行为：持久化与 WAL、`migrate:false`、与内存实现 deepEqual、千级事件分页、并发写 `seq_conflict`、前缀含 `%` `_` 的字面匹配、`memoryTable` 两表隔离 + 非法表名在建表前拒绝且不发语句、pg 租约（两实例同时 acquire 恰一个成功、过期后接手行被改写、`pgStores` 带 `runLease`）、pg 库内形状（`json_typeof = 'object'` 且 `data::text` 逐字等于 `JSON.stringify`，append 与 fork）与字符串标量旧行兼容、主键冲突在 `err.code = 23505` 被认出、真库并发 append 同一 seq 撞主键翻成 `seq_conflict`（仅真库列，20 轮至少撞到一次）；记忆条件写（2026-12-12）：官方实现提供 `writeIf`、brain memory 命令编辑 × 编辑 / 改名 × 编辑三种调度结果等价串行；sqlite 另有"bun 形状驱动"列（`get()` 查不到回 null）再跑一遍记忆一致性套件、语句首次调用才编译且老 SQLite 上只有条件写不可用、两个连接同一 expected 恰一个生效；pg 另有连接池上多实例同一 expected 并发每轮恰一个生效、八个会话同时 insert 同一文件不丢更新；列按 `BackendKind`（direct / real）决定跑哪些用例；pg 缺省只有 PGlite 直连，设 `REINS_PG_URL` 再加 pg、postgres.js 3 / 4、Drizzle 包过的 postgres.js 3 / 4 五列真库列（CI 必设，没设直接失败） |
 | `packages/store-pg/src/postgres-js.test.ts` | 适配器本身：v3 / v4 的 camel、只改列名、自定义 value / row 在构造期拒绝且不连库；没有 `options` 的实例（tx / reserve）运行时拒绝、两版 `TransactionSql` 类型层 `@ts-expect-error` 锁住；`column.to` / `undefined` 放行；参数复制、结果补成 `{ rows }` |
 
 **三张表与索引（pg 四张）。** 两边列名一致，只有类型不同：`reins_events`（`session_id` / `seq` / `id` / `type` / `at` / `data`，主键 `(session_id, seq)`），`reins_blobs`（`id` 主键 / `session_id` / `mime` / `size` / `created_at` / `bytes`），`reins_memory`（`path` 主键 / `content` / `updated_at`）；pg 另有 `reins_runs`（`session_id` 主键 / `owner` / `expires_at` bigint，D4 run 租约，`expires_at` 是**库时钟**的 Unix 毫秒）。SQLite 侧 `data` 是 `TEXT`、`bytes` 是 `BLOB`、时间是 `INTEGER`，且**故意不加 `STRICT`**（兼容更老的 SQLite，类型由写入端保证）；Postgres 侧 `data` 是 `json`、`bytes` 是 `bytea`、时间是 `bigint`（Unix 毫秒），`seq` 是 `integer`。**除主键外没有任何 `CREATE INDEX`**：事件查询全部走 `(session_id, seq)` 前缀，blob 与 memory 都按主键点查，`reins_blobs.session_id` 上没有索引（不存在按会话扫 blob 的查询）。事件整条以 JSON 存 `data`，读出来直接反序列化，壳字段只是给主键和排序用——所以 schema 演进由 core 的事件注册表 upcast 负责，表结构不用动。
@@ -78,6 +79,8 @@
 
 **memory list 前缀查询。** 两边都**不用 `LIKE`**，免得给 `%` 和 `_` 转义：SQLite `WHERE substr(path, 1, ?) = ?`，Postgres `WHERE left(path, $2) = $1`；长度参数绑**码点数**而不是 `prefix.length`——两库按字符截，JS 的 length 是 UTF-16 码元数，前缀带 emoji / 扩展区汉字时差一、永远匹配不上。排序上 SQLite 默认就是字节序，Postgres 显式 `ORDER BY path COLLATE "C"`，两边与内存实现的字典序一致。`write` 是 upsert（`ON CONFLICT(path) DO UPDATE`），`delete` 天然幂等。
 
+**记忆条件写 `writeIf`（2026-12-12，BUG-261212-7）。** brain memory 的编辑与单文件改名靠它把"读到的版本"带进写入。两边同一套写法：expected null + content 非 null 是 `INSERT … ON CONFLICT(path) DO NOTHING`，两个都非 null 是 `UPDATE … SET content, updated_at WHERE path AND content = expected`，content null 是 `DELETE … WHERE path AND content = expected`，都 `RETURNING path` 按行数判；两个都 null 是"此刻不存在"一条 SELECT。按内容比、不加版本列，不用迁移表结构。并发安全：SQLite 驱动同步、语句本身原子，多连接共用文件库也成立；pg 在 READ COMMITTED 下两个 UPDATE / DELETE 撞同一行时后到者等行锁、放行后按新版本重判 WHERE，内容已变即零行，两个 INSERT 撞主键时后到者等前者提交再走 DO NOTHING——宿主把缺省隔离级别设成 SERIALIZABLE 时并发编辑会抛 40001 原始错误（结果仍安全，未做重试）。SQLite 的 `RETURNING` 要 ≥ 3.35（node:sqlite 内置满足，bun:sqlite 在 macOS 可能用系统库），所以这几条语句首次调用才编译：老库上只有 `writeIf` 抛错、store 其余功能照常，memory 编辑随之直接失败（fail-closed），不退回覆盖写。
+
 **run 租约（pg，D4）。** `PgRunLease` 三个方法各一条语句，过期判定全在 SQL 里比 `now()`：acquire 是 `INSERT … ON CONFLICT (session_id) DO UPDATE SET owner, expires_at WHERE reins_runs.expires_at < 库时间 OR reins_runs.owner = EXCLUDED.owner RETURNING owner`——插到 1 行即占到（含"自己再占"的幂等续期），0 行即别人持有且未过期；两个实例同时对空会话 acquire 时 Postgres 的 ON CONFLICT 让后到者看到先到者已提交的行再判 WHERE，恰一个成功（PGlite 实测）。renew 是 `UPDATE … WHERE session_id AND owner AND expires_at >= 库时间 RETURNING`，0 行即丢了租约；release 是 `DELETE … WHERE session_id AND owner`，非持有者删不掉。不用 advisory lock 的原因：会话级锁绑连接而 `PgClient` 经连接池每条语句可能走不同连接，事务级锁又要 BEGIN/COMMIT。
 
 **装配与选项。** `sqliteStores(db, opts)` 同步返回 `Stores`，`pgStores(client, opts)` 返回 `Promise<Stores>`（建表要 await）。两者的 opts 一样有三项：`migrate`（缺省 `true`，起步幂等建表；自己管迁移的宿主传 `false`）、`memoryTable`（记忆表名，缺省 `reins_memory`，同时喂给建表语句与 MemoryStore；`SqliteMemoryStore` / `PgMemoryStore` 单独构造时对应 `table` 选项）和 `now`（缺省 `() => Date.now()`，注入给 BlobStore 与 MemoryStore 的时间戳；EventLog 不用它，事件的 `at` 由调用方带来）。`openSqlite(path, opts)` 另有 `wal`（文件库缺省开）与 `busyTimeoutMs`（缺省 5000），`:memory:` 不适用这两项，`PRAGMA foreign_keys = ON` 无条件开。
@@ -86,6 +89,7 @@
 
 ## 4 核心设计决策
 
+- **记忆条件写按内容比对、一条语句、不加版本列（2026-12-12）** — 单文件本有大小上限，比内容不贵；加版本列要迁移表结构，宿主自管迁移的还得跟着改。一条语句不开事务，与本包"传连接池就对"的通则一致。边界：pg 依赖缺省的 READ COMMITTED（SERIALIZABLE 下抛 40001）；SQLite 要 ≥ 3.35，老库上条件写报错、不退回覆盖写。
 - **一份 SQL、驱动由运行时给（S3）** — 只依赖 `{ exec, prepare }` 这个最小形状，`node:sqlite` 的 `DatabaseSync` 与 `bun:sqlite` 的 `Database` 天然满足，SQL 层一份不分叉。为什么：不用 better-sqlite3（原生编译、装机负担）也不用 sqlite-wasm（Node 下无持久化），零原生依赖。边界：Cloudflare 不走本包，Durable Objects SQLite 另起 `@reinsjs/store-do`（第二期）。
 - **Postgres 只认 `query(text, params) → { rows }`，且每个写都是单条语句** — pg 的 Pool / Client 与 PGlite 都直接满足，postgres.js 经 `postgresJsClient`（不是"随手包一层"：要配合文本过库，并拒绝 transform，见下条）。为什么：单条语句在 Postgres 里天然原子，省掉"从池里借同一条连接跑 BEGIN/COMMIT"的复杂度，传连接池即正确。边界：这条约束反过来限制了实现——`fork` 因此不能用事务包"先查后插"，只能靠 `WHERE NOT EXISTS` 把守卫塞进同一条语句。
 - **pg 事件只按文本过库（2026-11-05，AdRate 建议 5）** — 写 `text[]` 再在 SQL 里 `::json`，读 `data::text`。为什么：绑成 `json[]` 时 postgres.js 按服务端报的参数类型把已序列化的字符串再编码一次，库里全成字符串标量；读 json 列又会被宿主 transform（camel）改键。修在 SQL 让所有驱动一视同仁，`postgresJsClient` 只做形状转换和 transform 拒绝。边界：字符串标量旧行只读兼容、不回写；测试必须断言库内形状，只比读回会被兼容分支盖住（踩坑 47）。

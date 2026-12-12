@@ -230,7 +230,8 @@ pnpm changeset    # 改公开行为就加一条；发布前 pnpm changeset versi
 - **会消失就要拿得回**：给模型加任何"东西会消失"的机制（折叠、外溢、截断），必须同时给取回的路（`recall`、`fetch_blob`），只删说明召回一定掉（踩坑 8）。
 - **库只兜模型结构上做不对的事**：未执行的指令（最近用户消息幸存）、数不准的字数（两成容差）、续跑后的意图（从日志重建）；其余交给模型。
 - **每个信任边界各设一道白名单**：网络边界一道、库公开 API 一道；会进 header / SQL 标识符 / 路径的字符串在入口按正则校验（踩坑 10 / 15）。
-- **中止检查放在每一个副作用动作之前**，不是循环顶部一次（踩坑 12）。
+- **中止检查放在每一个副作用动作之前**，不是循环顶部一次（踩坑 12）；动作本身要 await 写库的（写 `tool_started`），写完再查一次。
+- **两次持久化之间只在内存里知道的判断，要么与它的后果同批落盘，要么登记残余窗口**（踩坑 61）— 下一个 run 从日志认不出就会照常补跑 / 多问一轮；审查按非停止中止、写库失败、进程死亡三种扰动逐一推演。
 - **同类链路刻意不同的只登记在「刻意不对称清单」**，禁止顺手统一。
 
 ### 刻意不对称清单
@@ -242,7 +243,8 @@ pnpm changeset    # 改公开行为就加一条；发布前 pnpm changeset versi
 | 用户消息后移 vs 说明后移 | 用户消息后移记 `lossy(user)`（改变了对话顺序）；脑子说明后移仍算 `exact`（只换位置） |
 | runLoop vs TanStack 适配器遇 `defer` | runLoop 只挡需要审批的那个调用；TanStack 在 `beforeTools` 边界暂停，整轮工具全停（引擎形状决定，不绕） |
 | asTool 子代理暂停：默认循环 vs TanStack | 默认循环 `subagentPause` 冒泡成父 paused；TanStack 路径降级为 isError（子会话保留可续跑） |
-| `ctx.batch`：默认循环 vs TanStack | 默认循环逐个判、beforeTool 看得见同批前面的结果；TanStack 整批先判，同批结果不可见、`held` 恒空、补跑批没有 onTurnEnd——`haltOnFailure` 只拦得住补跑预置的失败，`stopAfter` 兑现不了"审批后收尾"；与审批同批的 handoff 照样兑现（下一轮从日志重建，用例锁住）。TanStack 内部也不齐：UIMessage `approval-responded` 通道补记批准后在执行前重跑管线，此时看得见同批已落的结果（`haltOnFailure` 会因同批失败拦下已批准的调用），resume 通道在边界整批先判、看不到 |
+| `ctx.batch`：默认循环 vs TanStack | 默认循环逐个判、beforeTool 看得见同批前面的结果；TanStack 整批先判，同批结果不可见、`held` 恒空、补跑批没有 onTurnEnd——`haltOnFailure` 只拦得住补跑预置的失败，`stopAfter` 兑现不了"审批后收尾"；与审批同批的 handoff 照样兑现（下一轮从日志重建，用例锁住）。TanStack 内部也不齐：UIMessage `approval-responded` 通道补记批准后在执行前重跑管线，此时看得见同批已落的结果（`haltOnFailure` 会因同批失败拦下已批准的调用），resume 通道在边界整批先判、看不到。起步 input 补齐上次那批最后几个客户端结果时 runLoop 先走回填收尾轮（`resumed`、先 onTurnEnd 再问模型），TanStack 没有；补跑 / 收尾批 runLoop 计入 `ctx.budget.toolCalls`、budget 批末只查 run 级四维，TanStack 补跑批的预算到下一次模型请求后才查 |
+| `ToolBatch.events` 里的运维类事件：runLoop vs TanStack | 只对工具活动（结果、审批请求、started、没执行回执）与 Socket 留痕作保证；runLoop 的批含执行后落的 `budget_usage`，TanStack 经 `approval-responded` 通道补记批准时含 `run_resumed` / `approval_decision`——别按运维类事件判断 |
 | Responses reasoning：pi 版 vs fetch 版 | pi 版只在请求 effort 时带 `include: ["reasoning.encrypted_content"]`；fetch 版推理模型永远带（gpt-5 缺省开推理，不带就产出无法回放的项） |
 | `deferredTools` 能力位：实测过的官方端口 vs 其余 Anthropic 协议上游 | 只对 Anthropic 官方与 DeepSeek 官方兼容端口（deepseek 须 provider 名且地址是官方，不只看名字）缺省开；中转站等没测过的缺省关、宿主声明；Chat / Responses / pi 版把 `deferLoading` 的工具直接不发——DeepSeek 用 lazy-tools 走 Anthropic 端口取回不打缓存，走 Chat 线会掉一截；接官方端口用 `deepseekAnthropic()`，provider 与地址两样判据都固定 |
 | DeepSeek `reasoning_content`：`deepseek()` vs `openaiChat()` | 前者缺省开方言、每条历史 assistant 字段必在；后者不带 |
@@ -262,7 +264,7 @@ pnpm changeset    # 改公开行为就加一条；发布前 pnpm changeset versi
 | 配了 `route` 的 MCP：`tools/list` vs `tools/call` | `tools/list` 与 `optional` 只看目录凭据（`transport`）；`tools/call` 走 `keyOf` 选的凭据，选不出即不发出、不回退目录连接 |
 | 图片引用：runLoop vs TanStack 适配器 | runLoop 写入前校验归属、`toRequest` 前把视野内的引用换回内联；TanStack 不校验也不换回，引用落 `[image unavailable]` 记 lossy，工具结果落日志前引用一律换成占位文本（不校验的路径绝不能写出引用，否则会被 `mediaRefsOf` 当成"本会话已引用"放行） |
 | 回填 `tool_result`：进程内起步 `input` vs HTTP `checkInput` | 两边都拒不在 pending、重复、在等审批的；HTTP 另拒回填服务端工具（只收客户端工具的结果），进程内受信代码可以替任何 pending 调用回填 |
-| 会话内 toolCallId 去重：runLoop vs TanStack 适配器 | runLoop 落 tool_call 前把撞 id / 空 id 改写成 `reins_…`；TanStack 的 tool_call 由引擎产出、调用与结果按引擎的 id 配对，适配器不改写（改了引擎配不上） |
+| 会话内 toolCallId 去重：runLoop vs TanStack 适配器 | runLoop 落 tool_call 前把撞 id / 空 id 改写成 `reins_…`；TanStack 的 tool_call 由引擎产出、调用与结果按引擎的 id 配对，适配器不改写（改了引擎配不上）——asTool 委派身份因此连任务原文一起认，TanStack 路径上 id 与任务都相同的两次调用仍认作同一单（第二次拿第一次的结局） |
 | MCP 注解 vs MCP spec | spec 说没写 `destructiveHint` 等于 true；我们刻意不把"没写"当破坏性（缺省 medium），要严用 `override` 或 `approval({ unmatched: "ask" })` |
 | fork：runLoop 路径 vs TanStack 适配器 | runLoop 支持；TanStack 路径运行期拒绝（判据：最后一条 tools_bound 不带 `marksEnd`）——分叉点依赖一轮输出在日志里连续，该路径不保证，toolCallId 也不改写 |
 | 分支草稿（任务 / 追加消息 / 回复）：进程内入口 vs HTTP | runLoop / agent.run 的 input、pullInput、submit 壳字段原样；经 HTTP 被服务端重建成 actor user、principal 信任——回复丢 untrusted、任务丢 `fork.task`、分支认不出自己（跨包用例锁住） |
@@ -280,6 +282,7 @@ pnpm changeset    # 改公开行为就加一条；发布前 pnpm changeset versi
 | skills 单份 SKILL.md 不合规 | 跳过该份、告警一次，其余技能照常进菜单 | 一份坏技能不该拖垮整个菜单 |
 | lazy-tools `groupOf` / `collapsed` 给了未声明的组名（`groupOf` 返回其它非字符串同此；null 即不分组） | 那件工具按不分组逐行列出 / 那个名字忽略，各告警一次 | 上游 MCP 新加一类工具不该让所有会话起不来，后果只是菜单多几行或少折一组；`collapsed` 返回值不是字符串数组仍起步抛错 |
 | `trustMarkers: false` | 不给 untrusted 内容包标记 | 宿主自担风险（例如已在别处处理注入） |
+| `MemoryStore` 没有可选的 `writeIf`（含宿主只转发 list / read / write / delete 的包装层） | memory 的编辑与单文件改名退回覆盖写（两个会话同改一文件时后写的悄悄盖掉先写的），告警一次 | 第三方存储不该因新增可选方法整个用不了；覆盖写是加 `writeIf` 之前的原有行为。SQLite < 3.35 不在此列：方法在、调用报错，编辑直接失败（fail-closed） |
 | handler `onEvent` 钩子抛错 | 只经 `warn` 报（每个名额一次），不进日志、不影响 run | 旁路观测不能拖垮主路径（但挂住不返回会让 run 永不结束，见服务端节） |
 | 宿主 `waitUntil` 同步抛错 | 只经 `warn` 报，名额照常驱动 | 登记了却没人驱动的名额会让会话永久 409 |
 | 流开后的 SSE `error` 帧原样带出厂商响应体 | 不截断、不脱敏 | `HttpError` 文案与 SDK 同款是刻意的（瞬断判据靠其中状态码）；面向公网时由宿主 `encode` 或网关截断 |
@@ -292,7 +295,7 @@ pnpm changeset    # 改公开行为就加一条；发布前 pnpm changeset versi
 
 ### 循环与时间线（core）
 
-- **`pullInput` 只在调模型前拉，拉到的排在本轮 beforeModel 说明之前；补跑轮、触顶 `maxTurns`、收尾时都不拉** — 宿主须在处理到写入事件时 await 完认领再迭代，否则下一空档重复写；run 结束后宿主仍要再查一次队列。拉到后 `timeline` 整体重绑，新增读本轮时间线的代码别用旧引用。中途 user_message 会让 compact 只保附言、handoff 的 `triggerMessage` 取附言而非起步任务。
+- **`pullInput` 只在调模型前拉，拉到的排在本轮 beforeModel 说明之前；补跑轮、回填收尾轮、触顶 `maxTurns`、收尾时都不拉** — 宿主须在处理到写入事件时 await 完认领再迭代，否则下一空档重复写；run 结束后宿主仍要再查一次队列。拉到后 `timeline` 整体重绑，新增读本轮时间线的代码别用旧引用。中途 user_message 会让 compact 只保附言、handoff 的 `triggerMessage` 取附言而非起步任务。
 - **`toolSpecOf` 刻意单参，别加第二个参数** — examples 里 `tools.map(toolSpecOf)`，多一参就把数组下标当参数吃进去；要带标记用 `deferredToolSpecOf(tool, deferred)`。
 - **user_message 的 actor 不等于用户本人** — asTool / fork 任务记 model，分支回复与宿主写的记 host；降级层与脑子模块不得按 actor 分支或加框注，要区分就看 `provenance.source`（"子代理任务改记 model 而模型可见逐字不变"靠这条长期成立，锁在两份降级层的 `actor-invariance.test.ts`）。
 - **`runLoop` 里的 `append` 是全包唯一分配 seq 的地方** — 任何在循环外自己 `log.append` 的代码（投影 emitted、handoff 开场）必须同步 `lastSeq`，漏一处后续整轮 `seq_conflict`。例外：server 名额内的落盘（`flushSegment`）在 run 之外、持名额时按刚读的时间线分配 seq。
@@ -301,17 +304,17 @@ pnpm changeset    # 改公开行为就加一条；发布前 pnpm changeset versi
 - **投影输出顺序刻意与 seq 不一致** — 折叠把摘要插在被覆盖区间的位置，新策略不能假设 `events` 按 seq 升序；`ProjectionContext.nextSeq()` 在同一策略的一次 `apply` 内不递增，一次造两条事件会撞 seq。
 - **阈值兜底按"估算 + 固定开销"比 `contextLimit − reserveTokens`，开销是 core `contextOverheadOf(timeline)`** — 开销 = 真实 − `budget_usage.contextEstimate`，后者必须是 beforeModel 补丁与注入**之后**真正送出视图的估算，否则注入的快照被算成开销、下一轮再估一遍（runLoop 与 TanStack 适配器各算一处，用例锁住）；`reserveTokens` 实际只给输出留；告诉模型的阈值要有用例锁住"报过线 ⟺ 真的动作"（踩坑 40）。触发后裁到回落线 `cutToRatio`（缺省 0.6）而不是触发线下，测切点合法性的用例要显式 `cutToRatio: 1`。
 - **瞬断重试的判据是"本次尝试落了几条模型输出"，不是错误多严重** — 落了半截再断一律不重试；判定先看状态码（408/409/429/5xx），有状态码就只按它定，文案关键词只在没有状态码时兜底且不匹配裸数字——SDK 文案固定 "<status> <body>"，正文里的 "timeout" / "429" 不是信号。
-- **续跑补齐 pending 之后还会调一次 `onTurnEnd`** — 被审批 / 中止打断的那一轮到此才算结束，handoff 意图靠 `unfinishedHandoffArgs(timeline)` 从日志重建（回执之后出现 user_message 即作废；不按补跑轮收窄，TanStack 补跑批不调 onTurnEnd、靠下一轮重建）。例外：补跑或工具批中途被**任何**中止（用户停止、断线、丢租约）打断、批里还有没落结果的调用时不调，直接暂停（否则 Socket 判出 handoff / done 会把 pending 带进非 paused 结局）。
+- **续跑补齐 pending 之后、起步 input 回填补齐最后几个结果之后，都还会调一次 `onTurnEnd`** — 被审批 / 中止 / 客户端工具打断的那一轮到此才算结束，handoff 意图靠 `unfinishedHandoffArgs(timeline)` 从日志重建（回执之后出现 user_message 即作废；不按补跑轮收窄，TanStack 补跑批不调 onTurnEnd、靠下一轮重建）。例外：补跑或工具批中途被**任何**中止（用户停止、断线、丢租约）打断、批里还有没落结果的调用时不调，直接暂停（否则 Socket 判出 handoff / done 会把 pending 带进非 paused 结局）。回填收尾轮（第一次迭代、`batch.resumed`、不执行工具、不拉 `pullInput`）的判据"input 的 tool_result 补齐了起步全部 pending"只在内存：只拦用户停止，非停止中止照样收尾（投影仍可能先写一条阈值整理）；进程死亡、起步解析输给中止、写 tools_bound 之前被中止的 run 不收尾（否则没有开头标记却以 run_ended 收场），下个 run 多问模型一轮（残余窗口，不从日志重建）。
 - **用户停止的收尾挂在 `pause()` 里，判据是 `signal.reason` 的 `name === "RunStop"`** — 新增任何暂停出口都必须走 `pause()`，否则停止留下 pending、下一个 run 照样补跑；停止原因只认第一个 abort，已因丢租约中止的 run 再 `abort(new RunStop())` 无效。`RunStop("host")` 是宿主收尾遗留调用（asTool 开新一轮前），文案换"之前的 run 中断了"、不说用户；文案按原因取只走 `stopTextsOf`。连接阶段被掐时 fetch 抛的是 `signal.reason` 本身（踩坑 46），宿主已中止的失败一律暂停不记 error。
 - **Socket 暂停的 `code` 只是标注：库不按它分支、不进续跑状态，写错也不改变结局** — 意见里不合规的地方由 `resolveSocketPause` 改正（码丢掉、`reason` 不在闭集按 host），改正处记一条非终结 `core.error(input)` 再照常暂停，别改成 `fail()`（非停止中止时 pending 会被带进 error 结局）；`note` 随 budget / host 中断一并落进 `run_paused`（含宿主中止、用户停止那几句），断言该载荷全等的用例要算进去；`PAUSE_CODE_RE` 只许收紧不许放宽（读侧不合规判 unknown）。口径只走 `loop/pause-code.ts`，TanStack 适配器调同一对函数。
-- **一次没说完的模型响应里的 tool_call 一律不执行** — 响应以 error 收尾时随 `run_ended(error)` 落 `MODEL_FAILED_NOT_EXECUTED_TEXT`，被宿主中止（`stopReason: "aborted"` 或流抛错时已中止）时暂停前落 `MODEL_INTERRUPTED_NOT_EXECUTED_TEXT`，用户停止仍走停止文案。降级层被掐时会按半截入参吐出调用，不能当"完整的块"留给补跑；断言"中止后 pending"的用例要换成断言这条结果。
+- **一次没说完的模型响应里的 tool_call 一律不执行；最后一个调用压到结局定了才落** — 流里收到 tool_call 先压着，后面再有输出（调用或正文）才放出；正常结局在 afterModel 前单独落，length / aborted / error / 流抛错时与它的"没执行"回执同一次 append（error 并进 `fail()` 落 `MODEL_FAILED_NOT_EXECUTED_TEXT`；被宿主中止落 `MODEL_INTERRUPTED_NOT_EXECUTED_TEXT`，用户停止也在这次 append 落停止口径，不留给停止收尾）。回执 parentId 靠预生成 id 按草稿对象同一性取，经 `fail` / `pause` 传 settle 时别展开复制草稿。前面那些完整调用在 error / aborted 时仍另起一次 append 收尾（残余窗口，入参完整）。断言"中止后 pending"的用例要换成断言这条结果。
 - **模型给的 toolCallId 撞了会话内已有的（或为空）会被改写成 `reins_<规整过的 newId>`，原值进 `payload.meta.originalToolCallId`** — 审批、started、pending 都按 toolCallId 认领，不改写就认领前一个调用的批准；宿主回填客户端工具结果必须用日志（或 `run_paused.awaiting`）里的 id，不能用自己从流里记下的。pi-ai Responses 的复合 id（`call_x|fc_y`）被改写后不再回放 fc_ 部分，只在撞 id 时发生。
-- **没声明 `risk` 的工具缺省不可重放：execute 前多落一条 `core.tool_started`** — 断言日志长度 / seq 的用例要算进去（纯计算的测试工具标 `risk: "low"`）；TanStack 宿主工具的 risk 只从 `metadata.reins.risk` 读（`ReinsToolMetadata`），没写就每次执行都会写。续跑见到"有 started 无结果"落"结果未知"不执行；任何工具返回 `subagentPause` 后补写 started，asTool 靠它判"父在补跑同一个调用"。
+- **没声明 `risk` 的工具缺省不可重放：execute 前多落一条 `core.tool_started`** — 断言日志长度 / seq 的用例要算进去（纯计算的测试工具标 `risk: "low"`）；TanStack 宿主工具的 risk 只从 `metadata.reins.risk` 读（`ReinsToolMetadata`），没写就每次执行都会写。续跑见到"有 started 无结果"落"结果未知"不执行；写完 started 再查一次中止，用户停止时这条落"没执行"（`startedNotRun` 只在本 run 内存），非停止中止留 pending、下个 run 落"结果未知"。任何工具返回 `subagentPause` 后补写 started，asTool 找不到委派身份时靠它判"父在补跑同一个调用"。
 - **`validateResume` 只有在状态带 `modelDigest` / `pendingToolsDigest` 且调用方传了 `model` 与基础工具表时才走收窄比对** — 漏传就退回 configHash 整体比对（更严，不会放过）；两个摘要在场即进签名材料，旧状态材料不变。工具摘要取基础工具表，别传 beforeModel 补丁改过的本轮工具表。
-- **`decisions[].sessionId` 指向别的会话的结论不校验、不记事件，只经 `ToolContext.decisions` 转发** — 拿它对本会话 pending 校验必撞 `unknown_tool_call`；asTool 靠父日志里本调用是否已有 `core.tool_started` 区分"续跑"与"同一专家新一轮"，子 run 续跑不带 `resume` 状态。
+- **`decisions[].sessionId` 指向别的会话的结论不校验、不记事件，只经 `ToolContext.decisions` 转发** — 拿它对本会话 pending 校验必撞 `unknown_tool_call`；asTool 先在子会话里找本调用派的单（任务消息 `meta.parentToolCallId` + 父会话 + 任务原文；段已 `run_ended` 直接从日志算结局、被后来的 user_message 截断回"被取代"、没终点续跑），找不到才看父日志里本调用的 `core.tool_started`；父侧 Socket 对 `task` 的 rewrite 须确定，否则补跑认不出委派、退回旧判据。子 run 续跑不带 `resume` 状态、不占租约。
 - **"结果未知"句末缀调用开始时间，只经 `outcomeUnknownText(tool, at)`、且只在工具已知且不可重放时缀** — 子代理的 `tool_started` 是暂停后补写的、`at` 不是开始时间（踩坑 50），所以"做了一半"与工具已不在表里的不缀；断言与宿主判断用 `startsWith` 或按 started 的 `at` 拼期望值，别 `===` 常量。改这几句文案先复跑 `spikes/stop-and-interrupt` 与 `spikes/outcome-unknown-time`。
 - **工具返回 `subagentPause` 是暂停不是失败，`ctx.spend` 只加 `tokensSpent` 不追加 `budget_usage`** — 抛错会被 execute 的 catch 吞成 isError；父的 budget_usage 是感知校准上下文的依据，掺入子用量会污染。
-- **`stopReason: "length"` 的响应里最后一个 tool_call 在整条管线之前落 `OUTPUT_LIMIT_NOT_EXECUTED_TEXT`，不走 beforeTool / 审批 / afterTool** — 日志不记 stopReason，后来的 run 认不出它，所以进批先落（排在同批其它结果之前）、不留 pending 窗口——放到最后，前面的调用执行中进程一死它就成了 pending，下个 run 照常执行；断言结果顺序的用例要算进去（踩坑 56）。
+- **`stopReason: "length"` 只丢响应的最后一块调用，`[call A, text] + length` 的 A 照常执行** — `OUTPUT_LIMIT_NOT_EXECUTED_TEXT` 紧挨调用、在 afterModel 留痕之前，afterModel 时已在 `batch.results`，不走 beforeTool / 审批 / afterTool；日志不记 stopReason，后来的 run 认不出它，所以必须与调用同批（踩坑 56）。压着的调用计一次 `attemptOutput`：第一个调用放出那次 append 失败不再重试。断言结果顺序的用例要算进去。
 - **Socket 钩子抛错不冒出生成器：beforeTool 按 block（批准盖不过）、afterTool 换成 `AFTER_TOOL_FAILED_TEXT` 且原结果不落、afterModel / beforeModel / onTurnEnd 经 `fail()`；signal 已中止时一律当中止暂停** — 异常原文只进模型不可见的 `core.error(host)`（`detail.phase` + Socket 序号），模型可见文本一律走 `loop/stop.ts` 常量，`needsApproval` 抛错同口径；抛错之后后面的 Socket 不再调。
 - **起步解析与 signal 赛跑：输了就只剩宿主工具表，续跑请求不消费、run_paused 沿用最近一条 run_paused 的状态与 awaiting（pending 一致时，`carriedPauseOf`）** — 起步前已中止的 run 根本不解析，停止收尾里 Socket 贡献的工具按工具未知落（不缀时间、可重放的也落"结果未知"）；别在这条路径上按宿主工具表重新签状态，签出来续跑必撞 `config_mismatch`。
 
@@ -333,9 +336,12 @@ pnpm changeset    # 改公开行为就加一条；发布前 pnpm changeset versi
 - **`memory({ index })` 的索引是一份 pins 常驻快照（spec 名 `memory-index`，缺省 untrusted），由 memory 内部的 `pins()` 实例写** — 宿主别再用自己的 `pins()` 声明同名快照（新快照取代同名全部生效的旧快照，份数有上限，但会两份并存）；namespace 在工具与索引两条路径都只拿到 `{ sessionId, principal }`，多人共用会话时应按会话主人算（按请求新建 `memory()` 闭包主人，或把主人编进 sessionId）；快照函数从不抛错，读不出来（含能列不能读）一律出"自己 view"句、部分文件读失败跳过并告警一次——给了 `index.onError` 改为每次取索引报一次、不告警（不沿用旧索引：上一段的"目录是空的"在本段可能已不成立），这句会留到下次整理。
 - **sessions 的 `canRead` / `list` 要按发起会话（回调里的 `sessionId`）推出主人再判，`principal` 只作参考、`cursor` 不可信** — 审批人续跑、asTool 子 run 继承时 principal 不是会话主人；规则末句指向本会话 `recall` 只在解析时工具表里已有 `recall` 时带，所以 sessions 注册在 compact 之后。
 - **memory 工具 `risk: "low"` 但 `replayable: false`，每次调用前多一条 `core.tool_started`** — 写命令不幂等，中断后续跑落"结果未知"不重放；断言日志形状的用例要算进去。namespace 返回值每次用前校验，不合规 fail-closed（isError、不碰存储、每实例告警一次）。
+- **memory 的 str_replace / insert / 单文件 rename 经 `MemoryStore.writeIf` 以读到的内容为前提写回，落空回冲突（isError、不留 `memory_op`、不自动重试）** — create 与单文件 delete 与别人交错本就等价某种串行，不走条件写；目录级 rename / delete 是多文件操作，仍可能与别人的编辑交错（残余窗口）。rename 的 `isDirectory` 预检不能省（`writeIf` 只看同名行，隐含目录照样写得进）；`bindMemoryFs` 调 `store.writeIf(...)` 不取方法引用（存储类依赖 this）。
 - **AdRate `skills install` 落盘的 SKILL.md 是存根，正文只在 CLI 里** — 示例用 `inlineSkills` 从 CLI 的 `--json` 拼；接任何技能目录前先看一眼正文（踩坑 21）。
 - **lazy-tools 的"已取回"集合从时间线重建（`tool_find` 的 tool_call 与非 isError 的 tool_result 配对 ∩ 当前菜单），菜单按 Tool 对象同一性记** — 没取回就直接调菜单工具会被 `beforeTool` block 并指向 `tool_find`，不是"未知工具"；lazy 工具来自注册在它之后的 Socket 则不藏、告警指出顺序。
 - **`stopAfter` 排在 handoff 之后、compact / budget 之前；`haltOnFailure` 排最前** — onTurnEnd 第一个给意见的定，`[handoff, end_run]` 时排在 handoff 前会吞掉已回执的交接；`ctx.batch` 是随落随更的同一对象，别存引用当快照。
+- **`ctx.events` / `ctx.timeline` 是轮初快照，同批前面刚写的 pin 只在 `ctx.batch.events` 里** — pins 判现行与取代、compact 的 `pinsKept` 取代判定、handoff 轮末算带走的 pin 都拼上它（`shared/batch.ts` `mergeEvents` 按 seq 去重，踩坑 62）；`timelineSoFar` 本身不并它（compact 的 `decidedBy` 也用它，并了同批两次整理会从 forced 变 model）。handoff 的意图到 onTurnEnd 才算，回执不报 pin 条数；`carryPins: false` 时回执、工具说明与规则（`handoffToolDescription` / `handoffRules`）都不提 pin。批从模型输出收完才开始，beforeModel 注入的宿主 pin 不在内（在的话 handoff 会带两份）。
+- **budget 在 `batch.resumed` 的批（补跑批、回填收尾批）末尾也查，但只查 run 级四维、不查 contextTokens** — 本 run 还没问过模型，contextTokens 读的是继承来的上一次请求，查了会让超限的会话每次审批续跑都先空停一次。
 - **lazy-tools 原生路径两条反直觉** — `beforeTool` 只看本轮被藏名单、不能以"表里找到工具"放行（全表下发时工具就在表里）；取回那轮被 compact 折出本轮视图的工具**不延迟**、定义进 tools 块（厂商只从历史里的 `tool_reference` 展开）。过滤路径下取回后约 7 个请求才回本，规则要求一次取全。
 
 ### 降级层（lowering-pi）
@@ -399,6 +405,7 @@ pnpm changeset    # 改公开行为就加一条；发布前 pnpm changeset versi
 - **`memoryTable` / `table` 是字面拼进 SQL 的，`assertTableName` 白名单是唯一防注入闸，两包各一份同一正则** — 标识符绑不了参数。
 - **`pgRunStates` 无空档靠"终结事件先于释放租约" + 一条 SQL 取快照** — release 在 `ActiveRun` 收尾钩子里、生成器返回之后；别把租约与日志拆成两次查询，也别在 release 之后补写事件（跨包用例在 release 那一刻断言）。
 - **pg 侧刻意不开事务，每个写是单条语句** — 传连接池就是对的；任何"先查后写"两步逻辑都破坏这个前提。run 租约过期只比数据库 `now()`、`acquire` 对同一 owner 幂等；不用 advisory lock（会话级锁绑连接，池里解不了）。
+- **记忆 `writeIf` 也是单条语句、按 `RETURNING` 行数判** — pg 靠 READ COMMITTED 下后到者等行锁后重判 WHERE，宿主把缺省隔离级别设成 SERIALIZABLE 时并发编辑抛 40001 原始错误（结果仍安全）；SQLite 的 `RETURNING` 要 ≥ 3.35，语句首次调用才编译，老库上只有条件写报错、memory 编辑随之失败；SQLite `get()` 查不到 node 回 undefined、bun 回 null，判空按真假（踩坑 60）。
 
 ### TanStack 适配器
 

@@ -54,7 +54,7 @@
 | `packages/brain/src/shadowed-tools.test.ts` | 自带工具撞名：排在前面的 Socket 声明全部八个脑子工具名时七个模块都不注册、规则不进提示、各告警一次且解析两遍不重复；只撞 recall 也整个不注册；同一对象不算撞名；没撞名照常；runLoop 下别人的 handoff / compact / pin 调用不交接、不整理、不落 pin（宿主 pin 照常），别人的 fetch_blob 在时 spill 不外溢 |
 | `packages/brain/src/composition.test.ts` | 按 README 推荐顺序整套同装的集成用例（全库审查 2026-11-25 #70）：haltOnFailure → handoff → stopAfter → compact → budget → pins → lazyTools → approval 装在一起时的顺序约定与跨 run 的停止 / 续跑场景 |
 | `packages/brain/src/act-then-announce.recipe.test.ts` | "先做再通知"配方（与 brain README "Act, then announce" 逐字一致）：锁住"同批前一个失败则通知与收尾都被拦、run 不停"与"全部成功则本轮即 done" |
-| `packages/brain/src/shared/batch.ts` | `batchOf(ctx, module)`：取 `ctx.batch`，缺失（宿主装出两份 core、旧循环不填）时抛可读错误；halt-on-failure 与 stop-after 共用 |
+| `packages/brain/src/shared/batch.ts` | `batchOf(ctx, module)`：取 `ctx.batch`，缺失（宿主装出两份 core、旧循环不填）时抛可读错误，halt-on-failure 与 stop-after 共用；`batchEventsOf(ctx)`（`ctx.batch.events`，旧循环不填时为空）与 `mergeEvents(head, tail)`（同一会话两段事件拼接、按 seq 去重，不按宿主 `newId` 生成的 id，踩坑 62），pins、handoff、compact 共用（2026-12-12，BUG-261212-6） |
 | `packages/brain/src/shared/own-tools.ts` | 自带工具撞名的统一处置（全库审查 #51）：`shadowingToolName(bound, own)`（同名且不是同一对象；给名字时同名即撞）、`shadowedToolWarning`、`ownToolsGuard`（按名字只告警一次）、`ownsTool(ctx, tool)`（钩子确认本 run 绑定的是自家那件）；compact / spill / pins / handoff / memory / skills / lazy-tools 共用 |
 | `packages/brain/src/shared/paths.ts` | memory 与 skills 共用的根目录限定路径规范化 `resolveRootedPath(raw, root, field)`：拒绝 `.` / `..` / 反斜杠 / 百分号编码 / 控制字符 / 段首尾空白，折叠重复斜杠 |
 | `packages/brain/src/shared/segment.ts` | 段判据（compact、pins、perception 共用）：`atSegmentStart`、`modelActedSinceLastCompaction`、`currentSegment`、`timelineSoFar`，全从时间线读 |
@@ -66,46 +66,47 @@
 | `packages/brain/src/perception/tiers.ts` | 档位离散化：`rangeTier` / `countTier` / `percent` / `compactNumber`，以及边界严格升序的构造期校验 |
 | `packages/brain/src/perception/perception.test.ts` | perception 的全部用例（档位、判重、校准、与 runLoop 集成） |
 | `packages/brain/src/compact/index.ts` | compact 子模块聚合导出 |
-| `packages/brain/src/compact/compact.ts` | `compact(opts): Socket`：注册 `compact` / `recall` 工具与规则提示，afterTool 落 compaction 并换回执，onTurnEnd 查连续整理上限 |
+| `packages/brain/src/compact/compact.ts` | `compact(opts): Socket`：注册 `compact` / `recall` 工具与规则提示，afterTool 落 compaction 并换回执（算 `pinsKept` 的时间线拼上本批事件，同批前面的 pin 取代了旧 pin 时旧的不进 `pinsKept`；`decidedBy` 仍按 `timelineSoFar` 判），onTurnEnd 查连续整理上限 |
 | `packages/brain/src/compact/plan.ts` | 纯函数 `planCompaction`：算切点、幸存者、被吸收的旧摘要、被折叠工具结果清单；另有按轮分段与连续整理计数 |
 | `packages/brain/src/compact/request.ts` | 到线请模型整理：`DEFAULT_FORCE_AT`（两级）、`renderCompactRequest`（按 attempt 换措辞）、`isCompactRequest`、`compactRequestedSinceLastCompaction` / `compactRequestsSinceLastCompaction`、`contextUsageRatio`（全从时间线读，无跨轮状态）；`modelActedSinceLastCompaction` / `timelineSoFar` 从 shared/segment.ts 再导出 |
 | `packages/brain/src/compact/recall.ts` | `recall({ seq })` 工具：从本会话日志按 seq 逐字取回一条被折叠的工具结果或用户消息（含媒体） |
 | `packages/brain/src/compact/rules.ts` | compact / recall 的工具名、工具说明与规则提示 `COMPACT_RULES`（英文常量）；`recall: false` 用的 `COMPACT_RECALL_RULE` / `COMPACT_NO_RECALL_RULE` 与 `compactToolDescription(recall)` |
-| `packages/brain/src/compact/compact.test.ts` | compact 的全部用例（自决整理、阈值兜底与连续上限、recall、纯函数层） |
+| `packages/brain/src/compact/compact.test.ts` | compact 的全部用例（自决整理、阈值兜底与连续上限、recall、纯函数层；同批两次整理的 `decidedBy` 不变、同批先替换 pin 再整理时 `pinsKept` 不含被取代的旧 pin） |
 | `packages/brain/src/pins/index.ts` | pins 子模块聚合导出 |
-| `packages/brain/src/pins/pins.ts` | `pins(opts): Socket`：宿主 `PinSpec` 在 beforeModel 判重追加（常驻快照 `snapshot` 只在段起点取，`refreshSnapshots`），模型 `pin` 工具在 afterTool 落事件；含入参解析与查找辅助、`isSnapshotPin` |
+| `packages/brain/src/pins/pins.ts` | `pins(opts): Socket`：宿主 `PinSpec` 在 beforeModel 判重追加（常驻快照 `snapshot` 只在段起点取，`refreshSnapshots`），模型 `pin` 工具在 afterTool 落事件（现行 pin = 视图 + 本批已落的 pin，取代关系按截至此刻的时间线 + 本批事件算）；含入参解析与查找辅助、`isSnapshotPin` |
 | `packages/brain/src/pins/rules.ts` | `pin` 工具名、随上限生成的工具说明 `pinToolDescription(max)`、规则提示 `PIN_RULES` |
-| `packages/brain/src/pins/pins.test.ts` | pins 的全部用例（宿主 pin、模型 pin、与 compact 的幸存端到端、常驻快照按段刷新、构造与纯函数） |
+| `packages/brain/src/pins/pins.test.ts` | pins 的全部用例（宿主 pin、模型 pin、与 compact 的幸存端到端、常驻快照按段刷新、构造与纯函数；同批两次替换同一条第二次报已取代、同批再钉同文判重、替换同批刚钉的那条） |
 | `packages/brain/src/spill/index.ts` | spill 子模块聚合导出 |
 | `packages/brain/src/spill/spill.ts` | `spill(opts): Socket`：afterTool 超限外溢进 BlobStore 并替换成预览，`fetch_blob` 工具按字符偏移分段取回、按会话引用授权 |
 | `packages/brain/src/spill/preview.ts` | 纯函数：度量文本（字符 / 行 / token）、按 token 上限裁一段、首尾预览、千分位格式化 |
 | `packages/brain/src/spill/rules.ts` | `fetch_blob` 工具名、工具说明与规则提示 `SPILL_RULES` |
 | `packages/brain/src/spill/spill.test.ts` | spill 的全部用例（外溢、fetch_blob 取回、resultPolicy、无 BlobStore、纯函数） |
 | `packages/brain/src/handoff/index.ts` | handoff 子模块聚合导出 |
-| `packages/brain/src/handoff/handoff.ts` | `handoff(opts): Socket`：afterTool 记意图并回执，onTurnEnd 返回 `{ handoff }`；排版开场说明、带走可见 pin、被打断时从日志重建意图 |
-| `packages/brain/src/handoff/rules.ts` | `handoff` 工具名、工具说明与规则提示 `HANDOFF_RULES` |
-| `packages/brain/src/handoff/handoff.test.ts` | handoff 的全部用例（交接流程、带 pin、同轮多工具、审批同轮的 R2 重建） |
+| `packages/brain/src/handoff/handoff.ts` | `handoff(opts): Socket`：afterTool 只记入参并回执（不报 pin 条数），onTurnEnd 才算意图并返回 `{ handoff }`；排版开场说明、`carriedPins(ctx, extra?)` 带走轮末仍生效的 pin（视图 + 本批落下的）、被打断时从日志重建意图 |
+| `packages/brain/src/handoff/rules.ts` | `handoff` 工具名；`handoffToolDescription(carryPins)` / `handoffRules(carryPins)` 按是否带 pin 出工具说明与规则提示（`carryPins: false` 时不提 pinned notes，缺省逐字不变），`HANDOFF_TOOL_DESCRIPTION` / `HANDOFF_RULES` 是传 true 的常量 |
+| `packages/brain/src/handoff/handoff.test.ts` | handoff 的全部用例（交接流程、带 pin、同轮多工具、审批同轮的 R2 重建；同批 pin：先替换再交接 / 交接在前替换在后都带 v2、beforeModel 注入的宿主 pin 只一份、宿主 pin 当轮刚变只带新的、`carriedPins(ctx, extra)` 去重与取代；`carryPins: false` 时说明与规则不提 pin） |
 | `packages/brain/src/memory/index.ts` | memory 子模块聚合导出 |
-| `packages/brain/src/memory/memory.ts` | `memory(opts): Socket`：静态贡献 + 开了 `index` 时的 beforeModel；工具（`risk: low`、`replayable: false`）execute 先校验 namespace 返回值（不合规 isError、每实例告警一次），再执行命令、成功则 emit `memory_op`；缺 MemoryStore 则不注册并告警一次；`MemoryScope`（namespace 的参数）、`MemoryIndexOptions`（含 `firstLineMaxChars`、`onError`）与构造期校验 `resolveIndex`；索引快照函数（三种形态、不抛错；失败经 `reportIndexFailure`：给了 `onError` 逐次交它、否则告警一次）交给内部 `pins()` |
+| `packages/brain/src/memory/memory.ts` | `memory(opts): Socket`：静态贡献 + 开了 `index` 时的 beforeModel；工具（`risk: low`、`replayable: false`）execute 先校验 namespace 返回值（不合规 isError、每实例告警一次），再执行命令、成功则 emit `memory_op`；缺 MemoryStore 则不注册并告警一次，有 MemoryStore 却没有 `writeIf` 则照常注册、告警一次（编辑与改名退回覆盖写）；`MemoryScope`（namespace 的参数）、`MemoryIndexOptions`（含 `firstLineMaxChars`、`onError`）与构造期校验 `resolveIndex`；索引快照函数（三种形态、不抛错；失败经 `reportIndexFailure`：给了 `onError` 逐次交它、否则告警一次）交给内部 `pins()` |
 | `packages/brain/src/memory/memory-index.ts` | 记忆索引的排版与读取：`renderMemoryIndex`（纯函数，可带空的常设目录）、`loadMemoryIndex`（经 `bindMemoryFs` 与工具读同一块存储，只列可达的键与还没有文件的常设目录，16 个一批并发读、放不下即停只计数、单个文件读失败跳过并计数、批间看 signal）、`MEMORY_INDEX_PIN_NAME` 与缺省上限常量 |
-| `packages/brain/src/memory/commands.ts` | 六个 command 的入参 schema、解析与在 `MemoryFs` 上的执行（view / create / str_replace / insert / delete / rename），命名空间与常设目录绑定 `bindMemoryFs`，常设目录补祖先 `expandMemoryDirectories` |
+| `packages/brain/src/memory/commands.ts` | 六个 command 的入参 schema、解析与在 `MemoryFs` 上的执行（view / create / str_replace / insert / delete / rename），命名空间与常设目录绑定 `bindMemoryFs`（存储有 `writeIf` 时挂上 `MemoryFs.writeIf`），常设目录补祖先 `expandMemoryDirectories`；str_replace / insert 经 `writeBack`、单文件 rename 经 `renameFileIf` 走条件写，落空回冲突（2026-12-12） |
 | `packages/brain/src/memory/paths.ts` | `MEMORY_ROOT` 与 `resolveMemoryPath`：把 `/memories` 传给 shared 的 `resolveRootedPath`，薄包装；`hasMemorySegment`（键含 `memories` 段 ⇔ 模型经 memory 可写），memory 的 namespace 校验与 skills 共用，登记全景图真源索引 |
 | `packages/brain/src/memory/rules.ts` | `memory` 工具名、工具说明与规则提示 `MEMORY_RULES` / `MEMORY_INDEX_RULES`（共用开头与中间两条，缺省规则逐字未变），索引的开头说明、空目录句、读不出来句 |
 | `packages/brain/src/memory/memory.test.ts` | memory 的全部用例（路径限定、入参解析、六个命令、命名空间、常设目录、与 runLoop 集成） |
+| `packages/brain/src/memory/write-if.test.ts` | 记忆条件写（2026-12-12，BUG-261212-7）：两个会话编辑 × 编辑、改名 × 编辑在三种调度（先后 / 并发 / 都到 tool_started 后放行）下结果等价某种串行；没有 `writeIf` 的存储退回覆盖写；单文件 rename 条件写各分支（预检后别人建了目标、源被改撤掉目标、目标也被改不撤、隐含目录仍回已存在）；`bindMemoryFs` 只在有 `writeIf` 时挂上且不丢 this；经循环的冲突文案与不留 `memory_op`、同批两次编辑只有成功那次的 `memory_op` 进 `batch.events`；告警一次且与撞名告警互不干扰 |
 | `packages/brain/src/memory/memory-index.test.ts` | 记忆索引：排版（全文 / 首行 / 空、按 token 分流、首行截断、先估后加）、按 namespace 读与读满即停、与 runLoop 集成（untrusted / system 两档、规则切换、段内不刷新整理后刷新、读取失败与旧索引沿用、namespace 只拿 `{ sessionId, principal }` 与 fail-closed、工具没注册不出索引、构造期校验） |
 | `packages/brain/src/approval/index.ts` | approval 子模块聚合导出 |
 | `packages/brain/src/approval/approval.ts` | `approval(opts): Socket`：`evaluatePolicy` 管线（未知 → deny → ask → allow → unmatched）与 beforeTool 的三种落点；`findExpiredApproval` 纯函数（D3 批准有效期） |
 | `packages/brain/src/approval/rules.ts` | 规则提示 `APPROVAL_RULES`：要等人批不是出错、被拒别换写法再试；`APPROVAL_EXPIRY_RULE`：设了 ttl 时追加，过期可再调一次 |
 | `packages/brain/src/approval/approval.test.ts` | approval 的全部用例（简写与摘要、管线、与 runLoop 集成、R1 的 validate 前移、D3 有效期：期内执行 / 过期拒绝留痕 / 纯函数边界 / 文案与构造校验） |
 | `packages/brain/src/budget/index.ts` | budget 子模块聚合导出 |
-| `packages/brain/src/budget/budget.ts` | `budget({ limits, note?, code? }): Socket`：五维上限定义、`checkBudget` 纯函数、onTurnEnd 触顶即 `pause(budget)` |
-| `packages/brain/src/budget/budget.test.ts` | budget 的全部用例（纯函数、五维各自触顶、收尾轮不拦、续跑再批一份） |
+| `packages/brain/src/budget/budget.ts` | `budget({ limits, note?, code? }): Socket`：五维上限定义、`checkBudget` 纯函数、onTurnEnd 触顶即 `pause(budget)`（`batch.resumed` 的批只查 run 级四维，`perRunLimitsOf`） |
+| `packages/brain/src/budget/budget.test.ts` | budget 的全部用例（纯函数、五维各自触顶、收尾轮不拦、续跑再批一份；补跑批 `toolCalls: 1` 即停、补跑后作答不停、只设 contextTokens 时补跑批不空停、`ctx.batch` 缺失不抛） |
 | `packages/brain/src/halt-on-failure/index.ts` | halt-on-failure 子模块聚合导出 |
 | `packages/brain/src/halt-on-failure/halt-on-failure.ts` | `haltOnFailure({ counts?, applies?, warn? }): Socket`：beforeTool 按 toolCallId 在 `ctx.batch.calls` 定位，前面有算数的失败结果或挂起的调用即 block；`haltedText` 文案点名最初那个；无状态 |
 | `packages/brain/src/halt-on-failure/halt-on-failure.test.ts` | 用例：[F, A, B] 拦下与点名、抛错算失败、counts / applies、等审批被拦且批准后不补执行、中止后补跑仍拦、rewrite 后定位与排在 approval 前、batch 缺失报错 |
 | `packages/brain/src/stop-after/index.ts` | stop-after 子模块聚合导出 |
-| `packages/brain/src/stop-after/stop-after.ts` | `stopAfter({ tools, warn? }): Socket`：构造期校验名单；beforeModel 对照 `ctx.tools` 告警拼错的名字；onTurnEnd 本批名单工具成功、无失败无挂起、补跑批后无新用户消息即 `"stop"` |
-| `packages/brain/src/stop-after/stop-after.test.ts` | 用例：成功即停且先于 budget、失败 / 自身 isError / 被拦不停、审批续跑无新输入收尾、遗留收尾遇新输入不停、[handoff, end_run] 交接兑现、构造校验与告警、batch 缺失报错 |
+| `packages/brain/src/stop-after/stop-after.ts` | `stopAfter({ tools, warn? }): Socket`：构造期校验名单；beforeModel 对照 `ctx.tools` 告警拼错的名字；onTurnEnd 本批名单工具成功、无失败无挂起、补跑批与回填收尾批后无新用户消息即 `"stop"` |
+| `packages/brain/src/stop-after/stop-after.test.ts` | 用例：成功即停且先于 budget、失败 / 自身 isError / 被拦不停、审批续跑无新输入收尾、遗留收尾遇新输入不停、[handoff, end_run] 交接兑现、构造校验与告警、batch 缺失报错；客户端工具回填补齐最后一项（`[client_tool, end_run]` 直接 done、`[handoff, client_tool]` 直接交接、投影期间非停止中止照样收尾、带新消息不收尾、同批有失败不收尾） |
 | `packages/brain/src/skills/index.ts` | skills 子模块聚合导出 |
 | `packages/brain/src/skills/skills.ts` | `skills(opts): Socket`：`assertSkillsRoot`（拒绝带 `memories` 段或是 `/memories` 祖先的 root）、`loadSkillMenu` 读菜单（按 setup 缓存、按 name 排序）、`parseSkillReadInput` 校验入参、`skill_read` 工具（`risk: low`、`resultTrust: system`、硬上限视图、`resultPolicy.maxTokens = 2 × maxReadChars + 256`、载体异常兜住只告警）；菜单与 `skill_read` 把带 `memories` 段的键当不存在；缺 source / 空菜单 / 工具表（宿主或排在前面的 Socket）已有同名都不注册 |
 | `packages/brain/src/skills/constants.ts` | 零依赖字面常量：`DEFAULT_SKILLS_ROOT`、`SKILL_FILE_NAME`、`SKILL_NAME_RE`（node.ts 与 inline.ts 共用同一份） |
@@ -160,7 +161,7 @@
 
 1. `beforeModel`：逐条算宿主 spec 的文字（静态文本或 `extract(ctx)`；返回空表示"这轮没新说法"，上一条继续生效）。
 2. 与 `lastHostPin(ctx.events, spec.name)` 的文字逐字比对；相同跳过，不同（首轮 / 内容变了 / 被折叠掉了）就 `ctx.emit` 一条 `system_note(kind=pin, actor=system, meta.pin={source:"host",spec})`，`supersedes` 指向该 spec 在完整时间线里的上一条。永不返回补丁。
-3. `afterTool` 见到 `pin` 调用：`parsePinArgs` 校验；带 `replaces` 时用 `findModelPin` 找模型自己钉的那条，指向宿主 pin 或找不到都以 isError 回话；同文重复钉直接回"已钉过"。
+3. `afterTool` 见到 `pin` 调用：`parsePinArgs` 校验；现行 pin 取视图拼上 `ctx.batch.events` 里的 pin（`mergeEvents`），取代集合按 `timelineSoFar` + 本批事件算（同批前面刚写的 pin 也算，2026-12-12）；带 `replaces` 时用 `findModelPin` 找模型自己钉的那条，指向宿主 pin 或找不到都以 isError 回话；同文重复钉直接回"已钉过"。
 4. 通过则 `ctx.emit` 一条 `system_note(kind=pin, actor=model, parentId=tool_call)`（替换时带 `supersedes`），并把占位结果换成回执。幸存与折叠后的重排本身在 core 投影链，本模块不重复实现。
 5. 常驻快照 spec（可带 `trust`，缺省 system，信任级变了也算不同）不走第 1～2 步，走 `refreshSnapshots`（有快照 spec 时 beforeModel 才返回 Promise）：段起点（`atSegmentStart` 且本段无本 spec 的 pin）或 run 起点（`atRunStart`）且时间线里从没有本 spec 的 pin 时调 `snapshot(ctx)`；返回空不追加、不留痕，下一个段起点（从没有过时下一个 run 起点）再取，不逐轮重取（踩坑 57）；与视图里那份逐字相同跳过；不同则 emit（`meta.pin.snapshot: true`、`supersedes` 本 spec 全部还生效的宿主 pin——两个实例同名时只取代最后一条会让先发出的那份永远没人取代），旧的若已被某次整理覆盖，就以 `events` 补丁从本轮视图剔除（下一轮 fold 本就隐藏它，两轮视图一致）。handoff 的 `carriedPins` 跳过快照 pin。
 
@@ -175,18 +176,19 @@
 
 ### handoff
 
-1. `afterTool` 见到 `handoff` 调用：同轮第二次调用直接以 isError 回绝；否则 `parseHandoffArgs` 解析。
-2. `intentOf(ctx, args)` 组装意图：`composeHandoffNote` 把摘要与编号的下一步排成一段（既是旧会话 `handoff.summary` 也是新会话 seq 1 的文字）；`carriedPins(ctx)` 把可见且未被 `supersedes` 取代的 pin 复制成 `opening` 草稿；触发消息缺省取 `lastVisibleUserMessage(ctx.events)`（逐字是用户原话，core 落成 user；模型显式给的落在模型名下，见 core `handoffOpeningDrafts`）。
-3. 意图记在 `WeakMap<TurnContext>`，把占位结果换成回执（带了几条下一步、几条 pin、有没有触发消息）。同轮其余工具照常执行。
-4. `onTurnEnd`：内存里有意图就返回 `{ handoff: intent }`；没有则用 `unfinishedHandoffArgs(ctx.timeline)` 从日志重建（上一次 run 在这一轮被打断的情形，R2；不限补跑轮，TanStack 的补跑批不调 onTurnEnd、在下一轮重建），回执之后已有用户消息或重建不出就无意见。core 循环随后 append `core.handoff`、开新会话、调 `onHandoff`。
+1. `afterTool` 见到 `handoff` 调用：同轮第二次调用直接以 isError 回绝；否则 `parseHandoffArgs` 解析，只把入参记在 `WeakMap<TurnContext>`，占位结果换成回执（几条下一步、`carryPins` 时 "any pinned notes still in effect at the end of this turn"、有没有触发消息）——不报 pin 条数，条数要到轮末才定。同轮其余工具照常执行。
+2. `intentOf(ctx, args)` 在 onTurnEnd 才组装意图：`composeHandoffNote` 把摘要与编号的下一步排成一段（既是旧会话 `handoff.summary` 也是新会话 seq 1 的文字）；`carriedPins(ctx, batchEventsOf(ctx))` 把视图里的与本批落下的、按截至此刻的时间线（`timelineSoFar` + 本批事件）未被取代的 pin 复制成 `opening` 草稿（按 seq 去重，同批 handoff 前后写的 pin 都算）；触发消息缺省取 `lastVisibleUserMessage(ctx.events)`（逐字是用户原话，core 落成 user；模型显式给的落在模型名下，见 core `handoffOpeningDrafts`）。
+3. 工具说明与规则提示按 `carryPins` 取 `handoffToolDescription` / `handoffRules`：不带 pin 时三处（说明、规则、回执）都不提 pinned notes。
+4. `onTurnEnd`：内存里有本轮入参就据此算意图返回 `{ handoff: intent }`；没有则用 `unfinishedHandoffArgs(ctx.timeline)` 从日志重建（上一次 run 在这一轮被打断的情形，R2；不限补跑轮，TanStack 的补跑批不调 onTurnEnd、在下一轮重建），回执之后已有用户消息或重建不出就无意见。core 循环随后 append `core.handoff`、开新会话、调 `onHandoff`。
 
 ### memory
 
 1. run 起步：静态贡献是函数形态——`SocketSetup.memory` 存在才返回 `[memory 工具]` 与 `MEMORY_RULES`（开了 `index` 换 `MEMORY_INDEX_RULES`）；不存在则两者都不注册并经 `warn` 告警一次。没开 `index` 时本模块没有任何钩子。
 2. 工具 `validate` 走 `parseMemoryCommand`：认出六个 command 之一，每个路径都先过 `resolveMemoryPath` 规范化（防穿越）。
 3. `execute`：先校验 `namespace(ctx)` 的返回值（`""` 或规范路径且不含 `memories` 段，不合规 isError、一个键都不碰、每实例告警一次），再 `bindMemoryFs(ctx.memory, namespace(ctx), directories)` 把命名空间前缀与常设目录绑上（模型看到的路径始终是 `/memories/...`；`directories` 构造期经 `resolveMemoryPath` 规范化并补齐祖先），再 `executeMemoryCommand(fs, cmd, limits)` 执行。
-4. 成功的读写 `ctx.emit` 一条 `core.memory_op(actor=model, provenance.ref=toolCallId)`，循环把它排在 `tool_result` 之前；失败不留（tool_call 入参 + isError 结果已是审计痕）。`memory_op` 被投影过滤，模型看不见。
-5. 开了 `index`：`beforeModel` 在本 run 绑定的是自家 memory 工具时（`ownsTool`）委托内部 `pins({ pins: [{ name: MEMORY_INDEX_PIN_NAME, snapshot, trust }], tool: false })`，时机、取代、幸存、handoff 不带全走 pins 常驻快照。快照函数：`namespace({ sessionId, principal })` 校验后 `loadMemoryIndex(bindMemoryFs(...), limits, ctx.signal)`；有文件或空的常设目录出索引、什么都没有出 `MEMORY_INDEX_EMPTY_TEXT`；namespace 不合规 / 抛错或读取失败一律出 `MEMORY_INDEX_UNAVAILABLE_TEXT`（不沿用旧索引），告警每实例一次；宿主中止返回 undefined、不告警；从不抛错。工具路径交给 namespace 的也是 `{ sessionId, principal }`。
+4. 并发：`MemoryFs.writeIf` 在场（存储有 `writeIf`，`bindMemoryFs` 以箭头函数按前缀转发、不取方法引用）时 str_replace / insert 经 `writeBack` 以读到的内容为前提写回，单文件 rename 走 `renameFileIf`（先 `writeIf(目标, null, 内容)`，失败回"目标已存在"；再 `writeIf(源, 内容, null)`，失败就 `writeIf(目标, 内容, null)` 撤掉目标，撤不掉文案点出两个路径）；落空回冲突 isError（"changed or removed by another session … View it again and redo the edit."），不写 `memory_op`、不重试。没有 `writeIf` 退回覆盖写，`available(setup)` 告警一次（独立标志，工具被顶掉时不报）。create、单文件 delete、目录级 rename / delete 不走条件写（目录级是残余窗口）。
+5. 成功的读写 `ctx.emit` 一条 `core.memory_op(actor=model, provenance.ref=toolCallId)`，循环把它排在 `tool_result` 之前；失败不留（tool_call 入参 + isError 结果已是审计痕）。`memory_op` 被投影过滤，模型看不见。
+6. 开了 `index`：`beforeModel` 在本 run 绑定的是自家 memory 工具时（`ownsTool`）委托内部 `pins({ pins: [{ name: MEMORY_INDEX_PIN_NAME, snapshot, trust }], tool: false })`，时机、取代、幸存、handoff 不带全走 pins 常驻快照。快照函数：`namespace({ sessionId, principal })` 校验后 `loadMemoryIndex(bindMemoryFs(...), limits, ctx.signal)`；有文件或空的常设目录出索引、什么都没有出 `MEMORY_INDEX_EMPTY_TEXT`；namespace 不合规 / 抛错或读取失败一律出 `MEMORY_INDEX_UNAVAILABLE_TEXT`（不沿用旧索引），告警每实例一次；宿主中止返回 undefined、不告警；从不抛错。工具路径交给 namespace 的也是 `{ sessionId, principal }`。
 
 ### skills
 
@@ -231,8 +233,8 @@
 ### budget
 
 1. `afterModel`：记下本轮模型有没有发工具调用（`WeakMap<TurnContext>`）。
-2. `onTurnEnd`：本轮模型已收尾作答就不拦（循环本来就要停）。
-3. 还要继续时跑 `checkBudget(ctx.budget, limits)`：`contextTokens` 取 `contextTokensOf(lastUsage)`（input + cacheRead + cacheWrite），其余四维直接读 `tokensSpent` / `turns` / `toolCalls` / `wallMs`（循环进 onTurnEnd 前刷新，含本轮工具耗时）；**用量 ≥ 上限**即触顶。
+2. `onTurnEnd`：本轮模型已收尾作答就不拦（循环本来就要停）；`ctx.batch.resumed` 的批（补跑批、回填收尾批，没有 afterModel、之后还要问模型）也查，但去掉 contextTokens（`perRunLimitsOf`：它读的是从日志继承的上一次请求，本 run 还没问过模型）；读 `ctx.batch` 容忍缺失。TanStack 路径补跑批不调 onTurnEnd，这里拦不到。
+3. 要查时跑 `checkBudget(ctx.budget, limits)`：`contextTokens` 取 `contextTokensOf(lastUsage)`（input + cacheRead + cacheWrite），其余四维直接读 `tokensSpent` / `turns` / `toolCalls` / `wallMs`（循环进 onTurnEnd 前刷新，含本轮工具耗时）；**用量 ≥ 上限**即触顶。
 4. 有触顶维度就返回 `{ pause: { reason: "budget", code, note } }`，code 缺省 `BUDGET_PAUSE_CODE`（`reins.budget`，不编维度——可能多维同时触顶；`code` 选项拿 hits 自己算），note（缺省 `defaultBudgetNote`）列出全部触顶维度与用量/上限，进 `Interruption` 给宿主看。四个 run 级维度按每次 run 计，宿主续跑即再批一份；`contextTokens` 是最近一次请求的读数，续跑的新 run 从日志继承、不重置，缺省说明对它改说"续跑不重置，续跑后至少还会再停一次（当轮查的是整理前那次请求），之后请求变小才解开"（全库审查 2026-11-25 #23 与第二波返修）。
 
 ### halt-on-failure
@@ -243,7 +245,7 @@
 ### stop-after
 
 1. `beforeModel`：名单里的工具不在 `ctx.tools` 就告警一次（每个名字一次）。
-2. `onTurnEnd`：本批非空、`held` 空、每个调用都有结果、无 isError、有名单工具的结果 → 补跑批再查 `ctx.timeline` 里本批最后一个调用之后有没有 `core.user_message`，没有才 `"stop"`。
+2. `onTurnEnd`：本批非空、`held` 空、每个调用都有结果、无 isError、有名单工具的结果 → 补跑批与回填收尾批（`resumed`）再查 `ctx.timeline` 里本批最后一个调用之后有没有 `core.user_message`，没有才 `"stop"`。
 
 ## 核心设计决策
 
@@ -252,6 +254,10 @@
 **真正的工作在 afterTool，工具的 execute 只占位**（B2 / B3 / B5）— compact / pins / handoff 都要"模型本轮看到的视图 + 完整时间线"，这些只有 `TurnContext` 有、`ToolContext` 没有；工具自己 `readTimeline` 又会绕开宿主的事件注册表（`ext.*` 事件读不出）。边界：模型看到的占位串只会在"装了工具却没装 Socket"时出现，文案里直说了。
 
 **到线请模型整理，用末尾追加说明而不是强制 tool_choice**（OPT-261030-3 / OPT-261031-1，2026-10-31）— 过 75%、80% 各请一次，请求标 directive 以带标签的 user 送达（号池中转站 system 身份 0/4、user 5/6）；模型照做记 `decidedBy: "forced"`（时机框架定、摘要模型写），不理才留给 85% 机械兜底。强制 tool_choice 在 DeepSeek thinking 模式 400、在 Haiku 5.5 缓存归零，收窄工具表两家缓存都崩（`spikes/forced-compact/`）。门禁 DeepSeek 官方两轮照做 12/12、召回 35/36（`examples/eval/results/2026-10-31-force-compact/`）。边界：相邻两级间隔小于一步能涨的量（spill 单个结果 16k）时后一级可能被跨过。
+
+**同批写下的东西从 `ctx.batch.events` 看，`timelineSoFar` 不并它**（2026-12-12，BUG-261212-6）— `ctx.events` / `ctx.timeline` 是轮初快照，同批前面的 pin 只在 `batch.events`。pins 判现行与取代、compact 的 `pinsKept`、handoff 带走的 pin 都显式拼上它（`mergeEvents` 按 seq 去重）；`timelineSoFar` 本身不改，因为 compact 的 `decidedBy`（"上次整理后是否请过"）与 perception 也用它，并进去会让同批两次整理从 forced 变 model。handoff 因此把意图推迟到 onTurnEnd 才算，回执不再报 pin 条数（说早了兑现不了）；`carryPins: false` 时说明、规则、回执都不提 pin（告诉模型的事要兑现）。真模型抽查与观察（交接前先单独一轮钉 pin）见全景图核心设计决策与 OPT-261212-2。
+
+**记忆编辑走条件写、冲突交给模型**（2026-12-12，BUG-261212-7）— 不自动重试：按行号插入的位置可能已变，只有模型能重读后判断。不加版本列：按内容比对，单文件有大小上限，不用迁移表结构。`writeIf` 可选：没有它的第三方存储（含只转发四个方法的包装层）退回覆盖写并告警一次。边界：create（本来就整份覆盖）与单文件 delete 与别人的编辑交错时等价某种串行，不改；目录级 rename / delete 是多文件操作，仍有残余窗口。真模型抽查：冲突后 20/20 先 view 再重做。
 
 **模块没有跨轮状态**（compact / handoff / budget）— 本轮的临时记录挂在 `WeakMap<TurnContext>` 上，轮结束随 ctx 回收，两个并发 run 互不干扰。边界：被打断的轮没有 `onTurnEnd`，内存记录会丢，所以 handoff 另有从日志重建的路（见下）。
 
@@ -327,7 +333,7 @@
 
 **fsSkillSource 不列符号链接、read 走 realpath，ENAMETOOLONG 等当不存在**（S1 + 审查）— 技能目录里一个指向外面的链接不能把 `/etc/passwd` 变成"附件"；载体可能被宿主直接拿去用，不能依赖 skills 模块一定过滤过路径，所以 read 自己再拒一次 `..` / 隐藏段 / root 之外 / 单段超 255。指向根内的合法链接是"不在菜单、猜到名字能读"（保守方向，用例锁住语义）。审查复现：300 字符单段让 realpath 抛 ENAMETOOLONG，错误 message 带着宿主技能目录的绝对路径进了模型上下文——所以这类错误码在载体里当 null，skills 的 execute 再兜一层把任何载体异常只给宿主告警、模型只看"读不到"。
 
-**预算按每次 run 计，且只拦模型还要继续的轮**（B8）— 收尾作答的轮循环本来就要停，把一次正常结束改成 `paused` 只会让宿主续跑一个没事可做的会话。per-run 让"暂停 = 找宿主要更多预算"最直白；会话级配额由宿主聚合 `budget_usage` 自己做（要"整个会话不超过 X"就把 X 减去已用量再传进来）。
+**预算按每次 run 计，且只拦模型还要继续的轮**（B8）— 收尾作答的轮循环本来就要停，把一次正常结束改成 `paused` 只会让宿主续跑一个没事可做的会话。补跑批与回填收尾批之后循环还要问模型，也拦（2026-12-12，BUG-261212-4：否则审批续跑能越过上限多跑一批），但只查 run 级四维——contextTokens 查的是继承来的上一次请求，查了会让超限会话每次审批续跑都先空停一次。per-run 让"暂停 = 找宿主要更多预算"最直白；会话级配额由宿主聚合 `budget_usage` 自己做（要"整个会话不超过 X"就把 X 减去已用量再传进来）。
 
 **工具菜单进系统提示、schema 走 `tool_find` 结果、已取回集合从时间线重建**（D1）— 加载哪几件工具是模型的判断（宪法一）：菜单只给 name + 一行摘要，取不取、取哪几件由模型定；"哪些已取回"不加事件、不留内存状态，从 `tool_find` 的 tool_call / tool_result 配对重建（宪法二），审批暂停后换进程续跑、同一会话下一次 run、compact 折叠掉那段历史都对得上；handoff 到新会话即重置。绑定表 `tools_bound` 与 configHash 仍含全部工具（§9.1 约束 3 约束的是绑定表），变的只是每轮请求暴露的子集。边界：过滤路径下 Anthropic 工具表一变 tools / system / messages 三段缓存全失效，取回后第一个请求整段重写一次，规则文案因此要求一次取全（实测见 `spikes/d1-lazy-tools-cache/`）。
 
