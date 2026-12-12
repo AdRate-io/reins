@@ -1,6 +1,7 @@
 /**
- * 输出触顶的响应（OPT-261125-2）：`stopReason: "length"` 时这次响应里最后一个 tool_call 不执行，
- * 在任何 Socket / 审批 / 校验之前落 OUTPUT_LIMIT_NOT_EXECUTED_TEXT；前面的调用照常走管线。
+ * 输出触顶的响应（OPT-261125-2）：`stopReason: "length"` 时这次响应的最后一块若是 tool_call，它不执行，
+ * 在任何 Socket / 审批 / 校验之前、与调用同一次 append 落 OUTPUT_LIMIT_NOT_EXECUTED_TEXT（BUG-261212-3）；
+ * 后面还有输出的调用是完整的，照常走管线（`[call, text] + length` 的形状见 held-call.test.ts）。
  *
  * 各降级线触顶时吐出的半截调用形状（见 core 盘点「输出触顶」）：fetch 三条线是解析失败的原文字符串（还没流出入参时是 `{}`），
  * pi 版经 partial-json 补成看似合法的半个对象。下面两种形状都锁住。
@@ -108,10 +109,14 @@ describe("输出触顶：最后一个 tool_call 不执行（OPT-261125-2）", ()
     expect(seen).toEqual(["before:c1", "after:c1", "before:c3", "after:c3"])
     const logged = await all(log)
     const results = resultsOf(logged)
-    // 截断的 c2 进批先收尾（不留 pending 的窗口），排在同批其它结果之前
+    // 截断的 c2 与它的回执同一次 append（紧挨调用、在 afterModel 之前），排在同批其它结果之前
     expect(results.map((r) => r.payload.toolCallId)).toEqual(["c2", "c1", "c3"])
     expect(results[0]?.payload.isError).toBe(true)
     expect(textOf(results[0])).toBe(OUTPUT_LIMIT_NOT_EXECUTED_TEXT)
+    const c2Call = logged.find((e) => e.type === "core.tool_call" && e.payload.toolCallId === "c2")
+    expect(results[0]?.parentId).toBe(c2Call?.id)
+    expect(logged[logged.indexOf(c2Call as CoreEvent) + 1]?.id).toBe(results[0]?.id)
+    expect(results[0]?.at).toBe(c2Call?.at)
     // 没执行就没有 tool_started（写工具执行前才写）
     expect(
       logged
@@ -222,7 +227,7 @@ describe("输出触顶：最后一个 tool_call 不执行（OPT-261125-2）", ()
   })
 })
 
-describe("截断调用进批先收尾（独立审查 2026-11-30）", () => {
+describe("截断调用与回执同批落盘，不留 pending 的窗口（独立审查 2026-11-30，BUG-261212-3）", () => {
   it("同批前面的调用执行中进程死亡：截断的调用已有结果、不留 pending，下一个 run 不会以半截入参执行它", async () => {
     const log = new InMemoryEventLog()
     const executed: unknown[] = []
