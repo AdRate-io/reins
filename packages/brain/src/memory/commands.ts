@@ -11,6 +11,13 @@
  *
  * 全部是纯的存储操作，不知道 Socket / 事件 / 命名空间：命名空间由 memory.ts 用 `bindMemoryFs` 包一层。
  * `rename` 目录与 `delete` 目录不是原子的（MemoryStore 没有事务）；顺序都是"先写后删"，中途失败最多多出重复，不会丢。
+ *
+ * 并发（BUG-261212-7）：两个会话可能同时改同一份记忆（同一用户多开、共享命名空间），会话租约管不到。
+ * 存储有条件写（`MemoryFs.writeIf`）时，"读 → 改 → 写回"的 `str_replace` / `insert` 与单文件 `rename` 都把读到的版本带进写入，
+ * 中间被别人改过就不写、回冲突让模型重读（不自动重试：按行号插入的位置可能已经变了）。结果总等价于某种串行顺序。
+ * `create`（本来就是整份覆盖）与单文件 `delete` 与别人的编辑交错时本就等价于某种串行顺序，不走条件写；
+ * 目录级 `rename` / `delete` 是多文件操作，仍有残余窗口（与别人的编辑交错时可能删掉刚改过的文件）。
+ * 没有条件写的存储退回覆盖写（memory.ts 告警一次）。
  */
 import type { MemoryStore } from "@reinsjs/core"
 import { byteLength, formatFileView, humanSize, numbered, splitLines } from "../shared/view.js"
@@ -152,6 +159,11 @@ export interface MemoryFs {
   read(path: string): Promise<string | null>
   write(path: string, content: string): Promise<void>
   delete(path: string): Promise<void>
+  /**
+   * 可选：条件写，语义同 core `MemoryStore.writeIf`（当前内容严格等于 `expected` 才动手，null = 不存在；`content` null = 删除；
+   * 返回是否生效）。有它时编辑与单文件改名不会覆盖别的会话刚写下的内容；没有就退回覆盖写
+   */
+  writeIf?(path: string, expected: string | null, content: string | null): Promise<boolean>
   /** 目录下任意深度的全部文件路径，字典序 */
   listUnder(dir: string): Promise<string[]>
   /** 宿主声明的常设目录（模型可见的规范路径，已含祖先、不含根）：没有文件也算存在。缺省没有 */
@@ -177,8 +189,17 @@ export function expandMemoryDirectories(dirs: readonly string[]): ReadonlySet<st
  * 多用户宿主用它给每个 principal 一块独立的 /memories（`memory({ namespace })`）。
  */
 export function bindMemoryFs(store: MemoryStore, prefix = "", directories?: ReadonlySet<string>): MemoryFs {
+  // 只在存储有条件写时挂上；调用写成 `store.writeIf(...)` 而不取方法引用——存储类的实现依赖 this
+  const conditional: Pick<MemoryFs, "writeIf"> =
+    typeof store.writeIf === "function"
+      ? {
+          writeIf: (path, expected, content) =>
+            (store as Required<Pick<MemoryStore, "writeIf">>).writeIf(prefix + path, expected, content),
+        }
+      : {}
   return {
     ...(directories !== undefined && directories.size > 0 ? { directories } : {}),
+    ...conditional,
     read: (path) => store.read(prefix + path),
     write: (path, content) => store.write(prefix + path, content),
     delete: (path) => store.delete(prefix + path),
@@ -233,6 +254,20 @@ const ok = (text: string, op: NonNullable<MemoryOutcome["op"]>): MemoryOutcome =
 })
 const fail = (text: string): MemoryOutcome => ({ text, isError: true })
 const notFound = (path: string) => fail(`The path ${path} does not exist. Please provide a valid path.`)
+/** 条件写落空：读到之后被别的会话改过（或删了），这次什么都没写。不写 memory_op；不自动重试，交给模型重读后再改 */
+const conflict = (path: string) =>
+  fail(
+    `Error: The file ${path} was changed by another session after it was read; nothing was written. View it again and redo the edit.`,
+  )
+
+/**
+ * 编辑类写回：有条件写就以读到的内容为前提（被别人改过即返回 false），没有就退回覆盖写（BUG-261212-7）
+ */
+async function writeBack(fs: MemoryFs, path: string, readContent: string, next: string): Promise<boolean> {
+  if (fs.writeIf) return fs.writeIf(path, readContent, next)
+  await fs.write(path, next)
+  return true
+}
 
 async function isDirectory(fs: MemoryFs, path: string): Promise<boolean> {
   if (path === MEMORY_ROOT || fs.directories?.has(path) === true) return true
@@ -382,7 +417,7 @@ async function strReplace(
   const next = content.slice(0, at) + newStr + content.slice(at + oldStr.length)
   const tooBig = checkSize(path, next, limits)
   if (tooBig) return tooBig
-  await fs.write(path, next)
+  if (!(await writeBack(fs, path, content, next))) return conflict(path)
   const line = lineOfOffset(next, at)
   const span = Math.max(1, newStr.split("\n").length)
   return ok(
@@ -412,7 +447,7 @@ async function insert(
   const next = lines.join("\n") + (trailingNewline || r.content.length === 0 ? "\n" : "")
   const tooBig = checkSize(path, next, limits)
   if (tooBig) return tooBig
-  await fs.write(path, next)
+  if (!(await writeBack(fs, path, r.content, next))) return conflict(path)
   return ok(
     `The file ${path} has been edited.\nHere's a snippet of ${path} around the edit:\n${snippetAround(next, insertLine + 1, inserted.length)}`,
     { op: "insert", path, bytes: byteLength(next) },
@@ -454,9 +489,14 @@ async function rename(fs: MemoryFs, oldPath: string, newPath: string): Promise<M
 
   const content = await fs.read(oldPath)
   if (content !== null) {
-    // 先写后删：中途失败最多留下重复，不会丢
-    await fs.write(newPath, content)
-    await fs.delete(oldPath)
+    if (fs.writeIf) {
+      const failed = await renameFileIf(fs.writeIf.bind(fs), oldPath, newPath, content)
+      if (failed) return failed
+    } else {
+      // 先写后删：中途失败最多留下重复，不会丢
+      await fs.write(newPath, content)
+      await fs.delete(oldPath)
+    }
     return ok(`Successfully renamed ${oldPath} to ${newPath}`, {
       op: "rename",
       path: oldPath,
@@ -465,6 +505,7 @@ async function rename(fs: MemoryFs, oldPath: string, newPath: string): Promise<M
     })
   }
 
+  // 目录改名是多文件操作，不走条件写（残余窗口，见文件头）
   const children = await fs.listUnder(oldPath)
   if (children.length === 0) {
     if (fs.directories?.has(oldPath)) {
@@ -486,4 +527,31 @@ async function rename(fs: MemoryFs, oldPath: string, newPath: string): Promise<M
     toPath: newPath,
     bytes,
   })
+}
+
+/**
+ * 单文件改名的条件写版本（BUG-261212-7），仍是"先写后删"：
+ * 1. 目标只在此刻不存在时写入——调用方的预检与这一步之间别人建了同名文件，回"目标已存在"
+ * 2. 源只在内容仍是读到的那份时删除——落空说明源刚被别人改过（或删了）：撤掉第 1 步写的目标（同样只在它没被动过时），回冲突；
+ *    撤不掉（目标在这期间也被别人改了）就留着，文案里点出两个路径
+ * 成功返回 undefined
+ */
+async function renameFileIf(
+  writeIf: NonNullable<MemoryFs["writeIf"]>,
+  oldPath: string,
+  newPath: string,
+  content: string,
+): Promise<MemoryOutcome | undefined> {
+  // 目标是隐含目录时 writeIf 只看同名行、照样会成功，所以调用方的 isDirectory 预检不能省
+  if (!(await writeIf(newPath, null, content)))
+    return fail(`Error: The destination ${newPath} already exists`)
+  if (await writeIf(oldPath, content, null)) return undefined
+  if (await writeIf(newPath, content, null)) {
+    return fail(
+      `Error: The file ${oldPath} was changed by another session after it was read; nothing was renamed. View it again and redo the rename.`,
+    )
+  }
+  return fail(
+    `Error: The file ${oldPath} was changed by another session after it was read, so it was not renamed; ${newPath} was written as part of the rename but was also changed by another session in the meantime, so it was left in place. View both files and decide what to keep.`,
+  )
 }

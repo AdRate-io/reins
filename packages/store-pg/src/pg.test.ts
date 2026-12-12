@@ -1,4 +1,5 @@
 import { PGlite } from "@electric-sql/pglite"
+import { bindMemoryFs, executeMemoryCommand, parseMemoryCommand } from "@reinsjs/brain"
 import {
   type CoreEventPayloads,
   type CoreEventType,
@@ -6,6 +7,8 @@ import {
   createCoreRegistry,
   type Event,
   InMemoryEventLog,
+  InMemoryMemoryStore,
+  type MemoryStore,
   RUN_MARKER_TYPES,
   runLoop,
   type Stores,
@@ -606,5 +609,179 @@ for (const backend of backends) {
         await backend.client.query(`DROP TABLE ${long}`)
       })
     })
+
+    describe("记忆条件写 writeIf（BUG-261212-7）", () => {
+      it("官方实现提供 writeIf", async () => {
+        expect(typeof (await fresh()).memory?.writeIf).toBe("function")
+      })
+
+      it("多个实例同一 expected 并发各写一次（连接池上真并发），每轮恰好一个生效", async () => {
+        await fresh()
+        const stores = Array.from({ length: 4 }, () => new PgMemoryStore(backend.client))
+        const first = stores[0] as PgMemoryStore
+        await first.write("/memories/a.md", "v0")
+        let current = "v0"
+        for (let round = 0; round < 5; round++) {
+          const got = await Promise.all(
+            stores.map((s, i) => s.writeIf("/memories/a.md", current, `r${round}-${i}`)),
+          )
+          expect(got.filter(Boolean)).toHaveLength(1)
+          current = `r${round}-${got.indexOf(true)}`
+          expect(await first.read("/memories/a.md")).toBe(current)
+        }
+      })
+
+      it("八个会话同时往同一文件 insert：成功的每一条都在文件里，冲突的一条都不在（不再丢更新）", async () => {
+        await fresh()
+        const store = new PgMemoryStore(backend.client)
+        await store.write("/memories/todo.md", "- a\n")
+        const outcomes = await Promise.all(
+          Array.from({ length: 8 }, (_, i) =>
+            runMemory(new PgMemoryStore(backend.client), {
+              command: "insert",
+              path: "/memories/todo.md",
+              insert_line: 1,
+              insert_text: `- from ${i}`,
+            }),
+          ),
+        )
+        const final = (await store.read("/memories/todo.md")) ?? ""
+        outcomes.forEach((o, i) => {
+          if (o.isError) expect(o.text).toContain("changed by another session")
+          expect(final.includes(`- from ${i}\n`), `${i}: ${o.text}`).toBe(!o.isError)
+        })
+        expect(outcomes.some((o) => !o.isError)).toBe(true)
+      })
+
+      // brain 的 memory 命令跑在 pg 上：两个会话各一个 store 实例改同一文件，结果等价于某种串行顺序
+      for (const [name, a, b] of MEMORY_PAIRS) {
+        for (const schedule of MEMORY_SCHEDULES) {
+          it(`memory 命令 ${name}：${schedule}`, async () => {
+            await fresh()
+            const sa = new PgMemoryStore(backend.client)
+            const sb = new PgMemoryStore(backend.client)
+            for (const [p, c] of Object.entries(MEMORY_SEED)) await sa.write(p, c)
+            const [ra, rb] = await runMemoryPair(sa, sb, schedule, a, b)
+            await expectSerializable(sa, [ra, rb], a, b, schedule)
+          })
+        }
+      }
+    })
   })
+}
+
+// ---- 记忆并发编辑的调度与判据（与 brain write-if.test.ts、store-sqlite sqlite.test.ts 同一组） ----
+
+type MemoryInput = Record<string, unknown>
+const MEMORY_LIMITS = { maxFileBytes: 64 * 1024, maxViewChars: 16_000 }
+function runMemory(store: MemoryStore, input: MemoryInput) {
+  return executeMemoryCommand(bindMemoryFs(store), parseMemoryCommand(input), MEMORY_LIMITS)
+}
+const MEMORY_SEED = { "/memories/todo.md": "- a\n" }
+const MEMORY_PAIRS: [string, MemoryInput, MemoryInput][] = [
+  [
+    "insert × insert",
+    { command: "insert", path: "/memories/todo.md", insert_line: 1, insert_text: "- from A" },
+    { command: "insert", path: "/memories/todo.md", insert_line: 1, insert_text: "- from B" },
+  ],
+  [
+    "rename × str_replace",
+    { command: "rename", old_path: "/memories/todo.md", new_path: "/memories/done.md" },
+    { command: "str_replace", path: "/memories/todo.md", old_str: "- a", new_str: "- a (B)" },
+  ],
+]
+const MEMORY_SCHEDULES = ["A then B", "B then A", "concurrent", "both read first"] as const
+
+/** 两边都到了第一个写动作才一起放行：读全部发生在任何写之前 */
+function gatedPair(sa: MemoryStore, sb: MemoryStore): [MemoryStore, MemoryStore] {
+  let arrived = 0
+  let open!: () => void
+  const opened = new Promise<void>((r) => {
+    open = r
+  })
+  const gated = (store: MemoryStore): MemoryStore => {
+    let passed = false
+    const gate = async () => {
+      if (passed) return
+      passed = true
+      if (++arrived === 2) open()
+      await opened
+    }
+    const writeIf = store.writeIf?.bind(store)
+    return {
+      list: (p) => store.list(p),
+      read: (p) => store.read(p),
+      write: async (p, c) => {
+        await gate()
+        return store.write(p, c)
+      },
+      delete: async (p) => {
+        await gate()
+        return store.delete(p)
+      },
+      ...(writeIf
+        ? {
+            writeIf: async (p: string, e: string | null, c: string | null) => {
+              await gate()
+              return writeIf(p, e, c)
+            },
+          }
+        : {}),
+    }
+  }
+  return [gated(sa), gated(sb)]
+}
+
+async function runMemoryPair(
+  sa: MemoryStore,
+  sb: MemoryStore,
+  schedule: (typeof MEMORY_SCHEDULES)[number],
+  a: MemoryInput,
+  b: MemoryInput,
+) {
+  if (schedule === "A then B") {
+    const ra = await runMemory(sa, a)
+    return [ra, await runMemory(sb, b)] as const
+  }
+  if (schedule === "B then A") {
+    const rb = await runMemory(sb, b)
+    return [await runMemory(sa, a), rb] as const
+  }
+  if (schedule === "concurrent") return Promise.all([runMemory(sa, a), runMemory(sb, b)])
+  const [ga, gb] = gatedPair(sa, sb)
+  return Promise.all([runMemory(ga, a), runMemory(gb, b)])
+}
+
+async function memorySnapshot(store: MemoryStore) {
+  const paths = await store.list("/memories/")
+  return Object.fromEntries(await Promise.all(paths.map(async (p) => [p, await store.read(p)] as const)))
+}
+
+async function serialMemory(inputs: MemoryInput[]) {
+  const store = new InMemoryMemoryStore()
+  for (const [p, c] of Object.entries(MEMORY_SEED)) await store.write(p, c)
+  for (const input of inputs) await runMemory(store, input)
+  return memorySnapshot(store)
+}
+
+/** 两边都成功：等于某个串行顺序；一边失败：等于只跑了另一边。两边都读完再写时必有一边撞冲突 */
+async function expectSerializable(
+  store: MemoryStore,
+  [ra, rb]: readonly [{ isError: boolean; text: string }, { isError: boolean; text: string }],
+  a: MemoryInput,
+  b: MemoryInput,
+  schedule: string,
+) {
+  const final = await memorySnapshot(store)
+  if (!ra.isError && !rb.isError) {
+    expect([await serialMemory([a, b]), await serialMemory([b, a])]).toContainEqual(final)
+  } else if (!ra.isError) {
+    expect(final).toEqual(await serialMemory([a]))
+  } else {
+    expect(rb.isError, `both sides failed: ${ra.text} / ${rb.text}`).toBe(false)
+    expect(final).toEqual(await serialMemory([b]))
+  }
+  if (schedule === "both read first") {
+    expect([ra, rb].filter((r) => r.isError && r.text.includes("changed by another session"))).toHaveLength(1)
+  }
 }

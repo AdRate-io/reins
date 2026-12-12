@@ -236,6 +236,9 @@ importers:
       '@electric-sql/pglite':
         specifier: 0.5.8
         version: 0.5.8
+      '@reinsjs/brain':
+        specifier: workspace:*
+        version: link:../brain
       '@reinsjs/server':
         specifier: workspace:*
         version: link:../server
@@ -264,6 +267,9 @@ importers:
         specifier: workspace:*
         version: link:../core
     devDependencies:
+      '@reinsjs/brain':
+        specifier: workspace:*
+        version: link:../brain
       '@types/node':
         specifier: ^22.0.0
         version: 22.20.1
