@@ -1,5 +1,36 @@
 # @reinsjs/brain
 
+## 0.15.0
+
+### Minor Changes
+
+- ce6ff26: `pins()` and `handoff()` now see pins written earlier in the same batch (`ctx.batch.events`).
+
+  - `pin`: replacing the same old note twice in one reply no longer leaves both new notes alive — the second call is refused as "already replaced"; pinning the same text twice in one reply is a no-op; replacing a note pinned earlier in the same reply supersedes it.
+  - `handoff`: the pins carried to the new session are settled at the end of the turn, so a pin written or replaced in the same reply — before or after the `handoff` call — travels with its current text, not the old one. The tool result no longer counts the pins (the count is only known at the end of the turn); it now promises "any pinned notes still in effect at the end of this turn". With `carryPins: false` it does not mention pins at all, and neither do the `handoff` tool description and the rules prompt (new `handoffToolDescription(carryPins)` / `handoffRules(carryPins)`; the default text is unchanged, so the config hash changes only for `carryPins: false`). The next-steps and trigger-message parts are unchanged.
+  - `compact`: a pin that replaces an older one earlier in the same reply is now taken into account when the `compact` call in that reply decides which notes survive, so the replaced note is no longer listed in `pinsKept` and the receipt's "N item(s) carried over verbatim" count is right. What the model sees on the next turn was already correct; `decidedBy` is unaffected.
+  - `carriedPins(ctx, extra?)` takes an optional list of extra events (the handoff module passes `ctx.batch.events`): their pins follow the visible ones, deduplicated by `seq` (unique within a session, unlike ids your `newId` produces). Its superseded set now also covers the current turn's projection and `beforeModel` notes, so a host pin that changed in the same turn as a handoff no longer carries both the old and the new text.
+
+- a6ecb1d: New opt-in module `clock()`: a `current_time` tool the model calls when a task depends on today's date. It returns the current UTC time and, for each IANA time zone the model passes (`timeZones`, up to 10), the local date, weekday, time and UTC offset there; each line starts with the name the model passed, and an unknown zone gets a line saying so rather than an error. The model picks the time zone (for example an ad account's, learned from your tools); `defaultTimeZone` adds one zone when it passes none, and `now` lets you share a clock with the loop. Nothing is injected into the system prompt, so installing it leaves the prompt and its cache unchanged. Offsets are computed from the formatted local time rather than read from ICU's `longOffset` name, so the output is identical on Node, Bun, Deno, workerd and Vercel Edge (zero offset is written `GMT+00:00`).
+- 682c8d1: Two sessions editing the same memory file no longer silently overwrite each other. When the `MemoryStore` has `writeIf`, the memory tool's `str_replace`, `insert` and single-file `rename` write back only if the file is still what they read; otherwise the call fails with "The file … was changed or removed by another session after it was read; nothing was written. View it again and redo the edit." (a rename renames nothing and removes the copy it had just written), and no `memory_op` is recorded. `create`, single-file `delete` and directory-level `rename` / `delete` are unchanged. A store without `writeIf` — including a wrapper that forwards only `list` / `read` / `write` / `delete` — falls back to plain overwrites and `memory()` warns once. `MemoryFs` gains the matching optional `writeIf`, which `bindMemoryFs` provides when the store has it.
+- a032c3f: `sessions()` gets a fourth tool, `session_search({ query, cursor? })`, when the source has an optional `search` callback: the model can find which past session mentioned a literal value instead of reading them one by one. The host only returns hit positions (`{ hits: { sessionId, seq }[], sessions?, cursor?, incomplete? }`) for the sessions the asking session's owner may see; reins reads each record itself, checks `canRead` again for every other session before showing anything, and lists positions that no longer contain the text by seq only. The result says when the search did not reach the end instead of claiming there is no match. New option `searchHitsShown` (default 30, max 50) caps the hits shown per page. Without `search` nothing changes — same tools, same rules text, and a host tool named `session_search` does not collide.
+
+  `session_recall` now reads only the record it returns, except for tool calls and results (which still read the session to pair them); its output is unchanged.
+
+- d73a8f5: `branchReplyOf` now carries `subagents` on a paused reply when the branch's `run_paused` lists them (see `@reinsjs/core`): a sub-agent of the branch that paused without waiting for an answer from outside — aborted, out of budget, stalled on compaction — with the child session and its own pause code, so you can tell it apart from the branch's own budget pause. Such a pause no longer puts the sub-agent into `awaiting`, so a branch in that state is delivered right away like any other budget / host pause.
+
+### Patch Changes
+
+- 9e6d1fa: `budget()` now also checks at the end of a batch finished on resume (`ctx.batch.resumed`: calls run after an approval, or the last client result filled in by `input`), so a resumed run can no longer execute a whole extra batch past `toolCalls` (or `totalTokens` / `turns` / `wallMs`). This applies to the default loop only: the TanStack AI adapter does not call `onTurnEnd` for a batch finished on resume. Only those four per-run limits are checked there: `contextTokens` is still checked only after a model request, since the reading it would see is inherited from the previous run.
+- Updated dependencies [ce6ff26]
+- Updated dependencies [c16a1d3]
+- Updated dependencies [682c8d1]
+- Updated dependencies [a032c3f]
+- Updated dependencies [9e6d1fa]
+- Updated dependencies [d73a8f5]
+- Updated dependencies [dabb910]
+  - @reinsjs/core@0.21.0
+
 ## 0.14.0
 
 ### Minor Changes

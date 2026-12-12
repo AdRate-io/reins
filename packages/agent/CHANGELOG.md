@@ -1,5 +1,29 @@
 # @reinsjs/agent
 
+## 0.11.0
+
+### Minor Changes
+
+- dabb910: `asTool` no longer delegates the same task twice when the parent replays a call. The task written into the child session now carries `payload.meta.parentToolCallId`, and on every call `asTool` first looks that delegation up in the child log: if the expert already finished (the parent's result was not saved, or the parent process died before saving it), the outcome is rebuilt from the child log and returned without running the expert again; if the expert is mid-task (waiting for approval, or cut off by a crash), the child run resumes without re-sending the task and without closing its calls as "interrupted"; if later input reached the same child session first, the call returns `isError` with the new `SUBAGENT_SUPERSEDED_TEXT` instead of resuming into someone else's conversation. Child sessions written by earlier versions keep the previous rule (resume when the parent log has `core.tool_started` for the call).
+
+  The outcome JSON is now always computed from the delegation's segment of the child log, so first execution and recovery return byte-identical results. Two visible differences: `answer` is the text after the last tool call in the whole delegation, so a delegation that paused and was resumed may now include text written before the pause (previously only the resumed run's output counted); `usage` counts the child session up to the end of the delegation rather than everything in the session at the time of reading.
+
+- a032c3f: Re-exports the new keyword-search helpers from `@reinsjs/core` (`searchSessionEvents`, `searchHitOf`, `searchSnippetOf`, `sessionSearchQueryProblem` and the rest); see the `@reinsjs/core` and `@reinsjs/brain` changelogs.
+
+### Patch Changes
+
+- Updated dependencies [ce6ff26]
+- Updated dependencies [c16a1d3]
+- Updated dependencies [682c8d1]
+- Updated dependencies [a032c3f]
+- Updated dependencies [9e6d1fa]
+- Updated dependencies [d73a8f5]
+- Updated dependencies [d73a8f5]
+- Updated dependencies [dabb910]
+  - @reinsjs/core@0.21.0
+  - @reinsjs/ui-agui@0.10.0
+  - @reinsjs/server@0.13.1
+
 ## 0.10.0
 
 ### Minor Changes

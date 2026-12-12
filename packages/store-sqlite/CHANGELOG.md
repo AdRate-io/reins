@@ -1,5 +1,23 @@
 # @reinsjs/store-sqlite
 
+## 0.5.0
+
+### Minor Changes
+
+- 682c8d1: `SqliteMemoryStore` implements `writeIf`, the conditional write `@reinsjs/brain`'s memory tool uses to detect concurrent edits: one statement per call, judged by its `RETURNING` rows. `RETURNING` needs SQLite 3.35 or later; the statements are prepared on first use, so on an older SQLite only `writeIf` throws and everything else keeps working.
+- a032c3f: `sqliteSearchSessionEvents(db, opts)`: the SQLite version of `searchSessionEvents` from `@reinsjs/core` (`LIKE … ESCAPE '\'` pre-filter on the event text, every candidate confirmed by `searchHitOf`), with identical results, forked sessions included.
+
+### Patch Changes
+
+- Updated dependencies [ce6ff26]
+- Updated dependencies [c16a1d3]
+- Updated dependencies [682c8d1]
+- Updated dependencies [a032c3f]
+- Updated dependencies [9e6d1fa]
+- Updated dependencies [d73a8f5]
+- Updated dependencies [dabb910]
+  - @reinsjs/core@0.21.0
+
 ## 0.4.3
 
 ### Patch Changes

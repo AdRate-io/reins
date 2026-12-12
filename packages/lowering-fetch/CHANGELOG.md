@@ -1,5 +1,18 @@
 # @reinsjs/lowering-fetch
 
+## 0.10.2
+
+### Patch Changes
+
+- Updated dependencies [ce6ff26]
+- Updated dependencies [c16a1d3]
+- Updated dependencies [682c8d1]
+- Updated dependencies [a032c3f]
+- Updated dependencies [9e6d1fa]
+- Updated dependencies [d73a8f5]
+- Updated dependencies [dabb910]
+  - @reinsjs/core@0.21.0
+
 ## 0.10.1
 
 ### Patch Changes

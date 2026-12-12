@@ -1,5 +1,49 @@
 # @reinsjs/core
 
+## 0.21.0
+
+### Minor Changes
+
+- ce6ff26: `ToolBatch` gains a required `events` field: everything the current batch has written to the log so far apart from the model output itself — tool results, approval requests, `core.tool_started`, the "not executed" receipt of a cut-off call, and what sockets emitted (pins, memory ops, errors) — in log order, updated as it lands. `ctx.events` and `ctx.timeline` are snapshots taken at the start of the turn, so before this a socket could not see a pin written by an earlier call of the same batch.
+
+  The batch starts when the model output is complete (for a resumed batch, before its calls run; for a batch whose last results arrived through `input`, before its `onTurnEnd`), so notes injected in `beforeModel` are not in it — they are already in `ctx.events`. It is empty in `beforeModel`. Only tool activity and socket traces are guaranteed to be in it; whether bookkeeping events (`budget_usage`, `run_resumed`, `approval_decision`) appear is not, and differs between `runLoop` and the TanStack adapter.
+
+  Breaking for code that builds a `ToolBatch` or `TurnContext` itself (a copied older `runLoop`, hand-made test contexts): add `events: []` and fill it the same way, or the code no longer type-checks. Brain modules tolerate a missing `events` at run time.
+
+- 682c8d1: `MemoryStore` gains an optional `writeIf(path, expected, content)`: a compare-and-set that writes `content` (or deletes the file when `content` is `null`) only while the file still holds `expected` (`null` means missing; `""` means present and empty) and returns whether it did. `InMemoryMemoryStore` implements it. The `MemoryStore` conformance suite in `@reinsjs/core/testing` has a new `writeIf` group (it runs only when the store has the method), including two concurrent calls with the same `expected`, of which exactly one may succeed. Stores without the method keep working.
+- a032c3f: Keyword search across sessions. `searchSessionEvents(log, { sessionIds, query, after?, maxHits?, scanBudget?, signal? })` returns, newest first, the positions (`{ sessionId, seq, at }`) of user messages, assistant replies and handoff summaries (`SEARCH_EVENT_TYPES`) whose text contains `query`, matched as a substring that ignores ASCII letter case only. It stops after `maxHits` hits (default 30) or `scanBudget` candidate records (default 2,000) and says honestly whether it reached the end (`exhausted`); `next` continues from the last record it checked. Invalid input (more than 5,000 sessions, a malformed `after`, an invalid query) throws `StoreError("invalid_argument")`. It reads every listed session in full, so use it with the in-memory log or small stores; `@reinsjs/store-pg` and `@reinsjs/store-sqlite` ship SQL versions with identical results.
+
+  The rule pieces are exported so a host's own search box matches what the agent sees: `sessionSearchQueryProblem` (1–200 characters, trimmed, no control characters or unpaired surrogates), `queryMatchIndex` / `textMatchesQuery`, `searchSnippetOf`, `searchHitOf` (does one raw row count as a hit), `sessionSearchLikePattern` (the SQL pre-filter pattern) and `scanSessionSearch` (the shared scan loop for writing a version for another store). `@reinsjs/core/testing` adds `sessionSearchConformance` and its fixture.
+
+- d73a8f5: A paused sub-agent no longer blocks waking its parent unless it is actually waiting for an answer from outside. `run_paused.awaiting` now lists a `subagent` entry only when the sub-agent — or one nested inside it — is waiting for an approval or a client tool (new `awaitsExternalAnswer(interruption)`). A sub-agent that paused because the parent was aborted (for any reason other than a stop), because it ran out of `budget` / `maxTurns`, or because one of its sockets paused it, still bubbles up and pauses the parent, but leaves `awaiting` empty: the session can be woken like any other budget / host pause (for example `submit` with `wake: "always"`), and the next run replays the call so the tool resumes the child. `RunResult.interruptions` and the parent's `reason` are unchanged.
+
+  Such sub-agents are listed in a new optional `run_paused.subagents` field (also `RunStatus.paused.subagents`): `{ toolCallId, childSessionId, reason, code?, note? }`, where `code` / `note` are the child's own pause code and note (looked up through nested sub-agents). The parent's own `code` / `note` still describe only the parent's reason. A `run_paused` whose `subagents` field is present but malformed reads as `unknown`, like the other fields.
+
+  A `subagentPause` whose `interruptions` array is empty is treated as waiting (fail-closed), so a host tool that wraps something waiting for its own reply is not re-run by a wake. **Check your own tools:** one that returns `subagentPause({ interruptions: [{ kind: "host", ... }] })` to mean "waiting for an external system's reply" is now treated as not waiting — the session can be woken and, if the tool is `replayable`, the call runs again. Switch such tools to `interruptions: []` (or an `approval` / `client_tool` interruption).
+
+  `awaitsExternalAnswer`, `subagentPauseDetailOf` and `pausedSubagentsOf` are exported alongside the other pause helpers.
+
+  Sessions paused before this release keep their old `awaiting` entries: a parent whose `awaiting` holds a sub-agent entry for a budget or host pause still cannot be woken by `submit`; run it once with `agent.run` or an HTTP POST, and later pauses follow the new rule.
+
+- dabb910: `UserMessagePayload` gains an optional `meta?: Record<string, unknown>` — a read-side record from whoever wrote the message, like `ToolCallPayload.meta`. It never reaches the model: both lowerings, `transcriptOf` and handoff read only `content`, and HTTP input is rebuilt by the server so clients cannot set it. `asTool` uses it to record which parent call delegated a task. No schema version bump.
+
+### Patch Changes
+
+- c16a1d3: The last tool call of a model response is now written together with its "not executed" result when the response did not finish normally, so a failed write or a crashed process can no longer leave a possibly cut-off call pending for the next run to execute.
+
+  - `runLoop` holds back the most recent `core.tool_call` while the response streams and writes it once more output follows (it is complete) or the stream ends. On a normal end it is written alone, before `afterModel`. When the response ends with `length`, `aborted`, `error`, or the stream throws, the call and its error result go into one append: `OUTPUT_LIMIT_NOT_EXECUTED_TEXT` for `length`, `MODEL_INTERRUPTED_NOT_EXECUTED_TEXT` for an abort (the "not executed" stop text when the user stopped the run, written in that same append rather than by the stop clean-up), `MODEL_FAILED_NOT_EXECUTED_TEXT` for a failure (in the same append as `core.error` and `run_ended`). Either both are in the log or neither is.
+  - The output-limit result now sits right after its call, before anything `afterModel` leaves, instead of at the start of the tool batch. It is also in `ctx.batch.results` by the time `afterModel` runs.
+  - A response shaped `[tool call A, text]` that ends with `length` now runs A as usual: output after a call means the call is complete. Only a call that is the very last block of the response is dropped.
+  - Calls that already got their result this way are skipped when an `afterModel` failure or an abort settles the rest of the response, so no call gets two results.
+  - Retry rule, one case more conservative: if writing the first tool call of an attempt fails (a log write error is treated like a stream error), that attempt now counts as having produced output and is not retried; the run ends with an error and the call is written with `MODEL_FAILED_NOT_EXECUTED_TEXT`. Previously that attempt counted as empty and could be retried.
+
+- 9e6d1fa: Three fixes around state transitions in `runLoop`, plus fewer history reads at run start.
+
+  - A stop (or any abort) that arrives while the loop is writing a non-replayable tool's `core.tool_started` marker no longer lets the tool run: the loop checks the signal again right after the marker is written. On a user stop the call is settled as "not executed" even though the marker is in the log; on any other abort the call stays pending and the next run settles it as "outcome unknown", as before.
+  - Tools executed while finishing a resumed batch (for example after an approval) now count toward `ctx.budget.toolCalls`, so `onTurnEnd` sees the real per-run total.
+  - When a run's `input` fills in the last missing results of the previous batch (client tool results), the loop now gives that batch its `onTurnEnd` before asking the model, with `ctx.batch.resumed === true` and the batch's calls and results preset. Sockets such as `stopAfter` and `handoff` can end the run there instead of costing one more model request. `pullInput` is not called in that step. A user stop (`RunStop`) that arrives before it pauses the run without calling `onTurnEnd`; any other abort (a dropped connection, a lost lease) still lets that `onTurnEnd` run, as it does for a resumed batch whose calls all have results, and the run pauses afterwards unless a socket ended it. An abort that lands while the run is still starting up, before its `core.tools_bound` marker is written, skips that step and pauses the run, so every run that ends with `run_ended` still starts with `tools_bound`. Partial fills behave as before. If the process dies after the filled-in results are written but before that step, the next run does not finish the batch and asks the model as before.
+  - Starting a run reads the full session history one time fewer (two times fewer when resuming): resume validation and the `tools_bound` comparison reuse the timeline read at start.
+
 ## 0.20.0
 
 ### Minor Changes
