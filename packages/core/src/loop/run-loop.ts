@@ -397,15 +397,33 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
    */
   const startedNotRun = new Set<string>()
 
+  /**
+   * 预生成的事件 id（BUG-261212-3）：同一次 append 里写"调用 + 它的没执行回执"时，回执的 parentId 要指向还没落盘的调用，
+   * 而 id 平时在 append 里才生成。键是草稿对象本身（同一性）：只有循环内部登记过的草稿拿得到，宿主草稿进不了这张表，
+   * seq 仍只在 append 里分配。所以经 fail / hookFailed / pause 传 settle 时不能展开复制草稿，否则查不到、回执指空。
+   * append 成功后即删：一个 id 只用一次
+   */
+  const preIds = new WeakMap<EventDraft, string>()
+  /** 给草稿登记（或取回已登记的）预生成 id */
+  const preIdOf = (draft: EventDraft): string => {
+    let id = preIds.get(draft)
+    if (id === undefined) {
+      id = newId(now())
+      preIds.set(draft, id)
+    }
+    return id
+  }
+
   // ---- 基础动作：草稿 → 事件 → append。seq 只在这里分配 ----
   const append = async (drafts: readonly EventDraft[]): Promise<Event[]> => {
     if (drafts.length === 0) return []
     const at = now()
     const events = drafts.map((d, i) =>
-      createEvent(registry, { ...d, sessionId, seq: lastSeq + 1 + i, at, id: newId(at) }),
+      createEvent(registry, { ...d, sessionId, seq: lastSeq + 1 + i, at, id: preIds.get(d) ?? newId(at) }),
     )
     await log.append(events)
     lastSeq += events.length
+    for (const d of drafts) preIds.delete(d)
     return events
   }
 
@@ -949,7 +967,8 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
 
     // ---- 问模型（瞬断有限重试，见 retry.ts）----
     // 每次尝试重新 toRequest + stream；beforeModel 钩子不重跑（视图、工具、说明都是本轮已定的）。
-    // 只有本次尝试一块模型输出都没落日志时才重试：落了半截再重说，日志里就有两份半截。
+    // 只有本次尝试一块模型输出都没收到时才重试（判据是 attemptOutput：落了日志的块，加上压着、还没落盘的调用）：
+    // 收了半截再重说，日志里就有两份半截。
     let outcome: LoweringOutcome | undefined
     const modelEvents: Event[] = []
     /**
@@ -959,8 +978,30 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
     let hydrated: Event[] | undefined
     /** 本会话已用过的 toolCallId：模型新给的调用 id 与它们撞了（或为空）就改写，见 withUniqueToolCallId */
     const usedCallIds = toolCallIdsOf(timeline)
+    /**
+     * 压着的调用（BUG-261212-3）：模型输出里最近一个 tool_call 先不落盘，等后面又有输出（说明它是完整的）或流结束、结局确定再落。
+     * 结局（length / aborted / error / 流抛错）只在流结束时才知道、只在内存里；边流边落的话"调用"与它的"没执行"回执是两次 append，
+     * 中间写库失败或进程死掉，下一个 run 就把这条可能半截的调用当普通 pending、在模型读到用户新话之前补跑。
+     * 压着之后：正常结局单独落它（仍在下面的 try 里，写失败与流抛错同一出口）；其余结局与回执同一次 append（要么都在要么都不在）。
+     * 与 `ToolBatch.held`（批里挂起等外部答复的调用）无关，所以叫 heldCall。
+     * 只在它所在的 append 成功之后才清掉；进程死在压着期间，它从未落盘，等价于"在收到它之前死掉"。
+     * 降级层都是整次响应流完才交草稿（onDelta 是另一条通道），压一条不增加宿主可见的延迟
+     */
+    let heldCall: EventDraft | undefined
+    /** 压着的调用 + 它的"没执行"回执（回执 parentId 指向调用的预生成 id）；没压着就是空 */
+    const heldCallWithReceipt = (text: string): EventDraft[] =>
+      heldCall === undefined
+        ? []
+        : [heldCall, notExecutedResult(preIdOf(heldCall), heldCall.payload as ToolCallEvent["payload"], text)]
     for (let attempt = 1; ; attempt++) {
       let failure: ModelCallFailure | undefined
+      /**
+       * 本次尝试的模型输出块数，判据"落了就不重试"。压着的调用在压下时就计一次、放出时不再计。
+       * 由此比以前更保守一处：第一个调用放出的那次 append 本身失败（写库抛错被当成流抛错），以前它没落成、计数仍是 0 会重试，
+       * 现在已计 1、不重试，按模型失败收尾（调用与回执同批落）。
+       * 计数可能比实际落盘的多：压着 A 时 B 到达、放出 A 那次 append 失败，B 已计数却被丢弃（从未落盘），
+       * 错误里的 partialOutput 报 2 而日志里只有 A。只影响诊断字段，不影响判定（大于 0 即不重试）
+       */
       let attemptOutput = 0
       try {
         hydrated ??= await hydrateImageRefs(visible, { blobs: cfg.blobs, cache: imageCache })
@@ -980,16 +1021,40 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
           const step = await stream.next()
           if (step.done) {
             outcome = step.value
+            // 正常结局（BUG-261212-3）：压着的调用是完整的，在这里单独落——留在 try 里，写库失败与流抛错走同一出口
+            // （宿主已中止的暂停、否则 fail()，调用与回执同批），日志照样以终结事件收口；length / aborted 留给循环后与回执同批落
+            if (heldCall !== undefined && endsNormally(outcome.stopReason)) {
+              const released = await append([heldCall])
+              heldCall = undefined
+              modelEvents.push(...released)
+              yield* released
+            }
             break
           }
-          // 模型说的每一块立刻入日志，宿主随即拿到
-          const appended = await append([withUniqueToolCallId(step.value, usedCallIds, () => newId(now()))])
+          const draft = withUniqueToolCallId(step.value, usedCallIds, () => newId(now()))
+          if (draft.type === "core.tool_call") {
+            // 新调用到了：它压下，手里原来压着的那条后面又有了输出、是完整的，先单独落
+            attemptOutput++
+            if (heldCall !== undefined) {
+              const released = await append([heldCall])
+              heldCall = undefined
+              modelEvents.push(...released)
+              yield* released
+            }
+            heldCall = draft
+            continue
+          }
+          // 其它块立刻入日志，宿主随即拿到；压着的调用后面有了输出、是完整的，与这块同一次 append 放出，顺序不变
+          const appended = await append(heldCall !== undefined ? [heldCall, draft] : [draft])
+          heldCall = undefined
           modelEvents.push(...appended)
-          attemptOutput += appended.length
+          attemptOutput++
           yield* appended
         }
       } catch (err) {
-        // 降级层异常：缺 key、翻译不出合法请求（不重试），或网络断开（重试）
+        // 降级层异常：缺 key、翻译不出合法请求（不重试），或网络断开（重试）。
+        // 这里不单独写压着的调用：try 里任何一次 append 失败也会落到这里，它的落盘完全由下面的失败出口（与回执同批）负责，
+        // 否则会再单写一次调用、造出"有调用无回执"
         failure = { kind: "thrown", error: err }
       }
       if (outcome) {
@@ -1022,8 +1087,14 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
             }
       // 宿主中止导致的失败（连接阶段被掐：fetch 抛出的是 signal.reason，不一定是 AbortError）是暂停不是错误
       if (!canRetry && cfg.signal?.aborted) {
-        // 抛错前已落日志的调用来自一次没说完的响应，与下面 aborted 出口同样收尾后再暂停
-        const dropped = await append(droppedCallResults(modelEvents, cfg.signal))
+        // 抛错前已落日志的调用来自一次没说完的响应，与下面 aborted 出口同样收尾后再暂停。
+        // 压着的调用与回执同批落在暂停之前——用户停止也在这里落（文案随停止原因），不能留给 pause() 的 settleStopped
+        // 另起一次 append，那正是要消除的窗口；其余已落的调用照旧（用户停止时交给 settleStopped）
+        const dropped = await append([
+          ...heldCallWithReceipt(interruptedTextOf(cfg.signal)),
+          ...droppedCallResults(modelEvents, cfg.signal),
+        ])
+        heldCall = undefined
         const { events, result } = await pause("host", [
           { kind: "host", note: "host aborted the model request" },
         ])
@@ -1033,8 +1104,12 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
       }
       if (!canRetry) {
         // 这次响应里已落日志的调用一并收尾成"没执行"（与停止收尾同一形状）：error 结局不能带着 pending，
-        // 否则下一个 run 在用户的新话之后、模型读到它之前就先补跑一条可能入参截断的调用
-        const dropped = notExecutedResults(modelEvents, MODEL_FAILED_NOT_EXECUTED_TEXT)
+        // 否则下一个 run 在用户的新话之后、模型读到它之前就先补跑一条可能入参截断的调用。
+        // 压着的调用与回执并进 fail() 的 settle，与 core.error + run_ended 同一次 append（草稿原样传、不展开复制，预生成 id 靠同一性）
+        const dropped = [
+          ...heldCallWithReceipt(MODEL_FAILED_NOT_EXECUTED_TEXT),
+          ...notExecutedResults(modelEvents, MODEL_FAILED_NOT_EXECUTED_TEXT),
+        ]
         const { events, result } = await fail(
           {
             ...base,
@@ -1076,18 +1151,46 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
     if (!outcome)
       throw new Error("runLoop internal error: the model call produced neither an outcome nor a failure")
 
+    // ---- 压着的调用按结局落盘（BUG-261212-3），都在 afterModel 之前 ----
+    // 正常结局（toolUse / stop 等）已在流循环里单独落；到这里还压着的只有 length 与 aborted，与它的"没执行"回执同一次 append。
+    // 这次写失败照旧抛出生成器（不在 try 里）：调用与回执同批，要么都在要么都不在，没有 pending 留给下一个 run。
+    // 回执是循环的判定、不是模型输出：不进 modelEvents（afterModel 只看模型输出），但登记进 batch.results 并 yield
+    /**
+     * 输出触顶（OPT-261125-2）时不执行的那个调用：流结束时还压着的那条，即响应的最后一块。各降级线触顶时都会按半截入参
+     * 把它吐出来（形状见 OUTPUT_LIMIT_NOT_EXECUTED_TEXT），pi 版还可能补成合法对象，所以在任何 Socket / 审批 / 校验之前就收尾。
+     * 调用后面还有输出（`[call A, text] + length`）的 A 是完整的，照常走管线——不再按"calls 里最后一个"判
+     */
+    let truncatedCallId: string | undefined
+    if (heldCall !== undefined) {
+      const truncated = outcome.stopReason === "length"
+      const landed = await append(
+        heldCallWithReceipt(truncated ? OUTPUT_LIMIT_NOT_EXECUTED_TEXT : interruptedTextOf(cfg.signal)),
+      )
+      heldCall = undefined
+      const [call, receipt] = landed as [ToolCallEvent, ToolResultEvent]
+      modelEvents.push(call)
+      batch.results.push(receipt)
+      if (truncated) truncatedCallId = call.payload.toolCallId
+      yield* landed
+    }
+
     for (const e of modelEvents) if (e.type === "core.tool_call") batch.calls.push(e as ToolCallEvent)
     for (const [index, s] of sockets.entries()) {
       try {
         await s.afterModel?.(ctx, modelEvents)
       } catch (error) {
         // 这次响应里的调用一律收尾成"没执行"再以 error 收口（与模型响应半途失败同一形状）：留作 pending 的话，
-        // 下一个 run 在用户的新话之后、模型读到它之前就先补跑。宿主已中止时与下面 aborted 出口同样收尾后暂停
+        // 下一个 run 在用户的新话之后、模型读到它之前就先补跑。宿主已中止时与下面 aborted 出口同样收尾后暂停。
+        // 已随调用落了回执的（触顶 / 中止时压着的那条）跳过，否则一个调用两条结果
+        const answered = answeredIdsOf(batch)
         const { events, result } = await hookFailed(
           flush,
           { phase: "afterModel", index, socket: s, error },
-          { note: "host aborted the model response", settle: droppedCallResults(modelEvents, cfg.signal) },
-          notExecutedResults(modelEvents, HOOK_FAILED_NOT_EXECUTED_TEXT),
+          {
+            note: "host aborted the model response",
+            settle: droppedCallResults(modelEvents, cfg.signal, answered),
+          },
+          notExecutedResults(modelEvents, HOOK_FAILED_NOT_EXECUTED_TEXT, answered),
         )
         yield* events
         return result
@@ -1097,8 +1200,9 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
 
     if (outcome.stopReason === "aborted") {
       // 这次响应没说完：降级层可能按已累积的半截入参吐出 tool_call（不保证是完整的块），所以这些调用一律收尾成"没执行"
-      // 再暂停、不进 onTurnEnd，不留作 pending——否则下一个 run 在用户的新话之后、模型读到它之前就先补跑
-      const dropped = await append(droppedCallResults(modelEvents, cfg.signal))
+      // 再暂停、不进 onTurnEnd，不留作 pending——否则下一个 run 在用户的新话之后、模型读到它之前就先补跑。
+      // 最后那个已随调用同批落了回执，这里只收尾前面那些（另起一次 append，入参完整、风险低一档，见方案 R7 残余窗口）
+      const dropped = await append(droppedCallResults(modelEvents, cfg.signal, answeredIdsOf(batch)))
       const { events, result } = await pause("host", [
         { kind: "host", note: "host aborted the model response" },
       ])
@@ -1109,9 +1213,6 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
 
     // ---- 执行工具 ----
     const calls = modelEvents.filter((e): e is ToolCallEvent => e.type === "core.tool_call")
-    // 输出触顶（OPT-261125-2）：最后一个调用的入参可能是半截，各降级线都会把它吐出来（形状见 OUTPUT_LIMIT_NOT_EXECUTED_TEXT），
-    // 由 executeToolCalls 在任何 Socket / 审批 / 校验之前收尾；前面的调用后面还有输出，是完整的，照常走管线
-    const truncatedCallId = outcome.stopReason === "length" ? calls.at(-1)?.payload.toolCallId : undefined
     let interruptions: Interruption[] = []
     if (calls.length > 0) {
       const settled = yield* executeToolCalls(ctx, calls, [...timeline, ...injected, ...modelEvents], {
@@ -1263,42 +1364,80 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
  */
 function abortedMidBatch(signal: AbortSignal | undefined, batch: MutableToolBatch): boolean {
   if (!signal?.aborted) return false
-  const answered = new Set(batch.results.map((r) => r.payload.toolCallId))
+  const answered = answeredIdsOf(batch)
   return batch.calls.some((c) => !answered.has(c.payload.toolCallId))
 }
 
 /**
- * 一次没说完的模型响应里已落日志的 tool_call → 同形状的"没执行"收尾结果（isError，不执行）。
- * 模型失败（error 结局）与宿主中止（paused 结局）共用；只管形状，文案由调用方定
+ * 一个调用的"没执行"收尾结果（isError，不执行）。`callId` 是调用事件的 id：已落日志的取 `call.id`，
+ * 还压着、要与回执同批落的取预生成 id（BUG-261212-3）
  */
-function notExecutedResults(modelEvents: readonly Event[], text: string): ToolResultDraft[] {
+function notExecutedResult(callId: string, payload: ToolCallEvent["payload"], text: string): ToolResultDraft {
+  return {
+    type: "core.tool_result",
+    actor: "tool",
+    parentId: callId,
+    provenance: { source: payload.name },
+    payload: {
+      toolCallId: payload.toolCallId,
+      name: payload.name,
+      content: [{ type: "text", text }],
+      isError: true,
+    },
+  }
+}
+
+/**
+ * 一次没说完的模型响应里已落日志的 tool_call → 同形状的"没执行"收尾结果。
+ * 模型失败（error 结局）与宿主中止（paused 结局）共用；只管形状，文案由调用方定。
+ * `answered` 里的调用跳过：压着的那条在触顶 / 中止时已随调用同批落了回执（BUG-261212-3），再收尾就是一个调用两条结果
+ */
+function notExecutedResults(
+  modelEvents: readonly Event[],
+  text: string,
+  answered: ReadonlySet<string> = new Set(),
+): ToolResultDraft[] {
   return modelEvents
-    .filter((e): e is ToolCallEvent => e.type === "core.tool_call")
-    .map(
-      (call): ToolResultDraft => ({
-        type: "core.tool_result",
-        actor: "tool",
-        parentId: call.id,
-        provenance: { source: call.payload.name },
-        payload: {
-          toolCallId: call.payload.toolCallId,
-          name: call.payload.name,
-          content: [{ type: "text", text }],
-          isError: true,
-        },
-      }),
+    .filter(
+      (e): e is ToolCallEvent =>
+        e.type === "core.tool_call" && !answered.has((e as ToolCallEvent).payload.toolCallId),
     )
+    .map((call) => notExecutedResult(call.id, call.payload, text))
 }
 
 /**
  * 宿主中止模型响应时要先落的收尾结果。用户停止（RunStop）返回空：交给 pause() 的 settleStopped，
- * 文案随停止原因，与停止落在别处时一致
+ * 文案随停止原因，与停止落在别处时一致（压着的那条例外，见 interruptedTextOf）
  */
 function droppedCallResults(
   modelEvents: readonly Event[],
   signal: AbortSignal | undefined,
+  answered: ReadonlySet<string> = new Set(),
 ): ToolResultDraft[] {
-  return isStopped(signal) ? [] : notExecutedResults(modelEvents, MODEL_INTERRUPTED_NOT_EXECUTED_TEXT)
+  return isStopped(signal)
+    ? []
+    : notExecutedResults(modelEvents, MODEL_INTERRUPTED_NOT_EXECUTED_TEXT, answered)
+}
+
+/**
+ * 被中止的模型响应里压着的那个调用的回执文案（BUG-261212-3）：它与回执同批落，不能交给 settleStopped 另起一次 append，
+ * 所以用户停止时在这里直接取停止口径（`stopTextsOf`，与 settleStopped 给没开始的调用那句相同），其它中止是"响应被中断"
+ */
+function interruptedTextOf(signal: AbortSignal | undefined): string {
+  return isStopped(signal) ? stopTextsOf(signal?.reason).notExecuted : MODEL_INTERRUPTED_NOT_EXECUTED_TEXT
+}
+
+/**
+ * 模型响应正常说完（BUG-261212-3）：不是触顶、中止或出错。压着的调用此时是完整的、单独落；
+ * 其余三种结局它与"没执行"回执同批落（error 走失败出口）
+ */
+function endsNormally(stopReason: LoweringOutcome["stopReason"]): boolean {
+  return stopReason !== "length" && stopReason !== "aborted" && stopReason !== "error"
+}
+
+/** 本批已有结果的 toolCallId */
+function answeredIdsOf(batch: { results: readonly ToolResultEvent[] }): Set<string> {
+  return new Set(batch.results.map((r) => r.payload.toolCallId))
 }
 
 /** 抛错的 Socket 钩子：哪一步、第几个 Socket（`sockets` 里的下标，从 0 起）、抛了什么 */
@@ -1441,7 +1580,10 @@ interface ExecuteDeps {
   imageCache: ImageRefCache
   /** run 级：写完 tool_started 才见到中止、没进 execute 的调用在 break 前登记于此（BUG-261212-1），停止收尾据此落"没执行" */
   startedNotRun: Set<string>
-  /** 输出触顶的响应里最后一个调用（OPT-261125-2）：不执行，先于一切落 OUTPUT_LIMIT_NOT_EXECUTED_TEXT；补跑批没有 */
+  /**
+   * 输出触顶的响应里最后一个调用（OPT-261125-2）：不执行、直接跳过。它的 OUTPUT_LIMIT_NOT_EXECUTED_TEXT 回执已在问模型段
+   * 与调用同批落下（BUG-261212-3）；补跑批没有
+   */
   truncatedCallId?: string
 }
 
@@ -1535,16 +1677,8 @@ async function* executeToolCalls(
     ...(await append([draft])),
   ]
 
-  // 输出触顶时最后一个调用（OPT-261125-2）：进批先收尾，先于同批任何调用的执行。日志不记 stopReason，
-  // 排到最后才落的话，前面的调用执行期间进程一死（或写库抛错让生成器冒出去），它就作为 pending 留给下一个 run，
-  // 补跑时没人认得出它是半截、会照常走管线执行（独立审查 2026-11-30）。也先于 Socket、审批、校验——半截入参可能恰好
-  // 解析成合法对象（pi 版 partial-json）。不经 afterTool：这条结果是循环的判定，不是工具的输出。
-  // 结果排在同批其它结果之前不影响判定：pending 按 id 配对，haltOnFailure 只看批里排在前面的调用（截断的恒为最后一个）
-  const truncated = calls.find((c) => c.payload.toolCallId === truncatedCallId)
-  if (truncated !== undefined) {
-    yield* await settle(notExecutedResults([truncated], OUTPUT_LIMIT_NOT_EXECUTED_TEXT)[0] as ToolResultDraft)
-  }
-
+  // 输出触顶时最后一个调用（OPT-261125-2）：问模型段已把它与 OUTPUT_LIMIT_NOT_EXECUTED_TEXT 回执同批落下（BUG-261212-3），
+  // 结果也已在 batch.results 里；这里只跳过，不走 Socket / 审批 / 校验 / afterTool
   for (const call of calls) {
     const { toolCallId, name } = call.payload
     if (toolCallId === truncatedCallId) continue
