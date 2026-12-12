@@ -17,7 +17,7 @@
  * - 段被后来的一条用户消息截断（同一专家后来接了别的单、或宿主直接在子会话里跑过）→ 回 isError"被取代、结局未知"，不续跑；
  * - 段还没终点（子在等审批，或父进程在子干活时死了）→ 续跑子 run（不带 input，宿主给子会话的结论从 `ctx.decisions` 原样下传，
  *   多层嵌套逐层传）；
- * - 找不到（这次调用没派过单，或 2026-12-12 之前写下、任务不带 meta 的旧子会话）→ 退回旧判据：父日志里本调用已有
+ * - 找不到（这次调用没派过单、调用 id 为空、同 id 但任务不同，或 2026-12-12 之前写下、任务不带 meta 的旧子会话）→ 退回旧判据：父日志里本调用已有
  *   `core.tool_started`（循环在本工具返回 `subagentPause` 后必补写）即续跑，否则当这个专家的新一轮（带 input）——传自己的
  *   `childSessionId` 就能跟同一个专家多轮对话。新一轮遇到子会话还有遗留 pending（子在等审批时父被停止，子收不到 signal），
  *   先用预中止的 `RunStop("host")` 跑一次子会话收尾（只收尾、不问模型，遗留调用落"之前的 run 中断了"），再带新任务开跑。
@@ -27,6 +27,7 @@
  */
 import {
   type BudgetUsagePayload,
+  type ContentPart,
   createCoreRegistry,
   defineTool,
   type Event,
@@ -108,14 +109,37 @@ export const SUBAGENT_TASK_SCHEMA: Record<string, unknown> = {
  */
 export const SUBAGENT_TASK_SOURCE = "subagent.task"
 
-/** 新一轮子 run 的任务草稿：父模型写的话记在模型名下；`meta.parentToolCallId` 是委派身份（模型不可见） */
-function subagentTaskDraft(task: string, parentSessionId: string, parentToolCallId: string): EventDraft[] {
+/**
+ * 委派身份：父会话 + 父调用 id + 任务。任务也算进来：TanStack 路径不改写撞号的 toolCallId，同一父会话两次调用可能同 id，
+ * 只认 id 的话第二单会拿到第一单的旧结局、任务根本没派出去；真正的补跑沿用日志里同一 tool_call 的入参，任务必然一致。
+ * 残余：id 与任务都相同的两次调用仍认作同一单（README 写明）。拿不到 id（`""`）时没有委派身份，走旧判据
+ */
+interface DelegationKey {
+  parentSessionId: string
+  parentToolCallId: string
+  task: string
+}
+
+/** 任务消息的内容：写草稿与认委派都调它，比对口径只有一份 */
+function subagentTaskContent(task: string): ContentPart[] {
+  return [{ type: "text", text: task }]
+}
+
+/** 新一轮子 run 的任务草稿：父模型写的话记在模型名下；有委派身份时带 `meta.parentToolCallId`（模型不可见） */
+function subagentTaskDraft(
+  task: string,
+  parentSessionId: string,
+  key: DelegationKey | undefined,
+): EventDraft[] {
   return [
     {
       type: "core.user_message",
       actor: "model",
       provenance: { source: SUBAGENT_TASK_SOURCE, ref: parentSessionId },
-      payload: { content: [{ type: "text", text: task }], meta: { parentToolCallId } },
+      payload: {
+        content: subagentTaskContent(task),
+        ...(key !== undefined ? { meta: { parentToolCallId: key.parentToolCallId } } : {}),
+      },
     },
   ]
 }
@@ -137,26 +161,25 @@ interface Delegation {
 }
 
 /**
- * 找本次调用派的单：最后一条 `provenance = { source: SUBAGENT_TASK_SOURCE, ref: 父会话 }` 且 `meta.parentToolCallId` 是本调用的
- * user_message，段从它开始，到其后**先出现的** run_ended 或下一条 user_message（任何来源）为止。
- * 下一条用户消息也算终点：同一专家的后一单会先用 RunStop("host") 收尾前一单的遗留（落的是 run_paused 不是 run_ended）再追加任务，
- * 只截到 run_ended 的话前一单会拿到后一单的结局
+ * 找本次调用派的单：最后一条 `provenance = { source: SUBAGENT_TASK_SOURCE, ref: 父会话 }`、`meta.parentToolCallId` 是本调用、
+ * 内容与本次任务（`subagentTaskContent`）逐字相同的 user_message，段从它开始，到其后**先出现的** run_ended 或下一条
+ * user_message（任何来源）为止。下一条用户消息也算终点：同一专家的后一单会先用 RunStop("host") 收尾前一单的遗留
+ * （落的是 run_paused 不是 run_ended）再追加任务，只截到 run_ended 的话前一单会拿到后一单的结局
  */
-function delegationOf(
-  timeline: readonly Event[],
-  parentSessionId: string,
-  parentToolCallId: string,
-): Delegation | undefined {
+function delegationOf(timeline: readonly Event[], key: DelegationKey): Delegation | undefined {
+  const content = JSON.stringify(subagentTaskContent(key.task))
   let start = -1
   for (let i = timeline.length - 1; i >= 0; i--) {
     const e = timeline[i] as Event
     if (e.type !== "core.user_message") continue
-    if (e.provenance?.source !== SUBAGENT_TASK_SOURCE || e.provenance.ref !== parentSessionId) continue
-    const meta = (e.payload as { meta?: unknown } | null)?.meta
+    if (e.provenance?.source !== SUBAGENT_TASK_SOURCE || e.provenance.ref !== key.parentSessionId) continue
+    const payload = e.payload as { content?: unknown; meta?: unknown } | null
+    const meta = payload?.meta
     if (
       typeof meta === "object" &&
       meta !== null &&
-      (meta as { parentToolCallId?: unknown }).parentToolCallId === parentToolCallId
+      (meta as { parentToolCallId?: unknown }).parentToolCallId === key.parentToolCallId &&
+      JSON.stringify(payload?.content) === content
     ) {
       start = i
       break
@@ -246,8 +269,13 @@ export function asTool(agent: Agent, opts: AsToolOptions): Tool {
       const childSessionId = (opts.childSessionId ?? defaultChildSessionId)(ctx, input)
       const outcomeOpts = { childSessionId, role: opts.role }
       const before = await readTimeline(log, childSessionId, { registry })
-      // 委派身份：本调用派过的单在子会话里走到哪了（四支见文件头）
-      const delegation = delegationOf(before, ctx.sessionId, ctx.toolCallId)
+      // 委派身份：本调用派过的单在子会话里走到哪了（四支见文件头）。拿不到调用 id（TanStack 路径可能退成 ""）就没有身份，
+      // 既不写 meta 也不查，整个走旧判据——空 id 认委派会让同一父会话每一单都撞到第一单
+      const key: DelegationKey | undefined =
+        ctx.toolCallId !== ""
+          ? { parentSessionId: ctx.sessionId, parentToolCallId: ctx.toolCallId, task: input.task }
+          : undefined
+      const delegation = key !== undefined ? delegationOf(before, key) : undefined
       if (delegation?.stop.kind === "ended") {
         // 子早已做完：结局从日志算，不跑子 run、不再 ctx.spend（这次没有新花费）
         return outcomeResult(
@@ -277,7 +305,7 @@ export function asTool(agent: Agent, opts: AsToolOptions): Tool {
         sessionId: childSessionId,
         // 任务是父模型写的：如实记 actor model（宪法二），provenance 指回父会话。trust 不写，按 actor 缺省为 model；
         // 降级层只看 untrusted 决定包不包标记，所以模型看到的字节与此前（actor user、trust principal）逐字相同
-        ...(resuming ? {} : { input: subagentTaskDraft(input.task, ctx.sessionId, ctx.toolCallId) }),
+        ...(resuming ? {} : { input: subagentTaskDraft(input.task, ctx.sessionId, key) }),
         // 宿主给别的会话的结论原样下传：子循环把 sessionId 等于自己的拿去校验并记事件，其余再转发给它的工具（多层嵌套）
         ...(ctx.decisions && ctx.decisions.length > 0 ? { decisions: ctx.decisions } : {}),
         ...(ctx.principal ? { principal: ctx.principal } : {}),
@@ -310,10 +338,10 @@ export function asTool(agent: Agent, opts: AsToolOptions): Tool {
       const after = await readTimeline(log, childSessionId, { registry })
       const end = after.findIndex((e) => e.seq === result.lastSeq)
       if (end < 0 || (after[end] as Event).type !== "core.run_ended")
-        throw new Error(`expert session ${childSessionId} has no run_ended at seq ${result.lastSeq}`)
+        throw new Error(`Expert session ${childSessionId} has no run_ended at seq ${result.lastSeq}`)
       const upToEnd = after.slice(0, end + 1)
-      const own = delegationOf(upToEnd, ctx.sessionId, ctx.toolCallId)
-      // 段起点：本次委派的任务消息；旧子会话续跑（任务无 meta）退回段尾之前最后一条用户消息，即那单的任务
+      const own = key !== undefined ? delegationOf(upToEnd, key) : undefined
+      // 段起点：本次委派的任务消息；没有委派身份（旧子会话续跑、空调用 id）退回段尾之前最后一条用户消息，即那单的任务
       const start =
         own?.stop.kind === "ended" && own.stop.index === end ? own.start : lastUserMessageBefore(upToEnd, end)
       return outcomeResult(subagentOutcomeOf(after, { start, end }, outcomeOpts))

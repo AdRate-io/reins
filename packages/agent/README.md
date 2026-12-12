@@ -63,7 +63,9 @@ Whether to call an expert, what to ask, and whether to trust the answer are the 
 - the expert already finished (`run_ended`): the outcome is rebuilt from the child log and returned without running the expert again — byte-for-byte the result the first execution produced;
 - the expert is still mid-task (waiting for approval, or cut off by the crash): the child run is resumed where it stopped; the task is not sent again;
 - later input reached the same child session first (another call to the same expert with a fixed `childSessionId`, or your host ran it directly): the call returns `isError` with `SUBAGENT_SUPERSEDED_TEXT` — its outcome is unknown, and the expert is not resumed into someone else's conversation;
-- no delegation found (child sessions written before this release): the previous rule applies — resume if the parent log has `core.tool_started` for the call, otherwise start a new task.
+- no delegation found (child sessions written before this release, a call with an empty id, or the same call id with a different task): the previous rule applies — resume if the parent log has `core.tool_started` for the call, otherwise start a new task.
+
+A delegation is identified by the parent session, the parent call id **and** the task text, because the TanStack AI adapter does not rewrite duplicate call ids the way the default loop does. Two calls in one parent session with the same id and the same task are still treated as one delegation: the second returns the first one's outcome.
 
 The outcome is computed from the delegation's segment of the child log, from its task message to the run that ended it: `answer` is the text after the last tool call in that segment — so a delegation that paused and was resumed also includes text written before the pause — and `usage` counts the child session up to the end of that segment, not runs your host started there afterwards. Child runs do not take the run lease: if another instance takes over the parent while the original process is still running the expert, both can run the child and one fails with `seq_conflict`.
 

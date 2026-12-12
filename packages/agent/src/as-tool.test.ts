@@ -28,6 +28,7 @@ import {
   SUBAGENT_TASK_SOURCE,
   type SubagentOutcome,
   subagentOutcomesOf,
+  type ToolContext,
 } from "./index.js"
 
 const MODEL = { provider: "scripted", id: "s" }
@@ -493,34 +494,56 @@ describe("asTool：委派身份与恢复", () => {
   }
   const endings: {
     name: string
-    second: ScriptedTurn
+    /** 写工具那轮之后的剧本 */
+    rest: ScriptedTurn[]
     sockets: Socket[]
+    maxAttempts: number
     expected: Partial<SubagentOutcome>
+    requests: number
     isError: boolean
   }[] = [
     {
       name: "done",
-      second: turn(say("done: written")),
+      rest: [turn(say("done: written"))],
       sockets: [],
+      maxAttempts: 1,
       expected: { status: "done", answer: "done: written" },
+      requests: 2,
       isError: false,
     },
     {
       name: "handoff",
-      second: turn(say("handing over")),
+      rest: [turn(say("handing over"))],
       sockets: [handOff],
+      maxAttempts: 1,
       expected: {
         status: "handoff",
         answer: "handing over",
         detail: "expert handed off to session expert-next; its work continues there",
       },
+      requests: 2,
       isError: false,
     },
     {
       name: "error",
-      second: { drafts: [], throws: new Error("model exploded") },
+      rest: [{ drafts: [], throws: new Error("model exploded") }],
       sockets: [],
+      maxAttempts: 1,
       expected: { status: "error", detail: "expert failed: model exploded" },
+      requests: 1,
+      isError: true,
+    },
+    {
+      // 段里先有一条重试前记下的非终结 core.error（503 瞬断），detail 取终结那条（run_ended 之前最近的）
+      name: "error after a retried failure",
+      rest: [
+        { drafts: [], throws: new Error("503 overloaded") },
+        { drafts: [], throws: new Error("400 bad request") },
+      ],
+      sockets: [],
+      maxAttempts: 2,
+      expected: { status: "error", detail: "expert failed: 400 bad request" },
+      requests: 1,
       isError: true,
     },
   ]
@@ -532,23 +555,36 @@ describe("asTool：委派身份与恢复", () => {
       const child1 = createAgent({
         model: {
           model: MODEL,
-          lowering: new ScriptedLowering([turn(callTool("c1", "write", {})), ending.second]),
+          lowering: new ScriptedLowering([turn(callTool("c1", "write", {})), ...ending.rest]),
         },
         store,
         tools: [write.tool],
         sockets: ending.sockets,
-        retry: { maxAttempts: 1 },
+        retry: { maxAttempts: ending.maxAttempts, baseDelayMs: 0 },
       })
       const l1 = lead(flaky, [turn(callTool("p1", "ask_expert", { task: "改一处" }))], child1)
       await expect(drain(l1.run({ sessionId: "lead", input: "去" }))).rejects.toThrow("disk full")
       expect(refused).toHaveLength(1)
       const childBefore = await all(store, "lead:p1")
       expect(types(childBefore).at(-1)).toBe("run_ended")
+      expect(types(childBefore).filter((t) => t === "error")).toHaveLength(
+        ending.maxAttempts - 1 + (ending.isError ? 1 : 0),
+      )
 
-      // 换进程：专家的脚本是空的——被问一次模型就会出错
-      const l2 = lead(store, [turn(say("汇报"))], expert(store, [], [write.tool]))
+      // 换进程：专家的脚本是空的——被问一次模型就会出错。onTurnEnd 两次：补跑 p1 那批之后、父自己问一次模型（10 + 5）之后；
+      // "已收尾直接返回"那一支不跑子 run、不经 ctx.spend 给父记账，所以补跑批之后仍是 0
+      const spent: number[] = []
+      const probe: Socket = {
+        name: "probe",
+        onTurnEnd: (ctx) => {
+          spent.push(ctx.budget.tokensSpent)
+          return undefined
+        },
+      }
+      const l2 = lead(store, [turn(say("汇报"))], expert(store, [], [write.tool]), { sockets: [probe] })
       const r = await drain(l2.run({ sessionId: "lead" }))
       expect(r.result.status).toBe("done")
+      expect(spent).toEqual([0, 15])
       expect(write.calls.n).toBe(1)
       // 子会话一条没多：没有第二条任务、没有收尾 run
       expect(await all(store, "lead:p1")).toEqual(childBefore)
@@ -558,7 +594,7 @@ describe("asTool：委派身份与恢复", () => {
       expect(recovered.isError).toBe(ending.isError)
       const outcome = JSON.parse(recovered.text) as SubagentOutcome
       expect(outcome).toMatchObject({ role: "expert", childSessionId: "lead:p1", ...ending.expected })
-      expect(outcome.usage).toMatchObject({ requests: ending.name === "error" ? 1 : 2, toolCalls: 1 })
+      expect(outcome.usage).toMatchObject({ requests: ending.requests, toolCalls: 1 })
     })
   }
 
@@ -639,12 +675,13 @@ describe("asTool：委派身份与恢复", () => {
     })
   })
 
-  it("子暂停等审批、续跑后做完但父写结果失败 → 再续跑：结局与首次返回逐字相同，子不再被问模型", async () => {
+  it("子暂停等审批、续跑后做完但父写结果失败 → 再续跑：结局与首次返回逐字相同，answer 含暂停前最后一次调用之后的文本", async () => {
     const store = memoryStore()
     const l1 = lead(
       store,
       [turn(callTool("p1", "ask_expert", { task: "deploy prod" }))],
-      expert(store, [turn(say("checking first"), callTool("c1", "deploy", { env: "prod" }))]),
+      // 第一轮先调工具再说话：调用之后的 "waiting" 落在暂停之前，2026-12-12 起算进 answer（以前只算续跑那次 run 的输出）
+      expert(store, [turn(callTool("c1", "deploy", { env: "prod" }), say("waiting"))]),
     )
     const first = await drain(l1.run({ sessionId: "lead", input: "上线" }))
     if (first.result.status !== "paused") throw new Error("期望 paused")
@@ -667,11 +704,49 @@ describe("asTool：委派身份与恢复", () => {
     expect(await all(store, "lead:p1")).toEqual(childBefore)
     const recovered = resultOf(await all(store, "lead"), "p1")
     expect(recovered).toEqual(refused[0])
+    // 首次返回（refused）与恢复返回逐字相同，二者的 answer 都是 "waiting\ndeployed"
+    expect(JSON.parse(refused[0]?.text ?? "")).toMatchObject({ answer: "waiting\ndeployed" })
     expect(JSON.parse(recovered.text)).toMatchObject({
       status: "done",
-      answer: "deployed",
+      answer: "waiting\ndeployed",
       usage: { requests: 2, toolCalls: 1 },
     })
+  })
+
+  /**
+   * 同一父会话两次调用拿到相同的 toolCallId（TanStack 路径不改写撞号的 id，拿不到 id 时还会退成 ""）。
+   * 直接调 execute 模拟该路径：只认 id 的话第二单会拿到第一单的旧结局、任务根本没派出去
+   */
+  const executeTwice = async (toolCallId: string) => {
+    const store = memoryStore()
+    const tool = asTool(expert(store, [turn(say("answer ONE")), turn(say("answer TWO"))]), {
+      name: "ask",
+      description: "",
+      role: "expert",
+      childSessionId: () => "expert-1",
+    })
+    const ctx = { sessionId: "lead", toolCallId, log: store.log } as unknown as ToolContext
+    const answerOf = (r: unknown) =>
+      (JSON.parse((r as { content: { text: string }[] }).content[0]?.text ?? "") as SubagentOutcome).answer
+    const r1 = await tool.execute?.({ task: "question one" } as never, ctx)
+    const r2 = await tool.execute?.({ task: "question two" } as never, ctx)
+    return { answers: [answerOf(r1), answerOf(r2)], tasks: tasks(await all(store, "expert-1")) }
+  }
+
+  it("父调用 id 重复、任务不同 → 不认作同一单：两条任务，第二次拿到第二单的答案", async () => {
+    const { answers, tasks: sent } = await executeTwice("dup")
+    expect(answers).toEqual(["answer ONE", "answer TWO"])
+    expect(sent.map((e) => [(e.payload.content[0] as { text: string }).text, e.payload.meta])).toEqual([
+      ["question one", { parentToolCallId: "dup" }],
+      ["question two", { parentToolCallId: "dup" }],
+    ])
+  })
+
+  it("父调用 id 为空 → 没有委派身份：任务不带 meta，每次都是新一轮", async () => {
+    const { answers, tasks: sent } = await executeTwice("")
+    expect(answers).toEqual(["answer ONE", "answer TWO"])
+    expect(sent).toHaveLength(2)
+    for (const e of sent) expect(e.payload).not.toHaveProperty("meta")
   })
 
   it("同批两次委派到固定子会话、A 等审批时 B 跑完 → A 续跑回'被取代'，不拿 B 的结局、不续跑子会话", async () => {
