@@ -1,0 +1,7 @@
+---
+"@reinsjs/agent": minor
+---
+
+`asTool` no longer delegates the same task twice when the parent replays a call. The task written into the child session now carries `payload.meta.parentToolCallId`, and on every call `asTool` first looks that delegation up in the child log: if the expert already finished (the parent's result was not saved, or the parent process died before saving it), the outcome is rebuilt from the child log and returned without running the expert again; if the expert is mid-task (waiting for approval, or cut off by a crash), the child run resumes without re-sending the task and without closing its calls as "interrupted"; if later input reached the same child session first, the call returns `isError` with the new `SUBAGENT_SUPERSEDED_TEXT` instead of resuming into someone else's conversation. Child sessions written by earlier versions keep the previous rule (resume when the parent log has `core.tool_started` for the call).
+
+The outcome JSON is now always computed from the delegation's segment of the child log, so first execution and recovery return byte-identical results. Two visible differences: `answer` is the text after the last tool call in the whole delegation, so a delegation that paused and was resumed may now include text written before the pause (previously only the resumed run's output counted); `usage` counts the child session up to the end of the delegation rather than everything in the session at the time of reading.

@@ -8,7 +8,7 @@ import { PiAiLowering } from "./pi-lowering.js"
 
 const registry = createCoreRegistry()
 
-function timeline(variant: "user" | "subagent"): Event[] {
+function timeline(variant: "user" | "subagent" | "subagent-meta"): Event[] {
   const task =
     variant === "user"
       ? { actor: "user" as const, trust: "principal" as const }
@@ -20,7 +20,11 @@ function timeline(variant: "user" | "subagent"): Event[] {
   return [
     createCoreEvent(registry, {
       type: "core.user_message",
-      payload: { content: [{ type: "text", text: "check the Q4 budget" }] },
+      payload: {
+        content: [{ type: "text", text: "check the Q4 budget" }],
+        // asTool 委派身份（2026-12-12）：读侧记录，不进模型上下文
+        ...(variant === "subagent-meta" ? { meta: { parentToolCallId: "p1" } } : {}),
+      },
       sessionId: "s1",
       seq: 1,
       at: 1,
@@ -61,12 +65,14 @@ describe("pi 版：user_message 的写入者不改变 context", () => {
     it(`${model.provider}：两种写入者的 context 逐字相同`, () => {
       const lowering = new PiAiLowering({ apiKey: () => "k" })
       // systemNoteMark 每请求随机，只比 context
-      const ctx = (v: "user" | "subagent") =>
+      const ctx = (v: "user" | "subagent" | "subagent-meta") =>
         JSON.stringify(
           (lowering.toRequest({ events: timeline(v), model }).payload as { context: unknown }).context,
         )
       expect(ctx("subagent")).toBe(ctx("user"))
       expect(ctx("user")).toContain("check the Q4 budget")
+      // 任务带 payload.meta（委派身份）时 context 逐字不变：meta 不进模型上下文
+      expect(ctx("subagent-meta")).toBe(ctx("subagent"))
     })
   }
 })

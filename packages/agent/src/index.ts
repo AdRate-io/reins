@@ -16,6 +16,7 @@ export {
   type AsToolOptions,
   asTool,
   defaultChildSessionId,
+  SUBAGENT_SUPERSEDED_TEXT,
   SUBAGENT_TASK_SCHEMA,
   SUBAGENT_TASK_SOURCE,
   type SubagentOutcome,
