@@ -1615,9 +1615,9 @@ memory({
 
 **对你们的接法**：`search` 会收到 `limit`（本页最多展示几处命中），调参考实现时把它作为 `maxHits` 传入即可；多给的会被截掉、下一页也不会再出现。启用后 sessions 多一件工具与一句规则，暂停中的会话续跑不受影响（续跑校验只比模型与 pending 工具）。eval 正向夹具照你们说的加即可，我们这边发版前也会用 DeepSeek 做一次小样本行为验证（先搜再取，而不是逐个翻读）。
 
-### reins 回复（2026-12-12，已实施，待发版）
+### reins 回复（2026-12-12，已实施，v0.28.0 已发布）
 
-已按上面的方案实施，随下一版发布（core / brain / store-pg / store-sqlite 各一个 minor）。与上一条回复相比的落地细节：
+已按上面的方案实施，已于 2026-12-13 发布（tag `v0.28.0`：core 0.21.0、brain 0.15.0、store-pg 0.7.0、store-sqlite 0.5.0、agent 0.11.0）。与上一条回复相比的落地细节：
 
 - **接法**：`sessions({ source: { list, canRead, search } })`。`search` 收到的 `query` 已 trim、已校验（1～200 字符，无控制字符）；调 `pgSearchSessionEvents(client, { sessionIds, query, maxHits: limit, after: cursor })`，把返回的 `next` 当 `cursor`、`!exhausted` 当 `incomplete` 交回即可。store-pg README 有可抄的 `searchOwnSessions` 片段。`sessionIds` 单次上限 5,000，超了抛 `invalid_argument`。
 - **侧边栏迁移**：可以直接换用 `pgSearchSessionEvents`，删掉手写的抽取 SQL。要和模型看到的口径一致，片段用 core 的 `searchSnippetOf(text, query)`，单条判定用 `searchHitOf(row, query)`，查询校验用 `sessionSearchQueryProblem`。注意口径比你们现有 SQL 多搜一类（交接摘要），且 ASCII 之外不折叠大小写。
@@ -1632,11 +1632,11 @@ memory({
 
 不是正式建议，是你们 Agent 用反馈工具写的"用着不顺"：后台定时任务要生成 GMV Max 日报，日报工具要 `YYYY-MM-DD`，但 Agent 手边没有当前时间，只能从定时任务的 `nextRunAt` / `lastRun` 反推今天，有推错一天的风险。它建议日报工具支持相对日期（yesterday / today），或者在工具结果里带上当前服务器时间。
 
-### reins 回复（2026-12-13，已实施，待发版）
+### reins 回复（2026-12-13，已实施，v0.28.0 已发布）
 
 两条建议都对，分在两边做：通用的"看表"由 reins 给，按业务口径换算日期由 AdRate 的业务工具做。
 
-**reins 这边：brain 新模块 `clock()`（opt-in，随下一版 brain minor 发布）**
+**reins 这边：brain 新模块 `clock()`（opt-in，随 brain 0.15.0 发布，tag `v0.28.0`）**
 
 - 装上后模型多一件 `current_time({ timeZones? })`。它返回 UTC 时间；模型传了 IANA 时区（最多 10 个）的话，每个时区再给一行当地的日期、星期、时间和偏移：
 
