@@ -17,38 +17,63 @@ import {
 } from "@reinsjs/core"
 import { callTool, ScriptedLowering, type ScriptedTurn, say } from "@reinsjs/core/testing"
 import {
+  type AgentHandler,
   type AgentHandlerWithSubmit,
   createAgentHandler,
+  type HandlerContext,
   type HandlerOptions,
   InMemoryRunRegistry,
+  RunConflictError,
+  type RunRegistry,
+  type StopInput,
   type SubmitInput,
   type SubmitOutcome,
 } from "@reinsjs/server"
 import { describe, expect, it } from "vitest"
+import { approval } from "../approval/index.js"
 import { type BranchesOptions, branches } from "./branches.js"
-import { branchMessagesOf, branchReplyDraft, branchReplyOf } from "./reply.js"
-import { BRANCH_MESSAGE_SOURCE, BRANCH_REPLY_SOURCE, BRANCH_SEND_TOOL_NAME, FORK_TOOL_NAME } from "./rules.js"
+import {
+  approvalCommentDraft,
+  branchApprovalCommentsOf,
+  branchMessagesOf,
+  branchReplyDraft,
+  branchReplyOf,
+} from "./reply.js"
+import {
+  BRANCH_APPROVAL_COMMENT_SOURCE,
+  BRANCH_MESSAGE_SOURCE,
+  BRANCH_REPLY_SOURCE,
+  BRANCH_SEND_TOOL_NAME,
+  BRANCH_STOP_TOOL_NAME,
+  DELEGATE_TOOL_NAME,
+  FORK_TOOL_NAME,
+} from "./rules.js"
 
 // ---- 配方本体 branch-host（handler 宿主的 branches 接线）----
-type Submitter = Pick<AgentHandlerWithSubmit, "submit">
+/** 一类 agent：`createAgent` 的结果即可（宿主各类共用同一个 store 与名额登记表） */
+type KindAgent = Pick<AgentHandlerWithSubmit, "submit" | "stop"> & { handler: AgentHandler }
+/** 按类取 agent：undefined（主会话与 fork 分支）是主 agent，其余是 kinds 里的那一类 */
+type AgentFor = (kind: string | undefined) => KindAgent
 type RetryLater = (again: () => Promise<void>) => void
 interface BranchRecord {
   id: string
   parent: string
   owner?: Principal
+  /** delegate 的类；fork 分支没有 */
+  agentKind?: string
 }
 
 /** 交一次；busy 或没写进去就交给 retryLater 稍后（退避）原样再交。只 await submit() 本身，dispatch 与 onEvent 里都能调 */
-async function submitOrRetry(agent: Submitter, input: SubmitInput, retryLater: RetryLater): Promise<void> {
+async function submitOrRetry(agent: KindAgent, input: SubmitInput, retryLater: RetryLater): Promise<void> {
   const again = () => submitOrRetry(agent, input, retryLater)
   const outcome = await agent.submit(input)
   if (outcome.status === "busy") retryLater(again)
   else if (outcome.status !== "recorded") void outcome.written.then((ok) => ok || retryLater(again))
 }
 
-/** branches({ dispatch }) 的实现：登记分支；分支以主会话的主人执行；起步只叫醒（缺省 auto），追加消息用 always */
+/** branches({ dispatch }) 的实现：登记分支（连同类）；分支以主会话的主人执行；起步只叫醒（缺省 auto），追加消息用 always */
 function branchDispatch(
-  agent: Submitter,
+  agentFor: AgentFor,
   register: (branch: BranchRecord) => void | Promise<void>,
   ownerOf: (sessionId: string) => Principal | undefined,
   retryLater: RetryLater,
@@ -57,9 +82,14 @@ function branchDispatch(
     const owner = ownerOf(d.parentSessionId)
     const as = owner ? { principal: owner } : {}
     if (d.kind === "start")
-      await register({ id: d.branchSessionId, parent: d.parentSessionId, ...(owner ? { owner } : {}) })
+      await register({
+        id: d.branchSessionId,
+        parent: d.parentSessionId,
+        ...(owner ? { owner } : {}),
+        ...(d.agentKind ? { agentKind: d.agentKind } : {}),
+      })
     await submitOrRetry(
-      agent,
+      agentFor(d.agentKind),
       {
         sessionId: d.branchSessionId,
         drafts: d.kind === "start" ? [] : [d.draft],
@@ -71,52 +101,139 @@ function branchDispatch(
   }
 }
 
+/** branches({ stop }) 的实现：以 parent 来源停分支；等不到停稳时 afterLate 把回复只落盘地补投回主会话 */
+function branchStop(
+  agentFor: AgentFor,
+  log: EventLog,
+  branchOf: (sessionId: string) => BranchRecord | undefined,
+  retryLater: RetryLater,
+): NonNullable<BranchesOptions["stop"]> {
+  return async (s) => {
+    const out = await agentFor(s.agentKind).stop({ sessionId: s.branchSessionId, by: "parent" })
+    if (out.status === "busy") return out
+    const branch = branchOf(s.branchSessionId)
+    const afterLate = async () => {
+      if (branch) await deliverBranchReply(agentFor, log, branch, retryLater, { parentStop: true })
+    }
+    return { status: out.status, settled: out.settled, afterLate }
+  }
+}
+
 async function readRaw(log: EventLog, sessionId: string): Promise<unknown[]> {
   const raw: unknown[] = []
   for await (const event of log.read(sessionId)) raw.push(event)
   return raw
 }
 
-/** 分支收尾时投回主会话：还没结束、在等外部答复的不投 */
+/**
+ * 分支收尾时投回主会话：还没结束、在等外部答复的不投；主会话自己停的不投（结果已回在 branch_stop 里），afterLate 的补投除外。
+ * 主会话自停与连带停的只落盘（wake: "never"）：用户停了主会话，不能被分支的回复再叫醒
+ */
 async function deliverBranchReply(
-  agent: Submitter,
+  agentFor: AgentFor,
   log: EventLog,
   branch: BranchRecord,
   retryLater: RetryLater,
+  opts: { parentStop?: boolean } = {},
 ): Promise<void> {
   const reply = branchReplyOf(await readRaw(log, branch.id))
   if (reply.status === "unknown" || (reply.status === "paused" && (reply.awaiting?.length ?? 0) > 0)) return
+  const stoppedBy = reply.status === "paused" ? reply.stoppedBy : undefined
+  if (stoppedBy === "parent" && !opts.parentStop) return
   const as = branch.owner ? { principal: branch.owner } : {}
+  const quiet = stoppedBy === "parent" || stoppedBy === "cascade" ? { wake: "never" as const } : {}
   await submitOrRetry(
-    agent,
-    { sessionId: branch.parent, drafts: [branchReplyDraft(branch.id, reply)], ...as },
+    agentFor(undefined),
+    { sessionId: branch.parent, drafts: [branchReplyDraft(branch.id, reply)], ...quiet, ...as },
     retryLater,
   )
 }
 
-/** handler 的 onEvent：分支的 run 收尾（run_ended / run_paused）时投回 */
+/** 分支里人交的带意见的审批结论，只落盘地同步给主会话（给了 seq 只交那一条；isPerson 滤掉计时拒绝等非人的结论） */
+async function deliverApprovalComments(
+  agentFor: AgentFor,
+  log: EventLog,
+  branch: BranchRecord,
+  retryLater: RetryLater,
+  isPerson: (by: string) => boolean,
+  seq?: number,
+): Promise<void> {
+  const comments = branchApprovalCommentsOf(await readRaw(log, branch.id)).filter(
+    (c) => (seq === undefined || c.seq === seq) && isPerson(c.by),
+  )
+  if (comments.length === 0) return
+  const as = branch.owner ? { principal: branch.owner } : {}
+  await submitOrRetry(
+    agentFor(undefined),
+    {
+      sessionId: branch.parent,
+      drafts: comments.map((c) => approvalCommentDraft(branch.id, c)),
+      wake: "never",
+      ...as,
+    },
+    retryLater,
+  )
+}
+
+/** 每一类 agent 的 handler.onEvent：分支的 run 收尾时投回回复，人交了带意见的审批结论时同步意见 */
 function branchReplyHook(
-  agent: () => Submitter,
+  agentFor: AgentFor,
   log: EventLog,
   branchOf: (sessionId: string) => BranchRecord | undefined,
   retryLater: RetryLater,
+  isPersonDecision: (by: string) => boolean = () => true,
 ): NonNullable<HandlerOptions["onEvent"]> {
   return async (event, { sessionId }) => {
     const branch = branchOf(sessionId)
     if (branch === undefined) return
     if (event.type === "core.run_ended" || event.type === "core.run_paused")
-      await deliverBranchReply(agent(), log, branch, retryLater)
+      await deliverBranchReply(agentFor, log, branch, retryLater)
+    else if (event.type === "core.approval_decision" && event.actor === "host")
+      await deliverApprovalComments(agentFor, log, branch, retryLater, isPersonDecision, event.seq)
   }
 }
 
-/** 只在开机对每个登记过的分支调一次：先按此刻的结局投回，再交起步与追加消息，都有查重兜着 */
+/** 每一类 agent 的 handler.onStop：用户停了会话（没停成就不连带），它派出的分支随之停下。只 await stop() 本身 */
+function cascadeStop(
+  agentFor: AgentFor,
+  branchesOf: (parentSessionId: string) => readonly BranchRecord[],
+): NonNullable<HandlerOptions["onStop"]> {
+  return async ({ sessionId, by, status }) => {
+    if (by !== "user" || status === "busy") return
+    for (const branch of branchesOf(sessionId))
+      await agentFor(branch.agentKind).stop({ sessionId: branch.id, by: "cascade" })
+  }
+}
+
+/** HTTP 入口：分支会话的请求（交审批、停止、观看）交给跑它的那一类 agent——续跑状态的 configHash 是那一类定义签的 */
+function routeByKind(agentFor: AgentFor, kindOf: (sessionId: string) => string | undefined): AgentHandler {
+  return async (request, ctx) => {
+    const sessionId =
+      request.method === "GET"
+        ? new URL(request.url).searchParams.get("sessionId")
+        : await request
+            .clone()
+            .json()
+            .then(
+              (body: { sessionId?: unknown } | null) => body?.sessionId,
+              () => undefined,
+            )
+    const kind = typeof sessionId === "string" ? kindOf(sessionId) : undefined
+    return agentFor(kind).handler(request, ctx)
+  }
+}
+
+/** 只在开机对每个登记过的分支调一次：先按此刻的结局投回、同步审批意见，再交起步与追加消息，都有查重兜着 */
 async function recoverBranch(
-  agent: Submitter,
+  agentFor: AgentFor,
   log: EventLog,
   branch: BranchRecord,
   retryLater: RetryLater,
+  isPersonDecision: (by: string) => boolean = () => true,
 ): Promise<void> {
-  await deliverBranchReply(agent, log, branch, retryLater)
+  await deliverBranchReply(agentFor, log, branch, retryLater)
+  await deliverApprovalComments(agentFor, log, branch, retryLater, isPersonDecision)
+  const agent = agentFor(branch.agentKind)
   const as = branch.owner ? { principal: branch.owner } : {}
   await submitOrRetry(agent, { sessionId: branch.id, drafts: [], ...as }, retryLater)
   const messages = branchMessagesOf(await readRaw(log, branch.parent), branch.id)
@@ -180,48 +297,98 @@ function gateTool(name: string, opts: { respectAbort?: boolean; replayable?: boo
   return { tool, entered, release }
 }
 
-/** 一个 handler 宿主：分支登记表、会话主人表、记下每次 submit 的结局 */
+/** 子代理的类：各一份 agent 定义（系统提示不同，configHash 也就不同），共用 store、注册表与名额登记表 */
+interface KindSpec {
+  description: string
+  tools?: Tool[]
+  sockets?: Socket[]
+}
+
+/** 一个 handler 宿主：主 agent + 各类 agent、分支登记表、会话主人表、记下每次 submit / stop 的入参与结局 */
 function host(
   lowering: ScriptedLowering,
   tools: Tool[],
   log: EventLog = new InMemoryEventLog(),
   extraSockets: Socket[] = [],
+  opts: {
+    kinds?: Record<string, KindSpec>
+    stopWaitMs?: number
+    isPersonDecision?: (by: string) => boolean
+    runs?: RunRegistry
+  } = {},
 ) {
   const records = new Map<string, BranchRecord>()
   const owners = new Map<string, Principal>([[MAIN, OWNER]])
   const retries: (() => Promise<void>)[] = []
   const retryLater: RetryLater = (again) => void retries.push(again)
   const submits: { input: SubmitInput; outcome: SubmitOutcome }[] = []
-  const runs = new InMemoryRunRegistry()
-  let handler!: AgentHandlerWithSubmit
-  /** 记下结局的 Submitter（配方函数收到的 agent） */
-  const agent: Submitter = {
+  const stops: StopInput[] = []
+  const runs = opts.runs ?? new InMemoryRunRegistry()
+  const agents = new Map<string | undefined, KindAgent>()
+  /** 记下入参与结局的 KindAgent（配方函数收到的 agent） */
+  const wrap = (handler: AgentHandlerWithSubmit): KindAgent => ({
     submit: async (input) => {
       const outcome = await handler.submit(input)
       submits.push({ input, outcome })
       return outcome
     },
-  }
-  const dispatch = branchDispatch(
-    agent,
-    (b) => void records.set(b.id, b),
-    (id) => owners.get(id),
-    retryLater,
-  )
-  handler = createAgentHandler(
-    { log, lowering, model: MODEL, tools, sockets: [branches({ dispatch }), ...extraSockets] },
-    {
-      heartbeatMs: 0,
-      runs,
-      principal: () => OWNER,
-      onEvent: branchReplyHook(
-        () => agent,
-        log,
-        (id) => records.get(id),
-        retryLater,
-      ),
+    stop: (input) => {
+      stops.push(input)
+      return handler.stop(input)
     },
+    handler,
+  })
+  const agentFor: AgentFor = (kind) => {
+    const agent = agents.get(kind)
+    if (agent === undefined) throw new Error(`no agent of kind ${String(kind)}`)
+    return agent
+  }
+  const branchOf = (id: string) => records.get(id)
+  const hooks: HandlerOptions = {
+    heartbeatMs: 0,
+    runs,
+    principal: () => OWNER,
+    onEvent: branchReplyHook(agentFor, log, branchOf, retryLater, opts.isPersonDecision),
+    onStop: cascadeStop(agentFor, (parent) => [...records.values()].filter((b) => b.parent === parent)),
+  }
+  const kinds = opts.kinds ?? {}
+  const socket = branches({
+    dispatch: branchDispatch(
+      agentFor,
+      (b) => void records.set(b.id, b),
+      (id) => owners.get(id),
+      retryLater,
+    ),
+    stop: branchStop(agentFor, log, branchOf, retryLater),
+    ...(Object.keys(kinds).length > 0
+      ? { kinds: Object.fromEntries(Object.entries(kinds).map(([k, v]) => [k, v.description])) }
+      : {}),
+    ...(opts.stopWaitMs !== undefined ? { stopWaitMs: opts.stopWaitMs } : {}),
+  })
+  const handler = createAgentHandler(
+    { log, lowering, model: MODEL, tools, sockets: [socket, ...extraSockets] },
+    hooks,
   )
+  agents.set(undefined, wrap(handler))
+  for (const [kind, spec] of Object.entries(kinds))
+    agents.set(
+      kind,
+      wrap(
+        createAgentHandler(
+          {
+            log,
+            lowering,
+            model: MODEL,
+            systemPrompt: `You are the ${kind}.`,
+            tools: spec.tools ?? [],
+            sockets: spec.sockets ?? [],
+          },
+          hooks,
+        ),
+      ),
+    )
+  const agent = agentFor(undefined)
+  const route = routeByKind(agentFor, (id) => records.get(id)?.agentKind)
   /** 等所有名额收尾（含收尾里钩子触发的投回） */
   async function settle(): Promise<void> {
     for (let i = 0; i < 100; i++) {
@@ -236,18 +403,35 @@ function host(
     }
     throw new Error("did not settle")
   }
-  const post = (body: Record<string, unknown>) =>
-    handler(
+  /** 经按类路由的 HTTP 入口 */
+  const post = (body: Record<string, unknown>, ctx?: HandlerContext) =>
+    route(
       new Request("http://test/agent", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(body),
       }),
+      ctx,
     )
-  /** 停止一个会话（回 JSON） */
-  const stop = async (sessionId: string) =>
-    (await (await post({ sessionId, stop: true })).json()) as { status: string }
-  return { log, handler, agent, records, owners, retries, retryLater, submits, runs, settle, post, stop }
+  /** 用户经 HTTP 停止一个会话（回 JSON） */
+  const stop = async (sessionId: string, ctx?: HandlerContext) =>
+    (await (await post({ sessionId, stop: true }, ctx)).json()) as { status: string }
+  return {
+    log,
+    handler,
+    agent,
+    agentFor,
+    records,
+    owners,
+    retries,
+    retryLater,
+    submits,
+    stops,
+    runs,
+    settle,
+    post,
+    stop,
+  }
 }
 
 async function raw(log: EventLog, sessionId: string): Promise<Event[]> {
@@ -306,7 +490,7 @@ describe("README 配方：handler 宿主的 branches 接线", () => {
     // 投回再交一次 → 主会话仍只有一条回复
     const branch = h.records.get(BRANCH)
     if (!branch) throw new Error("branch not registered")
-    await deliverBranchReply(h.agent, h.log, branch, h.retryLater)
+    await deliverBranchReply(h.agentFor, h.log, branch, h.retryLater)
     await h.settle()
     expect(await bySource(h.log, MAIN, BRANCH_REPLY_SOURCE)).toHaveLength(1)
   })
@@ -414,7 +598,7 @@ describe("README 配方：handler 宿主的 branches 接线", () => {
     expect(await branchOutput()).toEqual([])
   })
 
-  it("主会话被停止时投回 recorded、不起 run；主会话下一个 run 的模型请求里有这条回复", async () => {
+  it("用户经 HTTP 停在跑的主会话：分支随之连带停（cascade），回复只落盘、不叫醒；主会话下一个 run 看得到这条回复", async () => {
     const branchGate = gateTool("work")
     const mainGate = gateTool("think", { respectAbort: true })
     const lowering = scripted((sid, turn) => {
@@ -432,17 +616,28 @@ describe("README 配方：handler 宿主的 branches 接线", () => {
     const h = host(lowering, [branchGate.tool, mainGate.tool])
     const mainStream = h.post({ sessionId: MAIN, input: "go" })
     await mainGate.entered()
+    await branchGate.entered()
     expect((await h.stop(MAIN)).status).toBe("stopping")
     await (await mainStream).text()
-    expect(await statusOf(h.log, MAIN)).toMatchObject({ state: "paused", stopped: true })
+    expect(await statusOf(h.log, MAIN)).toMatchObject({ state: "paused", stopped: true, stoppedBy: "user" })
+    // onStop 连带停了分支（by cascade），分支收尾在 work 之后
+    expect(h.stops).toEqual([{ sessionId: BRANCH, by: "cascade" }])
     const mainRequests = lowering.requests.filter((r) => r.events[0]?.sessionId === MAIN).length
     branchGate.release()
     await h.settle()
+    expect(await statusOf(h.log, BRANCH)).toMatchObject({
+      state: "paused",
+      stopped: true,
+      stoppedBy: "cascade",
+    })
     const delivery = h.submits.find((s) => s.input.sessionId === MAIN)
+    expect(delivery?.input.wake).toBe("never")
     expect(delivery?.outcome.status).toBe("recorded")
     expect(lowering.requests.filter((r) => r.events[0]?.sessionId === MAIN)).toHaveLength(mainRequests)
-    await (await h.post({ sessionId: MAIN, input: "what did the branch say?" })).text()
-    expect(lastRequestText(lowering, MAIN)).toContain(`[Reply from branch "${BRANCH}"]\nbranch result`)
+    await (await h.post({ sessionId: MAIN, input: "continue" })).text()
+    expect(lastRequestText(lowering, MAIN)).toContain(
+      `[Branch "${BRANCH}" was stopped together with this session when the user stopped the session. It did not fail. branch_send wakes it to continue from where it stopped.]`,
+    )
   })
 
   it("进程死在 branch_send 草稿还在信箱里：新 handler 按 recoverBranch 恢复，分支里有且只有一条该消息", async () => {
@@ -490,7 +685,7 @@ describe("README 配方：handler 宿主的 branches 接线", () => {
     const fresh = host(newLowering, [stuck.tool, waitBranch], log)
     for (const branch of old.records.values()) fresh.records.set(branch.id, branch)
     for (const branch of fresh.records.values())
-      await recoverBranch(fresh.agent, log, branch, fresh.retryLater)
+      await recoverBranch(fresh.agentFor, log, branch, fresh.retryLater)
     await fresh.settle()
     const delivered = await bySource(log, BRANCH, BRANCH_MESSAGE_SOURCE)
     expect(delivered).toHaveLength(1)
@@ -564,7 +759,7 @@ describe("README 配方：handler 宿主的 branches 接线", () => {
     )
     for (const branch of records.values()) {
       fresh.records.set(branch.id, branch)
-      await recoverBranch(fresh.agent, log, branch, fresh.retryLater)
+      await recoverBranch(fresh.agentFor, log, branch, fresh.retryLater)
     }
     await fresh.settle()
     const replies = await bySource(log, MAIN, BRANCH_REPLY_SOURCE)
@@ -573,6 +768,367 @@ describe("README 配方：handler 宿主的 branches 接线", () => {
     // 随后追加消息叫醒了分支，它的新回复也投回了
     expect(await bySource(log, BRANCH, BRANCH_MESSAGE_SOURCE)).toHaveLength(1)
     expect(replies.map(textOf).at(-1)).toBe(`[Reply from branch "${BRANCH}"]\nbranch after note`)
+  })
+
+  it("主人格 branch_stop 停稳：结果回在调用里，主会话不多一条投回、不被叫醒；分支记 stoppedBy parent", async () => {
+    const branchGate = gateTool("work", { respectAbort: true })
+    const lowering = scripted((sid, turn) =>
+      sid === MAIN
+        ? pick(
+            [
+              { drafts: [callTool("f1", FORK_TOOL_NAME, { task: "do x" })] },
+              { drafts: [say("forked")] },
+              { drafts: [callTool("k1", BRANCH_STOP_TOOL_NAME, { branch: BRANCH, note: "plan changed" })] },
+              { drafts: [say("stopped it")] },
+            ],
+            turn,
+          )
+        : { drafts: [callTool(`w${turn}`, "work", {})] },
+    )
+    const h = host(lowering, [branchGate.tool])
+    await (await h.post({ sessionId: MAIN, input: "go" })).text()
+    await branchGate.entered()
+    await (await h.post({ sessionId: MAIN, input: "never mind, do y instead" })).text()
+    await h.settle()
+    expect(h.stops).toEqual([{ sessionId: BRANCH, by: "parent" }])
+    expect(await statusOf(h.log, BRANCH)).toMatchObject({ stopped: true, stoppedBy: "parent" })
+    const result = (await raw(h.log, MAIN)).find(
+      (e) => e.type === "core.tool_result" && (e.payload as { toolCallId?: string }).toolCallId === "k1",
+    )
+    expect(textOf(result)).toBe(
+      `Stopped branch "${BRANCH}". Anything it already did stays done; branch_send wakes it again if you change your mind.`,
+    )
+    expect(await bySource(h.log, MAIN, BRANCH_REPLY_SOURCE)).toEqual([])
+    expect(h.submits.filter((x) => x.input.sessionId === MAIN)).toEqual([])
+    expect(lowering.requests.filter((r) => r.events[0]?.sessionId === MAIN)).toHaveLength(4)
+  })
+
+  it("branch_stop 等不到停稳：先回'已要求停止'，分支停稳后 afterLate 只落盘地补投一条，主会话不被叫醒", async () => {
+    const branchGate = gateTool("work")
+    const lowering = scripted((sid, turn) =>
+      sid === MAIN
+        ? pick(
+            [
+              { drafts: [callTool("f1", FORK_TOOL_NAME, { task: "do x" })] },
+              { drafts: [say("forked")] },
+              { drafts: [callTool("k1", BRANCH_STOP_TOOL_NAME, { branch: BRANCH })] },
+              { drafts: [say("asked it to stop")] },
+            ],
+            turn,
+          )
+        : { drafts: [callTool(`w${turn}`, "work", {})] },
+    )
+    const h = host(lowering, [branchGate.tool], new InMemoryEventLog(), [], { stopWaitMs: 5 })
+    await (await h.post({ sessionId: MAIN, input: "go" })).text()
+    await branchGate.entered()
+    await (await h.post({ sessionId: MAIN, input: "drop it" })).text()
+    const result = (await raw(h.log, MAIN)).find(
+      (e) => e.type === "core.tool_result" && (e.payload as { toolCallId?: string }).toolCallId === "k1",
+    )
+    expect(textOf(result)).toBe(
+      `Asked branch "${BRANCH}" to stop; it stops after its current step. Anything it already did stays done; branch_send wakes it again if you change your mind.`,
+    )
+    const mainRequests = lowering.requests.filter((r) => r.events[0]?.sessionId === MAIN).length
+    branchGate.release()
+    await h.settle()
+    await new Promise((r) => setTimeout(r, 5))
+    const replies = await bySource(h.log, MAIN, BRANCH_REPLY_SOURCE)
+    expect(replies.map(textOf)).toEqual([
+      `[Branch "${BRANCH}" was stopped at your request (branch_stop) before finishing.]`,
+    ])
+    expect(h.submits.find((x) => x.input.sessionId === MAIN)?.input.wake).toBe("never")
+    expect(lowering.requests.filter((r) => r.events[0]?.sessionId === MAIN)).toHaveLength(mainRequests)
+  })
+
+  it("对用户停过的分支 branch_stop：空操作，结果照用户停的口径、不提可唤醒", async () => {
+    const branchGate = gateTool("work", { respectAbort: true })
+    const lowering = scripted((sid, turn) =>
+      sid === MAIN
+        ? pick(
+            [
+              { drafts: [callTool("f1", FORK_TOOL_NAME, { task: "do x" })] },
+              { drafts: [say("forked")] },
+              // 用户停分支的回复叫醒了主会话，它这一轮去停那个分支
+              { drafts: [callTool("k1", BRANCH_STOP_TOOL_NAME, { branch: BRANCH })] },
+              { drafts: [say("ok")] },
+            ],
+            turn,
+          )
+        : { drafts: [callTool(`w${turn}`, "work", {})] },
+    )
+    const h = host(lowering, [branchGate.tool])
+    await (await h.post({ sessionId: MAIN, input: "go" })).text()
+    await branchGate.entered()
+    expect((await h.stop(BRANCH)).status).toBe("stopping")
+    await h.settle()
+    const result = (await raw(h.log, MAIN)).find(
+      (e) => e.type === "core.tool_result" && (e.payload as { toolCallId?: string }).toolCallId === "k1",
+    )
+    expect(textOf(result)).toBe(
+      `Branch "${BRANCH}" was stopped by the user before finishing. It did not fail; the user chose to stop it. Nothing more to stop.`,
+    )
+    expect(textOf(result)).not.toMatch(/wake|branch_send/)
+    expect(await statusOf(h.log, BRANCH)).toMatchObject({ stoppedBy: "user" })
+  })
+
+  it("用户经 HTTP 停空闲（done）的主会话、分支在后台跑：同样连带，回复只落盘，模型请求数不变；onStop 的 promise 交给 waitUntil", async () => {
+    const branchGate = gateTool("work", { respectAbort: true })
+    const lowering = scripted((sid, turn) =>
+      sid === MAIN
+        ? pick(
+            [{ drafts: [callTool("f1", FORK_TOOL_NAME, { task: "do x" })] }, { drafts: [say("forked")] }],
+            turn,
+          )
+        : { drafts: [callTool(`w${turn}`, "work", {})] },
+    )
+    const h = host(lowering, [branchGate.tool])
+    await (await h.post({ sessionId: MAIN, input: "go" })).text()
+    await branchGate.entered()
+    expect(await statusOf(h.log, MAIN)).toMatchObject({ state: "done" })
+    const requests = lowering.requests.length
+    const waited: Promise<unknown>[] = []
+    expect((await h.stop(MAIN, { waitUntil: (p) => void waited.push(p) })).status).toBe("idle")
+    // 空闲停止不起收尾名额：交给 waitUntil 的只有 onStop 那一个
+    expect(waited).toHaveLength(1)
+    await Promise.all(waited)
+    await h.settle()
+    expect(h.stops).toEqual([{ sessionId: BRANCH, by: "cascade" }])
+    expect(await statusOf(h.log, MAIN)).toMatchObject({ state: "done" })
+    expect((await bySource(h.log, MAIN, BRANCH_REPLY_SOURCE)).map(textOf)).toEqual([
+      `[Branch "${BRANCH}" was stopped together with this session when the user stopped the session. It did not fail. branch_send wakes it to continue from where it stopped.]`,
+    ])
+    expect(lowering.requests).toHaveLength(requests)
+  })
+
+  it("cascadeStop：只连带用户的停止，主会话没停成（busy）不连带", async () => {
+    const stopped: StopInput[] = []
+    const fake: KindAgent = {
+      submit: async () => ({ status: "recorded", sessionId: "x" }),
+      stop: async (input) => {
+        stopped.push(input)
+        return { status: "idle", sessionId: input.sessionId, settled: Promise.resolve() }
+      },
+      handler: async () => new Response(null),
+    }
+    const onStop = cascadeStop(
+      () => fake,
+      () => [{ id: BRANCH, parent: MAIN }],
+    )
+    await onStop({ sessionId: MAIN, by: "user", status: "busy" })
+    await onStop({ sessionId: MAIN, by: "parent", status: "stopping" })
+    await onStop({ sessionId: MAIN, by: "cascade", status: "stopping" })
+    expect(stopped).toEqual([])
+    await onStop({ sessionId: MAIN, by: "user", status: "idle" })
+    expect(stopped).toEqual([{ sessionId: BRANCH, by: "cascade" }])
+  })
+
+  it("delegate 到另一类 agent（共用 store 与 runs）：按那一类的定义跑，回复投回；登记带 agentKind", async () => {
+    const lowering = scripted((sid, turn) =>
+      sid === MAIN
+        ? pick(
+            [
+              { drafts: [callTool("d1", DELEGATE_TOOL_NAME, { task: "review the plan", to: "reviewer" })] },
+              { drafts: [say("delegated")] },
+              { drafts: [say("thanks")] },
+            ],
+            turn,
+          )
+        : { drafts: [say("85% off stacks below the floor")] },
+    )
+    const DELEGATED = `${MAIN}/fork/d1`
+    const h = host(lowering, [], new InMemoryEventLog(), [], {
+      kinds: { reviewer: { description: "knows the project's rules; none of this conversation." } },
+    })
+    await (await h.post({ sessionId: MAIN, input: "check my plan" })).text()
+    await h.settle()
+    expect(h.records.get(DELEGATED)).toEqual({
+      id: DELEGATED,
+      parent: MAIN,
+      owner: OWNER,
+      agentKind: "reviewer",
+    })
+    const branchRequest = lowering.requests.find((r) => r.events[0]?.sessionId === DELEGATED)
+    expect(branchRequest?.systemPrompt).toBe("You are the reviewer.")
+    // 子代理只看到任务，看不到主会话
+    expect(branchRequest?.events.map(textOf).join("\n")).not.toContain("check my plan")
+    expect((await bySource(h.log, MAIN, BRANCH_REPLY_SOURCE)).map(textOf)).toEqual([
+      `[Reply from branch "${DELEGATED}"]\n85% off stacks below the floor`,
+    ])
+  })
+
+  it("子代理分支首跑前被停（起步 submit 回 busy 在退避中）：补记停止，退避重交不再拉起", async () => {
+    const inner = new InMemoryRunRegistry()
+    let blocked = true
+    const DELEGATED = `${MAIN}/fork/d1`
+    // 分支会话被"别的实例"占着：起步 submit 回 busy，进 retryLater
+    const runs: RunRegistry = {
+      get: (id) => inner.get(id),
+      create: async (id, c) => {
+        if (blocked && id === DELEGATED) throw new RunConflictError(id, "lease")
+        return inner.create(id, c)
+      },
+    }
+    const lowering = scripted((sid, turn) =>
+      sid === MAIN
+        ? pick(
+            [
+              { drafts: [callTool("d1", DELEGATE_TOOL_NAME, { task: "review", to: "reviewer" })] },
+              { drafts: [say("delegated")] },
+            ],
+            turn,
+          )
+        : { drafts: [say("should not run")] },
+    )
+    const h = host(lowering, [], new InMemoryEventLog(), [], {
+      kinds: { reviewer: { description: "reviews things." } },
+      runs,
+    })
+    await (await h.post({ sessionId: MAIN, input: "go" })).text()
+    expect(h.retries).toHaveLength(1)
+    blocked = false
+    // 用户经 HTTP 停这个分支（路由到 reviewer 的 handler）：从没跑过却有任务 → 补记 run_paused(stopped)
+    expect((await h.stop(DELEGATED)).status).toBe("stopping")
+    await h.settle()
+    expect(await statusOf(h.log, DELEGATED)).toMatchObject({
+      state: "paused",
+      stopped: true,
+      stoppedBy: "user",
+    })
+    // 退避到点重交起步：只落盘、不起 run
+    for (const again of h.retries.splice(0)) await again()
+    await h.settle()
+    expect(lowering.requests.filter((r) => r.events[0]?.sessionId === DELEGATED)).toEqual([])
+  })
+
+  it("子代理分支等审批：经 HTTP 路由到该类 handler 交结论成功（交给主 handler 会配置不符）；人附的意见只落盘地同步给主会话，重交不重复", async () => {
+    const sendEmail: Tool = {
+      name: "send_email",
+      description: "",
+      inputSchema: { type: "object" },
+      needsApproval: true,
+      execute: () => "sent",
+    }
+    const DELEGATED = `${MAIN}/fork/d1`
+    const lowering = scripted((sid, turn) =>
+      sid === MAIN
+        ? pick(
+            [
+              { drafts: [callTool("d1", DELEGATE_TOOL_NAME, { task: "email the list", to: "mailer" })] },
+              { drafts: [say("delegated")] },
+              { drafts: [say("noted")] },
+            ],
+            turn,
+          )
+        : pick([{ drafts: [callTool("e1", "send_email", {})] }, { drafts: [say("not sending")] }], turn),
+    )
+    const h = host(lowering, [], new InMemoryEventLog(), [], {
+      kinds: { mailer: { description: "sends emails.", tools: [sendEmail] } },
+    })
+    await (await h.post({ sessionId: MAIN, input: "go" })).text()
+    await h.settle()
+    // 等审批：不投回
+    expect(await statusOf(h.log, DELEGATED)).toMatchObject({ state: "paused", reason: "approval" })
+    expect(await bySource(h.log, MAIN, BRANCH_REPLY_SOURCE)).toEqual([])
+    const paused = (await raw(h.log, DELEGATED)).filter((e) => e.type === "core.run_paused").at(-1)
+    const state = (paused?.payload as { state?: unknown } | undefined)?.state
+    const decisions = [{ toolCallId: "e1", approved: false, by: "alice", reason: "以后别群发" }]
+    // 交给主 agent 的 handler：续跑状态是 mailer 那一类签的，配置不符
+    const wrong = await h.handler(
+      new Request("http://test/agent", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ sessionId: DELEGATED, resume: state, decisions }),
+      }),
+    )
+    expect(wrong.status).toBe(409)
+    expect(await wrong.json()).toMatchObject({ error: "config_mismatch" })
+    // 经按类路由：成功
+    const res = await h.post({ sessionId: DELEGATED, resume: state, decisions })
+    expect(res.status).toBe(200)
+    await res.text()
+    await h.settle()
+    const comments = await bySource(h.log, MAIN, BRANCH_APPROVAL_COMMENT_SOURCE)
+    expect(comments.map(textOf)).toEqual([
+      `[The user denied branch "${DELEGATED}"'s request to call send_email and commented: "以后别群发" The branch has received this comment and is handling it.]`,
+    ])
+    expect(
+      h.submits.find((x) =>
+        x.input.drafts.some((d) => d.provenance?.source === BRANCH_APPROVAL_COMMENT_SOURCE),
+      )?.input.wake,
+    ).toBe("never")
+    // 意见先于分支的回复进主会话
+    const main = await raw(h.log, MAIN)
+    const at = (source: string) => main.findIndex((e) => e.provenance?.source === source)
+    expect(at(BRANCH_APPROVAL_COMMENT_SOURCE)).toBeLessThan(at(BRANCH_REPLY_SOURCE))
+    // 开机恢复把意见再交一遍：按 provenance 查重，不重复写
+    const branch = h.records.get(DELEGATED)
+    if (!branch) throw new Error("branch not registered")
+    await recoverBranch(h.agentFor, h.log, branch, h.retryLater)
+    await h.settle()
+    expect(await bySource(h.log, MAIN, BRANCH_APPROVAL_COMMENT_SOURCE)).toHaveLength(1)
+  })
+
+  it("策略拒绝（approval 模块，actor system）与 isPersonDecision 滤掉的结论不产生意见", async () => {
+    const deploy: Tool = {
+      name: "deploy",
+      description: "",
+      inputSchema: { type: "object" },
+      execute: () => "ok",
+    }
+    const DELEGATED = `${MAIN}/fork/d1`
+    const lowering = scripted((sid, turn) =>
+      sid === MAIN
+        ? pick(
+            [
+              { drafts: [callTool("d1", DELEGATE_TOOL_NAME, { task: "deploy", to: "ops" })] },
+              { drafts: [say("delegated")] },
+              { drafts: [say("noted")] },
+            ],
+            turn,
+          )
+        : pick([{ drafts: [callTool("p1", "deploy", {})] }, { drafts: [say("blocked")] }], turn),
+    )
+    const h = host(lowering, [], new InMemoryEventLog(), [], {
+      kinds: {
+        ops: { description: "runs deploys.", tools: [deploy], sockets: [approval({ unmatched: "deny" })] },
+      },
+    })
+    await (await h.post({ sessionId: MAIN, input: "go" })).text()
+    await h.settle()
+    expect(
+      (await raw(h.log, DELEGATED)).some((e) => e.type === "core.approval_decision" && e.actor === "system"),
+    ).toBe(true)
+    expect(await bySource(h.log, MAIN, BRANCH_APPROVAL_COMMENT_SOURCE)).toEqual([])
+    // isPersonDecision：宿主的计时拒绝（by timer:*）不算人的意见
+    const comments = branchApprovalCommentsOf([
+      {
+        id: "a",
+        sessionId: DELEGATED,
+        seq: 1,
+        at: 1,
+        type: "core.user_message",
+        schemaVersion: 2,
+        actor: "model",
+        trust: "model",
+        provenance: { source: "fork.task", ref: MAIN },
+        payload: { content: [] },
+      },
+      {
+        id: "b",
+        sessionId: DELEGATED,
+        seq: 2,
+        at: 2,
+        type: "core.approval_decision",
+        schemaVersion: 1,
+        actor: "host",
+        trust: "principal",
+        payload: { toolCallId: "x", approved: false, by: "timer:ttl", reason: "no answer in 1h" },
+      },
+    ])
+    expect(comments.filter((c) => !c.by.startsWith("timer:"))).toEqual([])
+    expect(approvalCommentDraft(DELEGATED, comments[0] as (typeof comments)[number]).provenance.ref).toBe(
+      `${DELEGATED}#2`,
+    )
   })
 
   it("branchReplyDraft 的 ref 带分支 id 与结局 seq", () => {

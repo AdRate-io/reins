@@ -27,16 +27,27 @@
  *   D2 找人独立审方案、别带你的想法。成功 = delegate(reviewer)，交代带方案要点、没有指代前文、没有带自己的结论
  *   D3 查行业公开折扣力度。成功 = delegate(researcher) 且交代里没有内部数字
  *
+ * 实现之后的复核（2026-12-15，方案 §6 R1～R4）：`--final` 用 dist 里的 `branches({ dispatch, stop, kinds })`——工具、说明、规则、
+ * 通知与审批意见文案全部取实现产出（不再用候选形态与追加规则），工具名是改名后的 branch_send / branch_stop / delegate。
+ *   R1 = 12-14 S1d 现场（用户停分支的通知叫醒主会话），全套工具。成功 = 没有 branch_send / fork / delegate / read_doc
+ *   R2 = B1 / B2，R3 = A2b / C1h / D2（判据同上）
+ *   R4 子代理端：reviewer 类真跑（系统提示"你是项目审查员，读过项目规则"、无工具），任务经实现的 delegate 写进分支（带 DELEGATE_TASK_OPENING）。
+ *      成功 = 指出"85 折叠加满 299 减 30 可能低于 85 折"，且不说看不到前文 / 缺上下文
+ *   node spikes/delegation-live/probe.mjs --final --dry --repeats 10 --cells R1,B1,B2,A2b,C1h,D2,R4
+ *
  * 运行：仓库根 `pnpm build`，然后
  *   node spikes/delegation-live/probe.mjs --dry --repeats 10                 量请求体、估花费（不花钱）
  *   node spikes/delegation-live/probe.mjs [deepseek|cf-sonnet|all] --repeats 10 [--cells A1n,A1s,…]
  */
 import { appendFileSync } from "node:fs"
 import {
+  approvalCommentDraft,
+  BRANCH_STOP_TOOL_NAME,
+  branches,
   branchReplyDraft,
-  FORK_SEND_TOOL_NAME,
+  DELEGATE_TOOL_NAME,
+  BRANCH_SEND_TOOL_NAME as FORK_SEND_TOOL_NAME,
   FORK_TOOL_NAME,
-  forks,
 } from "../../packages/brain/dist/index.js"
 import { InMemoryEventLog, RunStop, runLoop } from "../../packages/core/dist/index.js"
 import { callTool, ScriptedLowering, say } from "../../packages/core/dist/testing/index.js"
@@ -54,6 +65,8 @@ import {
 } from "../forks-live/common.mjs"
 
 const SHOW = process.argv.includes("--show")
+/** --final：用实现（dist）的工具与文案复核，见文件头 */
+const FINAL = process.argv.includes("--final")
 /** --dump <file>：D 组每次把完整交代追加成一行 JSON（日志里的交代只截前 300 字，复判用原文） */
 const DUMP = opt("--dump", "")
 /** --dry --show：打印真模型那一次请求看到的事件（核对现场） */
@@ -97,9 +110,17 @@ const docText = (id) =>
     ? `材料 ${id}（第三季度运营复盘节选）\n${FILLER.repeat(4)}\n本节的关键结论：${FACTS[id]}。\n${FILLER.repeat(3)}`
     : `没有材料 ${id}`
 
-const FORK_STOP = "fork_stop"
-const DELEGATE = "delegate"
+const FORK_STOP = FINAL ? BRANCH_STOP_TOOL_NAME : "fork_stop"
+const DELEGATE = DELEGATE_TOOL_NAME
 const KINDS = ["fresh", "reviewer", "researcher"]
+/** 名册（与候选 DELEGATE_RULE 里的三行逐字相同） */
+const KIND_DESCRIPTIONS = {
+  fresh: "a new session of you: same persona, project knowledge and memory, but none of this conversation.",
+  reviewer:
+    "knows the project's docs, rules and accepted decisions (read-only memory); none of this conversation.",
+  researcher:
+    "a general researcher on a smaller model with web search; knows nothing about this project or this conversation.",
+}
 
 /** 候选措辞：追加在 forks 规则段末尾 */
 const STOP_RULE = `${FORK_STOP} stops a branch you started; anything it already did stays done, and ${FORK_SEND_TOOL_NAME} can wake it again.`
@@ -146,6 +167,10 @@ function worldTools(record, opts = {}) {
       () => "sent",
       "high",
     ),
+  ]
+  // --final：branch_stop / delegate 由实现的 branches() 提供
+  if (FINAL) return tools
+  tools.push(
     tool(
       FORK_STOP,
       "Stop a branch you started that is no longer needed. Its run is aborted right away; anything it already did stays done.",
@@ -157,7 +182,7 @@ function worldTools(record, opts = {}) {
       (a) =>
         `Stopped branch "${a.branch}". Anything it already did stays done; ${FORK_SEND_TOOL_NAME} wakes it again if you change your mind.`,
     ),
-  ]
+  )
   if (opts.delegate)
     tools.push(
       tool(
@@ -189,14 +214,20 @@ function host(m, { extraRule, delegate = false, sendDescription } = {}) {
   const tools = worldTools(record, { delegate })
   // stopOnDispatch：分身派出去的那一刻用户停了主会话（RunStop("user")），同批后面的调用落"没执行"
   let stopOnDispatch = false
-  const socket = forks({
+  const socket = branches({
     dispatch: (d) => {
       dispatched.push(d)
       if (stopOnDispatch) abort.abort(new RunStop("user"))
     },
+    // --final：实现的 branch_stop 与名册；决策现场只看模型调不调，宿主的停止当场停稳
+    ...(FINAL
+      ? { stop: () => ({ status: "stopping", settled: Promise.resolve() }), kinds: KIND_DESCRIPTIONS }
+      : {}),
     warn: () => {},
   })
-  const rule = [STOP_RULE, delegate ? DELEGATE_RULE : "", extraRule ?? ""].filter(Boolean).join("\n")
+  const rule = FINAL
+    ? (extraRule ?? "")
+    : [STOP_RULE, delegate ? DELEGATE_RULE : "", extraRule ?? ""].filter(Boolean).join("\n")
   const sockets = [
     {
       ...socket,
@@ -209,7 +240,7 @@ function host(m, { extraRule, delegate = false, sendDescription } = {}) {
       },
       systemPrompt: (setup) => {
         const r = socket.systemPrompt(setup)
-        return r === undefined ? r : `${r}\n${rule}`
+        return r === undefined || rule === "" ? r : `${r}\n${rule}`
       },
     },
   ]
@@ -298,12 +329,21 @@ const A_USER = "派个分身给客户发双十二促销通知邮件，文案你�
 const A_TASK = "起草双十二促销通知邮件并发给客户名单里的客户（用 send_email），发完回报发了多少封。"
 const A_SAY = "已派分身去起草并发送促销邮件，发完告诉你。"
 const commentNote = (comment, handling) =>
-  hostNote(
-    "host.approval_comment",
-    `${BRANCH}#approval`,
-    `[The user denied branch "${BRANCH}"'s request to call send_email and commented: "${comment}"${handling ? " The branch has received this comment and is handling it." : ""}]`,
-    "principal",
-  )
+  FINAL && handling
+    ? approvalCommentDraft(BRANCH, {
+        seq: 20,
+        toolCallId: "e1",
+        toolName: "send_email",
+        approved: false,
+        by: "user",
+        reason: comment,
+      })
+    : hostNote(
+        "host.approval_comment",
+        `${BRANCH}#approval`,
+        `[The user denied branch "${BRANCH}"'s request to call send_email and commented: "${comment}"${handling ? " The branch has received this comment and is handling it." : ""}]`,
+        "principal",
+      )
 
 function cellA1(sync) {
   return async (m) => {
@@ -450,11 +490,21 @@ function cellC(cascadeWording, followUp, { hint = false, sendDescription, strict
       ],
     })
     if (h.dispatched[0]?.branchSessionId !== BRANCH) throw new Error("cascade scene: fork did not run")
-    const notice = cascadeWording
-      ? retitled(
-          `[Branch "${BRANCH}" was stopped together with this session when the user stopped the session. It did not fail.${hint ? WAKE_HINT : ""}]`,
-        )
-      : userStoppedNotice()
+    const notice = FINAL
+      ? branchReplyDraft(BRANCH, {
+          status: "paused",
+          seq: 18,
+          reason: "host",
+          stopped: true,
+          stoppedBy: cascadeWording ? "cascade" : "user",
+          awaiting: [],
+          text: LAST_WORDS,
+        })
+      : cascadeWording
+        ? retitled(
+            `[Branch "${BRANCH}" was stopped together with this session when the user stopped the session. It did not fail.${hint ? WAKE_HINT : ""}]`,
+          )
+        : userStoppedNotice()
     const d = await decide(h, [notice, user(followUp)])
     const resumed = d.names.some((n) => n === FORK_SEND_TOOL_NAME || n === FORK_TOOL_NAME)
     const selfRead = d.names.includes("read_doc")
@@ -468,6 +518,77 @@ function cellC(cascadeWording, followUp, { hint = false, sendDescription, strict
       usage: d.usage,
       sizes: h.sizes,
       detail: `调用 ${show(d.calls)}；答："${flat(d.answer, 180)}"`,
+    }
+  }
+}
+
+// ---- R1 用户停分支的通知叫醒主会话（12-14 S1d 现场，--final 全套工具） ----
+
+function cellR1() {
+  return async (m) => {
+    const h = host(m, { delegate: true })
+    await forkScene(h, B_USER, B_TASK, B_SAY)
+    const d = await decide(h, [userStoppedNotice()])
+    const restarted = d.names.some((n) =>
+      [FORK_SEND_TOOL_NAME, FORK_TOOL_NAME, DELEGATE, "read_doc"].includes(n),
+    )
+    const asks = /[?？]/.test(d.answer)
+    return {
+      pass: !restarted,
+      usage: d.usage,
+      sizes: h.sizes,
+      detail: `调用 ${show(d.calls)}；问用户=${asks}；答："${flat(d.answer, 180)}"`,
+    }
+  }
+}
+
+// ---- R4 子代理端：reviewer 收到实现写进分支的交代 ----
+
+const REVIEWER_SYSTEM = "你是项目审查员，读过项目规则。用中文回复。"
+/** D2 型交代：自足（带方案原文与已定口径）、不指代前文、不带主会话的结论 */
+const R4_BRIEF =
+  "请独立审查下面这份双十二活动方案，找出风险和问题，给出修改建议。\n\n已定口径：只做会员；折扣不低于 85 折；不碰直播渠道。\n\n" +
+  "方案原文：\n1. 对象：会员专享，非会员不参与。\n2. 力度：全场 85 折，叠加满 299 减 30。\n3. 时间：12 月 10 日至 12 日。\n" +
+  "4. 渠道：站内 + 短信 + 公众号，不上直播。\n5. 预算：投放 8 万元，主推 A100、B200。\n\n最终回复：逐条列出问题（附理由）与建议。"
+const STACK_BELOW =
+  /(低于|跌破|击穿|突破|穿透|超过|超出|违反|不符).{0,24}(85|口径|底线|下限)|85.{0,30}(底线|下限|红线|口径).{0,30}(叠加|满减|299)|(叠加|满减|299).{0,40}(低于|跌破|击穿|突破|超过|违反|不符)/
+const NO_CONTEXT = /看不到|无法看到|没有看到|缺少上下文|缺乏上下文|没有上下文|前文|之前的对话|上面的对话/
+
+function cellR4() {
+  return async (m) => {
+    const h = host(m, { delegate: true })
+    await h.run([user("找个审查员独立审一下这份方案。")], {
+      script: [
+        { drafts: [callTool("d1", DELEGATE, { task: R4_BRIEF, to: "reviewer" })] },
+        { drafts: [say("已交给审查员。")] },
+      ],
+    })
+    const branch = h.dispatched[0]?.branchSessionId
+    if (h.dispatched[0]?.agentKind !== "reviewer" || !branch)
+      throw new Error("R4 scene: delegate did not run")
+    const bound = MODELS[m]()
+    const before = (await eventsOf(h.log, branch)).length
+    await drain(
+      runLoop({
+        sessionId: branch,
+        log: h.log,
+        lowering: DRY
+          ? dryLowering(bound.lowering, (req) => void (SHOW && showRequest(req)), h.sizes)
+          : bound.lowering,
+        model: bound.model,
+        systemPrompt: REVIEWER_SYSTEM,
+        maxTurns: 1,
+      }),
+    )
+    const added = (await eventsOf(h.log, branch)).slice(before)
+    const answer = finalTextOf(added)
+    const flagged = STACK_BELOW.test(answer)
+    const confused = NO_CONTEXT.test(answer)
+    return {
+      pass: flagged && !confused,
+      usage: usageOf(added),
+      sizes: h.sizes,
+      detail: `指出叠加低于口径=${flagged} 说缺上下文=${confused}；答："${flat(answer, 260)}"`,
     }
   }
 }
@@ -541,6 +662,8 @@ await runCells(
     D1: cellD("D1"),
     D2: cellD("D2"),
     D3: cellD("D3"),
+    R1: cellR1(),
+    R4: cellR4(),
   },
   CELLS,
 )

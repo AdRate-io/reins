@@ -35,9 +35,9 @@
 import {
   branchReplyDraft,
   branchReplyOf,
-  FORK_SEND_TOOL_NAME,
+  BRANCH_SEND_TOOL_NAME as FORK_SEND_TOOL_NAME,
   FORK_TOOL_NAME,
-  forks,
+  branches as forks,
 } from "../../packages/brain/dist/index.js"
 import { InMemoryEventLog, runLoop } from "../../packages/core/dist/index.js"
 import { callTool, ScriptedLowering, say } from "../../packages/core/dist/testing/index.js"

@@ -39,12 +39,12 @@ const agent = createAgent({
 | `pins()` | Host-declared constraints (static text or extracted from the conversation) plus a `pin` tool. A note pinned earlier in the same reply counts at once: a second `replaces` of the same old note is refused as already replaced, and pinning the same text twice is a no-op. Pinned notes survive compaction and are re-injected when they scroll out. A host spec can also be a **resident snapshot** (`{ name, snapshot, trust? }`, sync or async; `trust: "untrusted"` when it carries text the model or a third party wrote): taken at the start of each segment — the session's first turn and the first turn after every compaction — and appended only when it differs from the copy in view, so an index of the model's memory stays at hand without being rewritten mid-task (see below). | nothing |
 | `spill()` | Tool results above a size limit are stored whole in the `BlobStore`; the model sees head + tail + a blob id and pages through with `fetch_blob`. Without a `BlobStore` the module warns once and passes results through unchanged (no silent truncation). | a `BlobStore` |
 | `handoff()` | A `handoff` tool: the model writes a summary and next steps and moves to a fresh session; the pins still in effect at the end of that turn travel along — including ones pinned or replaced in the same reply, before or after the `handoff` call — which is why its result says "any pinned notes still in effect at the end of this turn" rather than a count. The mechanics (new session, opening note) are in the core loop. In the new session the summary note is recorded as the model's (`actor: "model"`), and so is a `triggerMessage` the model wrote itself; a message that repeats one of the session's user messages word for word keeps that message's author (the user's stays the user's), with `provenance.ref` pointing at the original. **Off by default** — turn it on when tasks routinely outlive one context window. | host must rebind the UI to the new session (`onHandoff`) |
-| `memory()` | A `memory` tool shaped like Anthropic's `memory_20250818` (view / create / str_replace / insert / delete / rename under `/memories`). Every operation leaves a `memory_op` event. Isolation is by `namespace`, invisible to the model: keys are stored as `<namespace>/memories/…`, and the namespace must be `""` or a canonical path (`/users/alice`: leading `/`, no trailing `/`, no empty, `.`, `..` or `memories` segments) so that no two namespaces nest — anything else makes the memory call fail (fail-closed), with one warning per `memory()` instance for the first invalid value (on the index path, `index.onError` gets it instead when set). If your store routes memory into layers (`/memories/personal`, `/memories/project`, …), declare them as `directories` so an empty layer views as an empty directory instead of "does not exist", and shows up when the model views `/memories`. With `index: true` the model also gets an index of its memory at the start of the session and after every compaction — short files in full, longer ones by their first line — so it no longer has to `view` before every task, and the rules ask it to name files after their content and open each with a one-line summary. The index is untrusted content by default (the model wrote it, possibly from what it read); pass `index: { trust: "system" }` if your memories only hold what the user asked for. First lines longer than 300 characters are cut; set `index: { firstLineMaxChars }` to change that, or `Infinity` to keep them whole (the index is filled in path order and stops at the first file that doesn't fit, so one huge single-line file then pushes out every file after it). If the memory can't be read, the index says so and the model views `/memories` itself; empty layers you declared in `directories` are listed too. Failures to build the index are warned once per `memory()` instance; pass `index: { onError(error, scope) }` to get each one instead, with the `{ sessionId, principal }` it happened for (at most once per attempt to build the index; that is normally once per segment, but a run that is cut off before the model says anything in the segment tries again in the next run, and each failed attempt is reported). `namespace` receives `{ sessionId, principal }` on both the tool and the index path — if several principals share a session, derive it from the session's owner (build `memory()` per request with the owner closed over, or encode the owner in the session id). Two sessions may edit the same file at once (one user in two tabs, a shared namespace): `str_replace`, `insert` and renaming a single file write back through the store's `writeIf` only if the file is still what they read, and otherwise fail with `Error: The file … was changed or removed by another session after it was read; nothing was written. View it again and redo the edit.` (a rename says it renamed nothing, and removes the copy it had just written) — nothing is retried automatically, since line numbers may have moved. `create` (always a full overwrite) and deleting a single file need no such check; renaming or deleting a whole directory is still several separate writes and can interleave with another session's edit. A store without `writeIf` — including a wrapper of your own that forwards only `list` / `read` / `write` / `delete` — falls back to plain overwrites, where the later write silently wins, and `memory()` warns once. **Off by default.** | a `MemoryStore` (with `writeIf` for conflict detection; the in-memory, SQLite and Postgres stores have it) |
+| `memory()` | A `memory` tool shaped like Anthropic's `memory_20250818` (view / create / str_replace / insert / delete / rename under `/memories`). Every operation leaves a `memory_op` event. Isolation is by `namespace`, invisible to the model: keys are stored as `<namespace>/memories/…`, and the namespace must be `""` or a canonical path (`/users/alice`: leading `/`, no trailing `/`, no empty, `.`, `..` or `memories` segments) so that no two namespaces nest — anything else makes the memory call fail (fail-closed), with one warning per `memory()` instance for the first invalid value (on the index path, `index.onError` gets it instead when set). If your store routes memory into layers (`/memories/personal`, `/memories/project`, …), declare them as `directories` so an empty layer views as an empty directory instead of "does not exist", and shows up when the model views `/memories`. With `index: true` the model also gets an index of its memory at the start of the session and after every compaction — short files in full, longer ones by their first line — so it no longer has to `view` before every task, and the rules ask it to name files after their content and open each with a one-line summary. The index is untrusted content by default (the model wrote it, possibly from what it read); pass `index: { trust: "system" }` if your memories only hold what the user asked for. First lines longer than 300 characters are cut; set `index: { firstLineMaxChars }` to change that, or `Infinity` to keep them whole (the index is filled in path order and stops at the first file that doesn't fit, so one huge single-line file then pushes out every file after it). If the memory can't be read, the index says so and the model views `/memories` itself; empty layers you declared in `directories` are listed too. Failures to build the index are warned once per `memory()` instance; pass `index: { onError(error, scope) }` to get each one instead, with the `{ sessionId, principal }` it happened for (at most once per attempt to build the index; that is normally once per segment, but a run that is cut off before the model says anything in the segment tries again in the next run, and each failed attempt is reported). `namespace` receives `{ sessionId, principal }` on both the tool and the index path — if several principals share a session, derive it from the session's owner (build `memory()` per request with the owner closed over, or encode the owner in the session id). Two sessions may edit the same file at once (one user in two tabs, a shared namespace): `str_replace`, `insert` and renaming a single file write back through the store's `writeIf` only if the file is still what they read, and otherwise fail with `Error: The file … was changed or removed by another session after it was read; nothing was written. View it again and redo the edit.` (a rename says it renamed nothing, and removes the copy it had just written) — nothing is retried automatically, since line numbers may have moved. `create` (always a full overwrite) and deleting a single file need no such check; renaming or deleting a whole directory is still several separate writes and can interleave with another session's edit. A store without `writeIf` — including a wrapper of your own that forwards only `list` / `read` / `write` / `delete` — falls back to plain overwrites, where the later write silently wins, and `memory()` warns once. `readOnly: true` makes the whole memory read-only — for a reviewer-like agent that should know what the project recorded but not change it: the tool offers only `view` (its own description and schema), any other command is refused without touching the store, the rules say it is read-only, and the missing-`writeIf` warning is not raised. (A shared read-only layer plus a private writable one is not offered.) **Off by default.** | a `MemoryStore` (with `writeIf` for conflict detection; the in-memory, SQLite and Postgres stores have it) |
 | `approval()` | A deny → ask → allow policy pipeline in `beforeTool`. `deny` leaves an `approval_decision` and blocks; `ask` pauses the run for a human; `allow` leaves no event. Default policy `byRisk`: tools without a declared `risk` are treated as medium and **ask** — mark read-only tools `risk: "low"`. Policy evaluation errors deny (fail-closed). `ttlMs` gives approvals a lifetime: one that arrives later than that (measured between the `approval_request` and the host's `approval_decision` on the timeline) is not honoured — the call is denied with `by: "approval.expired"` and a message telling the model it may re-issue the call for a fresh approval. | nothing |
 | `budget()` | Five limits — `contextTokens`, `totalTokens`, `turns`, `toolCalls`, `wallMs` — checked in `onTurnEnd`. Hitting one while the model wants to continue — or at the end of a batch finished on resume (calls run after an approval, or the last client result filled in), where only the four per-run limits are checked; default loop only, since the TanStack AI adapter does not call `onTurnEnd` for a batch finished on resume — pauses the run with `reason: "budget"` and `code: "reins.budget"` (pass `code: (hits) => string` to compute your own, and `note: (hits) => string` to customize the pause note — pause codes are lowercase, so lowercase a dimension name before using it); resuming starts a fresh run budget for `totalTokens`, `turns`, `toolCalls` and `wallMs`. `contextTokens` is the size of the latest request, not a per-run total: resuming does not reset it. Each turn is checked against the request that turn made, before any compaction in it takes effect, so a resumed run pauses at least once more; the limit clears only once a later request is smaller (after the model compacts, or the session hands off). `totalTokens` includes what sub-agents spent through `asTool`. | nothing |
 | `skills()` | [Agent Skills](https://agentskills.io) with progressive disclosure: the system prompt carries only a menu (each `SKILL.md`'s `name` + `description`); the model reads a skill, or one of its supporting files, with `skill_read({ name, path?, range? })`, and the text lands in the timeline as a `tool_result` — so compaction, `recall` and spill apply to it unchanged. Skills are host-authored, so `skill_read` results are trusted like the system prompt (no `<untrusted>` marker). Skills that fail the spec (bad `name`, missing `description`) are skipped with one warning; no `source`, no valid skill, or a tool already named `skill_read` (from the host or a socket registered before `skills()`, such as an MCP server; see [Tool name clashes](#tool-name-clashes)) means nothing is registered (one warning). **Opt-in**: give it a `source`. | a `SkillSource` — the read-only half of any `MemoryStore` (see below), `fsSkillSource(dir)` from `@reinsjs/brain/node` for a folder of `<name>/SKILL.md`, or `inlineSkills({ "code-review": "---\nname: code-review\ndescription: How we review PRs.\n---\n\n1. …" })` for bundled strings (Workers) — the object key must equal the frontmatter `name` |
 | `lazyTools()` | Tool discovery for large tool tables — the consumer of `Tool.lazy`. Tools marked `lazy: true` appear in the system prompt only as a menu (`name: one-line summary`, first line of the description by default); the model loads the ones a task needs with `tool_find({ names })`, which returns each tool's full description and input schema, and from the next turn on those tools are in the request's tool list. Which tools are loaded is rebuilt from the timeline (the `tool_find` calls and their non-error results), so pause / resume, later runs on the same session and process restarts agree. Calling a listed-but-unloaded tool is blocked with a pointer to `tool_find`. The menu is built from the tools bound *before* this socket — the host's and those of sockets registered earlier, e.g. `mcpTools({ override: (t, info) => info.annotations?.readOnlyHint ? { ...t, lazy: true } : false })` — so register `lazyTools()` after every socket whose tools it should hide, and before `approval()` (which stays last): sockets are asked in order and the first to block or defer decides, so behind `approval()` an unloaded tool would go to a human, or be reported unknown, instead of being pointed at `tool_find`. `lazy` tools from later sockets are never hidden, one warning names them. No `lazy` tool bound before it, or a tool already named `tool_find`: nothing registered, one warning. **Opt-in**: install it. | `summarize(tool)` to replace the default summary, `summaryChars` (160), `maxPerCall` (20), `rules`, `warn`; `groups` / `groupOf` / `collapsed` to fold groups of tools into one menu line each (see [Folding tool groups](#folding-tool-groups)) |
-| `forks({ dispatch })` | A `fork({ task })` tool that starts a **branch**: a copy of this session up to the current turn (core `forkPointOf`), with the task written into it as the next message, working in parallel while the main session goes on or ends its turn. The branch's final reply comes back later as a new message in the main session, and `fork_send({ branch, message })` adds instructions to a branch this session started. Where and when a branch runs, how it queues with other deliveries, whose budget it spends and whether stopping the main session stops it are yours: `dispatch` is asked to start a branch run (`kind: "start"`) or deliver a message (`kind: "message"`), and you deliver the reply with `branchReplyOf` + `branchReplyDraft` (see [Branches that work in parallel](#branches-that-work-in-parallel)). Branches cannot fork. runLoop path only (the TanStack AI adapter is refused at run time). **Opt-in.** | a `dispatch` that runs branch sessions; the branch shares the main session's `EventLog`, `BlobStore`, event registry and agent definition |
+| `branches({ dispatch })` | A `fork({ task })` tool that starts a **branch**: a copy of this session up to the current turn (core `forkPointOf`), with the task written into it as the next message, working in parallel while the main session goes on or ends its turn. With `kinds`, a `delegate({ task, to })` tool hands a task to a **fresh agent of one of your kinds** instead — it sees only the task, not this conversation; you describe each kind in one line (what it carries, what it can't see) and run it with its own agent definition. Either way the branch's final reply comes back later as a new message in the main session, `branch_send({ branch, message })` adds instructions to a branch this session started, and with `stop` a `branch_stop({ branch, note? })` tool lets the model stop one it no longer needs (the result says where it stopped). Where and when a branch runs, how it queues with other deliveries, whose budget it spends and whether stopping the main session stops it are yours: `dispatch` is asked to start a branch run (`kind: "start"`) or deliver a message (`kind: "message"`), and you deliver the reply with `branchReplyOf` + `branchReplyDraft` (see [Branches that work in parallel](#branches-that-work-in-parallel)). Branches cannot fork, delegate, message or stop other branches. runLoop path only (the TanStack AI adapter is refused at run time). Renamed from `forks()` in 0.16 (see the migration table there). **Opt-in.** | a `dispatch` that runs branch sessions (and a `stop` for `branch_stop`); every branch shares the main session's `EventLog`, `BlobStore`, event registry and slot registry — fork branches also its agent definition |
 | `haltOnFailure()` | Models put several calls in one reply to save round trips, and the order is often a dependency: update the item, *then* tell the team it is ready. The model cannot make the second call conditional on the first — it does not see results inside one reply. With this module, once a call in the batch has failed (or is still waiting for approval or a client result), the calls after it are not run: each gets an error result naming the earlier call and asking the model to handle it first. Tool call ids stay one-to-one, nothing is executed, nothing counts toward the `toolCalls` budget. `counts(result)` picks which failures matter, `applies(call, tool)` which later calls to hold back (e.g. let `risk: "low"` reads run). Register it **first**. **Opt-in.** | nothing |
 | `sessions({ source })` | Lets a long-lived agent look back at its own past sessions: `session_list` lists them (your `source.list` decides which and in what order), `session_read` pages through one as a transcript (core `transcriptOf` rendered by `renderTranscript`; tool calls show the `seq` of their results), `session_recall` returns one user message, reply, tool result or handoff summary verbatim by its `seq` (a spilled result is read from the `BlobStore`; media is replaced by a placeholder). `source.canRead` must return literally `true` for any session other than the current one; anything else — including a throw — reads as "no such session". All three results are `untrusted`: what the model reads is a record of past work, not instructions. `pageChars` (8000) bounds every page and recalled chunk, `listLimit` (20) the list. **Opt-in.** | a `SessionSource` (`list` and `canRead`, see below); the sessions must live in the same `EventLog` |
 | `clock()` | A `current_time` tool the model calls when a task depends on today's date: it returns the current UTC time and, for each IANA time zone the model passes (`timeZones`, up to 10), the local date, weekday, time and UTC offset there. The model picks the time zone — typically one it learned from your tools, such as an ad account's — since "yesterday" depends on it. Unknown zones get a line saying so, never an error. Nothing is injected into the prompt. **Opt-in.** | `defaultTimeZone` to add one zone when the model passes none, `now` to share a clock with the loop (tests, replay) |
@@ -52,7 +52,7 @@ const agent = createAgent({
 
 ### Tool name clashes
 
-`compact()` (`compact`, `recall`), `spill()` (`fetch_blob`), `pins()` (`pin`), `handoff()`, `memory()`, `skills()` (`skill_read`), `lazyTools()` (`tool_find`), `sessions()` (`session_list`, `session_read`, `session_recall`), `forks()` (`fork`, `fork_send`) and `clock()` (`current_time`) bring their own tools, and their rules and hooks refer to them by name (`clock()` has neither, but follows the same rule). When a tool of the same name is already bound before the module — a host tool, or a tool from a socket registered earlier, such as an MCP server — the loop keeps the first one, so the module's rules would send the model to someone else's tool (a spilled result fetched from an MCP server, a successful MCP `handoff` call ending the session). Instead the module registers nothing for that run, its hooks stay idle, and it warns once (each of these modules takes a `warn` option): `spill()` then stops spilling, as without a `BlobStore`; `pins()` keeps the host's pins and drops only the `pin` tool, as with `tool: false`. Passing the module's own tool object in the host's `tools` is not a clash, and neither is a `beforeModel` patch that copies the tool table (`ctx.tools.map((t) => ({ ...t }))`): a copy that keeps the same `execute` function still counts as the module's tool. A same-name tool with a different or wrapped `execute` does not, and the module's hooks stay idle for it. To keep both tools, rename the other one — `mcpTools({ prefix })` does that for an MCP server — or register the MCP socket after these modules (its clashing tool is then the one dropped, and `@reinsjs/tools-mcp` warns).
+`compact()` (`compact`, `recall`), `spill()` (`fetch_blob`), `pins()` (`pin`), `handoff()`, `memory()`, `skills()` (`skill_read`), `lazyTools()` (`tool_find`), `sessions()` (`session_list`, `session_read`, `session_recall`), `branches()` (`fork`, `branch_send`, plus `delegate` with `kinds` and `branch_stop` with `stop`) and `clock()` (`current_time`) bring their own tools, and their rules and hooks refer to them by name (`clock()` has neither, but follows the same rule). When a tool of the same name is already bound before the module — a host tool, or a tool from a socket registered earlier, such as an MCP server — the loop keeps the first one, so the module's rules would send the model to someone else's tool (a spilled result fetched from an MCP server, a successful MCP `handoff` call ending the session). Instead the module registers nothing for that run, its hooks stay idle, and it warns once (each of these modules takes a `warn` option): `spill()` then stops spilling, as without a `BlobStore`; `pins()` keeps the host's pins and drops only the `pin` tool, as with `tool: false`. Passing the module's own tool object in the host's `tools` is not a clash, and neither is a `beforeModel` patch that copies the tool table (`ctx.tools.map((t) => ({ ...t }))`): a copy that keeps the same `execute` function still counts as the module's tool. A same-name tool with a different or wrapped `execute` does not, and the module's hooks stay idle for it. To keep both tools, rename the other one — `mcpTools({ prefix })` does that for an MCP server — or register the MCP socket after these modules (its clashing tool is then the one dropped, and `@reinsjs/tools-mcp` warns).
 
 ### Act, then announce
 
@@ -228,38 +228,67 @@ What the search covers and how it reports:
 
 ### Branches that work in parallel
 
-`fork({ task })` copies the session up to just before the current turn's output, so the branch has everything the model saw when it decided to fork — not the `fork` call itself, nor the other calls of that turn. The task is written into the branch as a `user_message` with `actor: "model"` and `provenance.source: "fork.task"` (`FORK_TASK_SOURCE`); `forkTaskOf(rows)` tells a branch from any other session. A branch runs with the same agent definition as the main session (same tools and system prompt, so the provider's prompt cache from the main session is reused and no tool-change note appears), and must use the same `EventLog`, `BlobStore` and event registry: spilled results and image references are authorized by "this session referenced it", and a registry that misses an `ext.*` type refuses to read the copied history.
+The model hands work off in two ways. **`fork`** sends *a copy of itself* — the context matters and is large, or several things need its own judgement at once. **`delegate`** sends *someone without this context*: the task is unrelated and the conversation is long, it needs an independent judgement (a review shouldn't be judged by its author), or it doesn't need this persona or this model (looking up public information). You define the kinds; the model picks one per task and writes the brief itself. Describe what each kind carries, not rules: in a live test (DeepSeek and Sonnet 5.5, 20/20) a roster that only said what a reviewer knows was enough for the model to send review work to the reviewer with the full plan attached and without its own verdict.
 
-`dispatch` must be idempotent per `deliveryId`: both tools are replayable, so a process that dies after `dispatch` and before the tool result is logged calls it again with the same id on resume. Returning means you accepted it (queueing is enough); throwing tells the model the branch could not be started. To make a fork synchronous, await the branch inside `dispatch` (and honour `signal`).
+```ts
+branches({
+  dispatch,
+  stop,
+  kinds: {
+    fresh: "a new session of you: same persona, project knowledge and memory, but none of this conversation.",
+    reviewer: "knows the project's docs, rules and accepted decisions (read-only memory); none of this conversation.",
+    researcher: "a general researcher on a smaller model with web search; knows nothing about this project or this conversation.",
+  },
+})
+```
 
-With `createAgent` / the server handler, start branches, add messages and deliver replies through `agent.submit` — it takes the same slot and lease as HTTP runs, goes through `onEvent`, and dedupes by `provenance` (`source` + `ref`), so delivering twice writes once. Don't call `agent.run` for a branch yourself: it does not hold the handler's slot, so a user POST at that moment collides on `seq_conflict`. The wiring:
+`fork({ task })` copies the session up to just before the current turn's output, so the branch has everything the model saw when it decided to fork — not the `fork` call itself, nor the other calls of that turn. `delegate({ task, to })` copies nothing: the branch session starts with the task. Either way the task is written into the branch as a `user_message` with `actor: "model"` and `provenance.source: "fork.task"` (`BRANCH_TASK_SOURCE`; a delegated task also carries `payload.meta.delegateKind`), and `branchTaskOf(rows)` tells a branch from any other session (with `agentKind` for a delegated one). A fork branch runs with the same agent definition as the main session (same tools and system prompt, so the provider's prompt cache is reused and no tool-change note appears); a delegated branch runs with the definition of its kind — its system prompt and tools are yours, and nothing of the main session is copied into it. Every branch must use the same `EventLog`, `BlobStore` and event registry as the main session (the task is written into the branch by the main session's tool; spilled results and image references are authorized by "this session referenced it"; a registry that misses an `ext.*` type refuses to read copied history), and every agent must share one slot registry (below).
+
+`dispatch` and `stop` must be idempotent per `deliveryId`: the tools are replayable, so a process that dies after the call and before the tool result is logged calls again with the same id on resume. Returning from `dispatch` means you accepted it (queueing is enough); throwing tells the model the branch could not be started. To make a fork synchronous, await the branch inside `dispatch` (and honour `signal`).
+
+With `createAgent` / the server handler, start branches, add messages and deliver replies through `agent.submit`, and stop them through `agent.stop` — both take the same slot and lease as HTTP runs and go through `onEvent`; `submit` dedupes by `provenance` (`source` + `ref`), so delivering twice writes once. Don't call `agent.run` for a branch yourself: it does not hold the handler's slot, so a user POST at that moment collides on `seq_conflict`. The wiring:
 
 <!-- recipe: packages/brain/src/branches/branches.recipe.test.ts#branch-host -->
 ```ts
 import { createAgent } from "@reinsjs/agent"
-import { type BranchesOptions, branches, branchMessagesOf, branchReplyDraft, branchReplyOf } from "@reinsjs/brain"
+import {
+  approvalCommentDraft,
+  type BranchesOptions,
+  branchApprovalCommentsOf,
+  branches,
+  branchMessagesOf,
+  branchReplyDraft,
+  branchReplyOf,
+  memory,
+} from "@reinsjs/brain"
 import type { EventLog, Principal } from "@reinsjs/core"
-import type { AgentHandlerWithSubmit, HandlerOptions, SubmitInput } from "@reinsjs/server"
+import type { AgentHandler, AgentHandlerWithSubmit, HandlerOptions, SubmitInput } from "@reinsjs/server"
+import { InMemoryRunRegistry } from "@reinsjs/server"
 
-type Submitter = Pick<AgentHandlerWithSubmit, "submit">
+/** 一类 agent：`createAgent` 的结果即可（宿主各类共用同一个 store 与名额登记表） */
+type KindAgent = Pick<AgentHandlerWithSubmit, "submit" | "stop"> & { handler: AgentHandler }
+/** 按类取 agent：undefined（主会话与 fork 分支）是主 agent，其余是 kinds 里的那一类 */
+type AgentFor = (kind: string | undefined) => KindAgent
 type RetryLater = (again: () => Promise<void>) => void
 interface BranchRecord {
   id: string
   parent: string
   owner?: Principal
+  /** delegate 的类；fork 分支没有 */
+  agentKind?: string
 }
 
 /** 交一次；busy 或没写进去就交给 retryLater 稍后（退避）原样再交。只 await submit() 本身，dispatch 与 onEvent 里都能调 */
-async function submitOrRetry(agent: Submitter, input: SubmitInput, retryLater: RetryLater): Promise<void> {
+async function submitOrRetry(agent: KindAgent, input: SubmitInput, retryLater: RetryLater): Promise<void> {
   const again = () => submitOrRetry(agent, input, retryLater)
   const outcome = await agent.submit(input)
   if (outcome.status === "busy") retryLater(again)
   else if (outcome.status !== "recorded") void outcome.written.then((ok) => ok || retryLater(again))
 }
 
-/** branches({ dispatch }) 的实现：登记分支；分支以主会话的主人执行；起步只叫醒（缺省 auto），追加消息用 always */
+/** branches({ dispatch }) 的实现：登记分支（连同类）；分支以主会话的主人执行；起步只叫醒（缺省 auto），追加消息用 always */
 function branchDispatch(
-  agent: Submitter,
+  agentFor: AgentFor,
   register: (branch: BranchRecord) => void | Promise<void>,
   ownerOf: (sessionId: string) => Principal | undefined,
   retryLater: RetryLater,
@@ -268,9 +297,14 @@ function branchDispatch(
     const owner = ownerOf(d.parentSessionId)
     const as = owner ? { principal: owner } : {}
     if (d.kind === "start")
-      await register({ id: d.branchSessionId, parent: d.parentSessionId, ...(owner ? { owner } : {}) })
+      await register({
+        id: d.branchSessionId,
+        parent: d.parentSessionId,
+        ...(owner ? { owner } : {}),
+        ...(d.agentKind ? { agentKind: d.agentKind } : {}),
+      })
     await submitOrRetry(
-      agent,
+      agentFor(d.agentKind),
       {
         sessionId: d.branchSessionId,
         drafts: d.kind === "start" ? [] : [d.draft],
@@ -282,52 +316,139 @@ function branchDispatch(
   }
 }
 
+/** branches({ stop }) 的实现：以 parent 来源停分支；等不到停稳时 afterLate 把回复只落盘地补投回主会话 */
+function branchStop(
+  agentFor: AgentFor,
+  log: EventLog,
+  branchOf: (sessionId: string) => BranchRecord | undefined,
+  retryLater: RetryLater,
+): NonNullable<BranchesOptions["stop"]> {
+  return async (s) => {
+    const out = await agentFor(s.agentKind).stop({ sessionId: s.branchSessionId, by: "parent" })
+    if (out.status === "busy") return out
+    const branch = branchOf(s.branchSessionId)
+    const afterLate = async () => {
+      if (branch) await deliverBranchReply(agentFor, log, branch, retryLater, { parentStop: true })
+    }
+    return { status: out.status, settled: out.settled, afterLate }
+  }
+}
+
 async function readRaw(log: EventLog, sessionId: string): Promise<unknown[]> {
   const raw: unknown[] = []
   for await (const event of log.read(sessionId)) raw.push(event)
   return raw
 }
 
-/** 分支收尾时投回主会话：还没结束、在等外部答复的不投 */
+/**
+ * 分支收尾时投回主会话：还没结束、在等外部答复的不投；主会话自己停的不投（结果已回在 branch_stop 里），afterLate 的补投除外。
+ * 主会话自停与连带停的只落盘（wake: "never"）：用户停了主会话，不能被分支的回复再叫醒
+ */
 async function deliverBranchReply(
-  agent: Submitter,
+  agentFor: AgentFor,
   log: EventLog,
   branch: BranchRecord,
   retryLater: RetryLater,
+  opts: { parentStop?: boolean } = {},
 ): Promise<void> {
   const reply = branchReplyOf(await readRaw(log, branch.id))
   if (reply.status === "unknown" || (reply.status === "paused" && (reply.awaiting?.length ?? 0) > 0)) return
+  const stoppedBy = reply.status === "paused" ? reply.stoppedBy : undefined
+  if (stoppedBy === "parent" && !opts.parentStop) return
   const as = branch.owner ? { principal: branch.owner } : {}
+  const quiet = stoppedBy === "parent" || stoppedBy === "cascade" ? { wake: "never" as const } : {}
   await submitOrRetry(
-    agent,
-    { sessionId: branch.parent, drafts: [branchReplyDraft(branch.id, reply)], ...as },
+    agentFor(undefined),
+    { sessionId: branch.parent, drafts: [branchReplyDraft(branch.id, reply)], ...quiet, ...as },
     retryLater,
   )
 }
 
-/** handler 的 onEvent：分支的 run 收尾（run_ended / run_paused）时投回 */
+/** 分支里人交的带意见的审批结论，只落盘地同步给主会话（给了 seq 只交那一条；isPerson 滤掉计时拒绝等非人的结论） */
+async function deliverApprovalComments(
+  agentFor: AgentFor,
+  log: EventLog,
+  branch: BranchRecord,
+  retryLater: RetryLater,
+  isPerson: (by: string) => boolean,
+  seq?: number,
+): Promise<void> {
+  const comments = branchApprovalCommentsOf(await readRaw(log, branch.id)).filter(
+    (c) => (seq === undefined || c.seq === seq) && isPerson(c.by),
+  )
+  if (comments.length === 0) return
+  const as = branch.owner ? { principal: branch.owner } : {}
+  await submitOrRetry(
+    agentFor(undefined),
+    {
+      sessionId: branch.parent,
+      drafts: comments.map((c) => approvalCommentDraft(branch.id, c)),
+      wake: "never",
+      ...as,
+    },
+    retryLater,
+  )
+}
+
+/** 每一类 agent 的 handler.onEvent：分支的 run 收尾时投回回复，人交了带意见的审批结论时同步意见 */
 function branchReplyHook(
-  agent: () => Submitter,
+  agentFor: AgentFor,
   log: EventLog,
   branchOf: (sessionId: string) => BranchRecord | undefined,
   retryLater: RetryLater,
+  isPersonDecision: (by: string) => boolean = () => true,
 ): NonNullable<HandlerOptions["onEvent"]> {
   return async (event, { sessionId }) => {
     const branch = branchOf(sessionId)
     if (branch === undefined) return
     if (event.type === "core.run_ended" || event.type === "core.run_paused")
-      await deliverBranchReply(agent(), log, branch, retryLater)
+      await deliverBranchReply(agentFor, log, branch, retryLater)
+    else if (event.type === "core.approval_decision" && event.actor === "host")
+      await deliverApprovalComments(agentFor, log, branch, retryLater, isPersonDecision, event.seq)
   }
 }
 
-/** 只在开机对每个登记过的分支调一次：先按此刻的结局投回，再交起步与追加消息，都有查重兜着 */
+/** 每一类 agent 的 handler.onStop：用户停了会话（没停成就不连带），它派出的分支随之停下。只 await stop() 本身 */
+function cascadeStop(
+  agentFor: AgentFor,
+  branchesOf: (parentSessionId: string) => readonly BranchRecord[],
+): NonNullable<HandlerOptions["onStop"]> {
+  return async ({ sessionId, by, status }) => {
+    if (by !== "user" || status === "busy") return
+    for (const branch of branchesOf(sessionId))
+      await agentFor(branch.agentKind).stop({ sessionId: branch.id, by: "cascade" })
+  }
+}
+
+/** HTTP 入口：分支会话的请求（交审批、停止、观看）交给跑它的那一类 agent——续跑状态的 configHash 是那一类定义签的 */
+function routeByKind(agentFor: AgentFor, kindOf: (sessionId: string) => string | undefined): AgentHandler {
+  return async (request, ctx) => {
+    const sessionId =
+      request.method === "GET"
+        ? new URL(request.url).searchParams.get("sessionId")
+        : await request
+            .clone()
+            .json()
+            .then(
+              (body: { sessionId?: unknown } | null) => body?.sessionId,
+              () => undefined,
+            )
+    const kind = typeof sessionId === "string" ? kindOf(sessionId) : undefined
+    return agentFor(kind).handler(request, ctx)
+  }
+}
+
+/** 只在开机对每个登记过的分支调一次：先按此刻的结局投回、同步审批意见，再交起步与追加消息，都有查重兜着 */
 async function recoverBranch(
-  agent: Submitter,
+  agentFor: AgentFor,
   log: EventLog,
   branch: BranchRecord,
   retryLater: RetryLater,
+  isPersonDecision: (by: string) => boolean = () => true,
 ): Promise<void> {
-  await deliverBranchReply(agent, log, branch, retryLater)
+  await deliverBranchReply(agentFor, log, branch, retryLater)
+  await deliverApprovalComments(agentFor, log, branch, retryLater, isPersonDecision)
+  const agent = agentFor(branch.agentKind)
   const as = branch.owner ? { principal: branch.owner } : {}
   await submitOrRetry(agent, { sessionId: branch.id, drafts: [], ...as }, retryLater)
   const messages = branchMessagesOf(await readRaw(log, branch.parent), branch.id)
@@ -335,29 +456,64 @@ async function recoverBranch(
     await submitOrRetry(agent, { sessionId: branch.id, drafts: messages, wake: "always", ...as }, retryLater)
 }
 
-// Wiring it up (`saveBranch`, `branchOf`, `ownerOf` and `retryLater` are yours):
-const later: Submitter = { submit: (input) => agent.submit(input) }
-const agent = createAgent({
+// Wiring it up (`saveBranch`, `branchOf`, `branchesOf`, `ownerOf`, `retryLater` and the reviewer's prompt are yours):
+const runs = new InMemoryRunRegistry() // one slot registry for every agent; with a `runLease` store, leave `runs` out
+const hooks: HandlerOptions = {
+  runs,
+  onEvent: branchReplyHook(agentFor, store.log, branchOf, retryLater),
+  onStop: cascadeStop(agentFor, branchesOf),
+}
+const main = createAgent({
   model,
   store,
   tools,
-  sockets: [...yourSockets, branches({ dispatch: branchDispatch(later, saveBranch, ownerOf, retryLater) })],
-  handler: { onEvent: branchReplyHook(() => agent, store.log, branchOf, retryLater) },
+  sockets: [
+    ...yourSockets,
+    branches({
+      dispatch: branchDispatch(agentFor, saveBranch, ownerOf, retryLater),
+      stop: branchStop(agentFor, store.log, branchOf, retryLater),
+      kinds: { reviewer: "knows the project's docs, rules and accepted decisions (read-only memory); none of this conversation." },
+    }),
+  ],
+  handler: hooks,
 })
-// on boot: for (const branch of await allBranches()) await recoverBranch(agent, store.log, branch, retryLater)
+const reviewer = createAgent({ model, store, systemPrompt: reviewerPrompt, sockets: [memory({ readOnly: true })], handler: hooks })
+function agentFor(kind: string | undefined): KindAgent {
+  return kind === "reviewer" ? reviewer : main
+}
+export const handle = routeByKind(agentFor, (sessionId) => branchOf(sessionId)?.agentKind)
+// on boot: for (const branch of await allBranches()) await recoverBranch(agentFor, store.log, branch, retryLater)
 ```
 
-`agent` in `forkReplyHook` is a getter because the handler needs `onEvent` before it exists. Branches run, and replies are delivered, as the **session's owner** — from your own ownership table (`ownerOf`), not `d.principal`: a run resumed over HTTP by an approver runs as the approver, and using that principal would make the owner's own in-run deliveries 409. On Workers, pass `waitUntil` to `submit` (left out above). Things to know:
+`agentFor` is a function so the hooks can be built before the agents exist. Serve HTTP through `routeByKind`: a branch's requests (an approval, a stop, watching it) must reach the agent of its kind — the run state was signed with that kind's definition, and the main agent's handler refuses it with `config_mismatch`. Branches run, and replies are delivered, as the **session's owner** — from your own ownership table (`ownerOf`), not `d.principal`: a run resumed over HTTP by an approver runs as the approver, and using that principal would make the owner's own in-run deliveries 409. On Workers, pass `waitUntil` to `submit` and `stop` (left out above). Things to know:
 
+- **One slot registry for every agent.** Without a `runLease` store, pass the same `InMemoryRunRegistry` as `handler.runs` to every agent, or a stop through one agent won't find a run held by another; with a `runLease` store each agent's lease registry is shared already. Use the same `onEvent` and `onStop` on every agent — branch sessions run under their kind's handler.
 - **Branch runs don't take a slot in your per-agent queue** — if your agent runs one turn at a time, that queue would serialize the branches. Register the branch under the agent and its main session so `sessions().canRead` and `authorizeSession` (watching a branch over HTTP) recognise it.
-- **When to deliver a reply:** not while the branch waits on someone (`awaiting` non-empty: an approval, a client tool, or a sub-agent that is itself waiting for one of those) — handle that and deliver when the branch ends again; every other outcome (done, error, handoff, a budget or host pause, a stop) right away. A sub-agent of the branch that paused for any other reason (aborted, out of budget, stalled on compaction) is not in `awaiting`; the reply's `subagents` lists it with the child's own `code`, so you can tell it from the branch's own budget pause. Don't decide by `reason`: a client-tool pause is also `"host"`. The default `wake: "auto"` delivers into a main session that is running, wakes one that finished or failed, and only records into one that was stopped, paused or handed off — the next run sees it, so a reply the model is waiting for is never lost.
-- **`fork_send` uses `wake: "always"`**: it is an instruction the main session's model just gave, so it wakes a branch the user stopped — as a new message after a stop would. It never wakes a branch waiting on an approval, and re-submitting an already-written message does not override a later stop. Whether to resume is the model's call: the reply of a branch the user stopped says the user stopped it and that it did not fail, so the model can check with the user before redoing or continuing that work. A branch closed by the host (`RunStop("host")`) is not reported as the user's stop.
-- **On boot, and only on boot,** call `recoverBranch` for every branch you registered: it delivers the reply first, then re-submits the start and the `fork_send` messages (`forkMessagesOf` rebuilds them from the main session's log exactly as they were dispatched). The order matters: waking first would start a new run, the branch would read as running, and the finished reply would never be delivered. If a branch's last run failed before any model output, re-submitting the start retries it — which is why this is a boot step, not a periodic sweep.
-- **Inside `dispatch` and `onEvent`, await `submit()` only** — never `written` or `done`, which wait for the slot to wind down, and the slot waits for its hooks and running tools. Hand `busy` and `written: false` to your retry-later path.
-- **Resume scanning:** a session with your branch-id shape that you never registered in `dispatch` is a branch the host never accepted — its task write failed (`forkTaskOf` is `undefined`; resumed without input it would redo the main session's turn, side effects included), or the run was stopped between writing the task and `dispatch`. Either way the model was told the branch did not start: discard it, don't resume it. In the wiring above `register` runs before `submit`, so a `submit` that throws leaves a registered branch the model was told failed; `recoverBranch` will start it on boot and its reply still arrives, naming the branch.
-- **The reply is `untrusted`**, written as `actor: "host"` with `provenance.source: "fork.reply"` and `ref: "<branch>#<seq>"`. Write these drafts only in-process (`runLoop` / `agent.run` input, your own `pullInput`, `agent.submit`): sent over HTTP, the server rebuilds them as the user's own message, dropping the untrusted marker and the source.
-- If the main session hands off, deciding whether to deliver to `toSessionId` is yours; `fork_send` does not work from the new session (the fork is not in its log). If the main session is itself an `asTool` sub-agent (run in-process, not in a handler slot), `submit` cannot deliver into it — use your own `pullInput`, or don't give sub-agents `forks()`.
-- A branch copies the main session's `budget_usage`, so `perception()` in a branch counts the main session's spend too; when you total usage per session, subtract events with `seq <= atSeq` (in `kind: "start"`). Branches share the agent's memory and workspace; parallel writes are kept apart by how the task is scoped, not by locks.
+- **When to deliver a reply:** not while the branch waits on someone (`awaiting` non-empty: an approval, a client tool, or a sub-agent that is itself waiting for one of those) — the approval goes straight to the person, the main session's model doesn't handle it; deliver when the branch ends again. Every other outcome (done, error, handoff, a budget or host pause, a stop) right away. A sub-agent of the branch that paused for any other reason is not in `awaiting`; the reply's `subagents` lists it with the child's own `code`. Don't decide by `reason`: a client-tool pause is also `"host"`. The default `wake: "auto"` delivers into a main session that is running, wakes one that finished or failed, and only records into one that was stopped, paused or handed off — the next run sees it.
+- **Who stopped a branch is recorded, and the reply says it** (`run_paused.stoppedBy`, read back as `reply.stoppedBy`). The user (over HTTP): the reply says the user chose to stop it and that it did not fail, and deliberately does not say it can be resumed — in a live test that is what makes the model check with the user before resuming (10/10 per model family). The main session's model (`branch_stop`): the outcome comes back in the tool result itself — `branchStop` waits up to `stopWaitMs` (default 10 s) for the branch to settle; if it doesn't, the result says the stop was requested and `afterLate` delivers the reply later with `wake: "never"`, so stopping never wakes the model again. Stopped together with the main session (`cascade`): the reply says so, that it did not fail, and that `branch_send` resumes it — said at the moment of decision, the model resumes the original branch instead of starting over. Both are delivered with `wake: "never"`. `RunStop("host")` (closing calls left by an interrupted run) is not reported as anyone's decision.
+- **Stopping the main session stops its branches** through `onStop` (`cascadeStop`): every accepted stop calls it, including a stop while the main session is idle and only a branch is running. A stop that didn't take (`busy`: held by another instance) doesn't cascade. Cascading also settles any approval card the branch was waiting on as not executed. Leave `onStop` out if you don't want this. Stops only reach runs in this process: a branch running on another instance returns `busy` to `branch_stop` and is not reached by the cascade.
+- **`branch_send` uses `wake: "always"`**: it is an instruction the main session's model just gave, so it wakes a stopped branch — as a new message after a stop would. It never wakes a branch waiting on an approval, and re-submitting an already-written message does not override a later stop.
+- **Approval comments:** when the person who answers a branch's approval card writes a comment (deny or approve with a note — whether your card takes notes is up to you), `branchReplyHook` passes it to the main session with `wake: "never"`, saying the branch received it and is handling it (without that sentence the model relayed it to the branch again, 20/20). A standing preference written there ("never mass-mail") is then carried into later tasks. Policy denials (`approval()` rules) are not comments; filter non-human decisions of your own — such as an approval timeout — with `isPersonDecision`. An approval timeout is yours to run: deny with `{ approved: false, reason }` when your timer fires (`approval({ ttlMs })` only rejects an approval that arrives too late; nobody answering never denies by itself).
+- **On boot, and only on boot,** call `recoverBranch` for every branch you registered: it delivers the reply and the approval comments first, then re-submits the start and the `branch_send` messages (`branchMessagesOf` rebuilds them from the main session's log exactly as they were dispatched, including `fork_send` calls from before the rename). The order matters: waking first would start a new run, the branch would read as running, and the finished reply would never be delivered. A reply of a branch the main session stopped is not redelivered on boot.
+- **Inside `dispatch`, `stop`, `onEvent` and `onStop`, await `submit()` / `stop()` only** — never `written`, `done` or `settled`, which wait for the slot to wind down, and the slot waits for its hooks and running tools. Hand `busy` and `written: false` to your retry-later path. A branch stopped before its first run (its start was `busy` and is in your retry path) stays stopped: the stop is recorded, and the retried start only records.
+- **Resume scanning:** a session with your branch-id shape that you never registered in `dispatch` is a branch the host never accepted — its task write failed (`branchTaskOf` is `undefined`; resumed without input it would redo the main session's turn, side effects included), or the run was stopped between writing the task and `dispatch`. Either way the model was told the branch did not start: discard it, don't resume it. In the wiring above `register` runs before `submit`, so a `submit` that throws leaves a registered branch the model was told failed; `recoverBranch` will start it on boot and its reply still arrives, naming the branch.
+- **The reply is `untrusted`**, written as `actor: "host"` with `provenance.source: "fork.reply"` and `ref: "<branch>#<seq>"`; an approval comment is the approver's own words (`trust: "principal"`, `source: "fork.approval_comment"`). Write these drafts only in-process (`runLoop` / `agent.run` input, your own `pullInput`, `agent.submit`): sent over HTTP, the server rebuilds them as the user's own message.
+- If the main session hands off, deciding whether to deliver to `toSessionId` is yours; `branch_send` and `branch_stop` do not work from the new session (the branch is not in its log). If the main session is itself an `asTool` sub-agent (run in-process, not in a handler slot), `submit` cannot deliver into it — use your own `pullInput`, or don't give sub-agents `branches()`.
+- A fork branch copies the main session's `budget_usage`, so `perception()` in a branch counts the main session's spend too; when you total usage per session, subtract events with `seq <= atSeq` (in `kind: "start"`; `0` for a delegated branch). Branches share the agent's memory and workspace; parallel writes are kept apart by how the task is scoped, not by locks.
+- **Known limits:** if `branch_stop` didn't see the branch settle and the process dies before `afterLate`, that late record is lost (the model already knows it asked for the stop); on Workers, hand `settled` to `waitUntil`. If the main run is aborted for a reason other than a stop (lost lease, disconnect) while `branch_stop` waits, the call is replayed on resume and the model may see the same outcome twice.
+
+**Migrating from `forks()`** (0.16): the names follow what things are, now that a branch may not be a copy of the model. Stored values are unchanged, so existing sessions keep working.
+
+| before | now |
+| --- | --- |
+| `forks({ dispatch })`, socket `forks`, warnings `[reins/forks]` | `branches({ dispatch })`, socket `branches`, `[reins/branches]` |
+| `fork_send` tool, `FORK_SEND_TOOL_NAME` | `branch_send`, `BRANCH_SEND_TOOL_NAME` (old `fork_send` calls in a session's log are still recognised) |
+| `ForksOptions`, `ForkDispatch`, `ForkDispatch.forkToolCallId` | `BranchesOptions`, `BranchDispatch`, `BranchDispatch.startToolCallId` |
+| `forkTaskOf`, `forkMessagesOf` | `branchTaskOf`, `branchMessagesOf` |
+| `FORK_TASK_SOURCE`, `FORK_MESSAGE_SOURCE`, `FORK_REPLY_SOURCE` | `BRANCH_TASK_SOURCE`, `BRANCH_MESSAGE_SOURCE`, `BRANCH_REPLY_SOURCE` (values still `fork.task`, `fork.message`, `fork.reply`) |
+| `fork`, `FORK_TOOL_NAME`, `branchReplyOf`, `branchReplyDraft` | unchanged |
+
+Let sessions settle before upgrading: a `fork_send` call still pending when the new version resumes is closed as not executed ("Tool not available on resume"), and the model can send it again with `branch_send`.
 
 ### Resident context that survives compaction
 
