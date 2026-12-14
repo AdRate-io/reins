@@ -220,6 +220,22 @@ describe("stopNeeded", () => {
   it("error 且落过盘 → true", () => {
     expect(stopNeeded(timeline().toolsBound().user().error().user("1").events, true)).toBe(true)
   })
+
+  it("从没跑过 run、只有未回应的任务（子代理分支首跑前）→ true；有 wake: never 落盘的未回应消息同样 true", () => {
+    expect(stopNeeded(timeline().user().events, false)).toBe(true)
+    expect(stopNeeded(timeline().user("1").user("2").events, false)).toBe(true)
+  })
+
+  it("从没跑过 run 也没有输入 → false；只有不叫醒的 ext 事件 → false", () => {
+    expect(stopNeeded(timeline().events, false)).toBe(false)
+    expect(stopNeeded(timeline().ext("1").events, false)).toBe(false)
+  })
+
+  it("已有结局后有未回应消息、没落过盘：handoff / done / error 都 → false（只收窄到没有 run 标记）", () => {
+    expect(stopNeeded(timeline().toolsBound().user().text().handoff().user("1").events, false)).toBe(false)
+    expect(stopNeeded(timeline().toolsBound().user().text().done().user("1").events, false)).toBe(false)
+    expect(stopNeeded(timeline().toolsBound().user().error().user("1").events, false)).toBe(false)
+  })
 })
 
 describe("decideWake", () => {

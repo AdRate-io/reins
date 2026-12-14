@@ -78,6 +78,7 @@ import {
   OUTPUT_LIMIT_NOT_EXECUTED_TEXT,
   outcomeUnknownText,
   type StopTexts,
+  stopByOf,
   stopTextsOf,
   toolStartedAt,
 } from "./stop.js"
@@ -545,7 +546,7 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
             reason,
             state,
             awaiting,
-            ...(texts ? { stopped: true as const } : {}),
+            ...(texts ? { stopped: true as const, stoppedBy: stopByOf(cfg.signal?.reason) } : {}),
             ...pauseDetailOf(interruptions),
             ...(subagents.length > 0 ? { subagents } : {}),
           },

@@ -357,4 +357,38 @@ describe("createAgent", () => {
       provenance: { source: "test:job", ref: "j1" },
     })
   })
+  it("agent.stop 转调 handler.stop：已停稳 idle；租约在别的实例手里 busy(other_instance)；有未回应输入的新会话 stopping 并记来源", async () => {
+    const runLease = new InMemoryRunLease()
+    const store = { ...memoryStore(), runLease }
+    const agent = createAgent({
+      model: scripted(),
+      tools: [add],
+      store,
+      handler: { heartbeatMs: 0, encode: () => rawEncoder },
+    })
+    const idle = await agent.stop({ sessionId: "s1", by: "user" })
+    expect(idle.status).toBe("idle")
+    const draft = {
+      type: "core.user_message",
+      actor: "model",
+      trust: "principal",
+      provenance: { source: "test:task", ref: "t1" },
+      payload: { content: [{ type: "text", text: "2+3" }] },
+    } as const
+    expect((await agent.submit({ sessionId: "s2", drafts: [draft], wake: "never" })).status).toBe("recorded")
+    // 名额结束即释放租约（release 最多差一个微任务）
+    await new Promise((r) => setTimeout(r, 0))
+    expect(await runLease.acquire("s2", "elsewhere", 60_000)).toBe(true)
+    expect(await agent.stop({ sessionId: "s2", by: "parent" })).toEqual({
+      status: "busy",
+      sessionId: "s2",
+      reason: "other_instance",
+    })
+    await runLease.release("s2", "elsewhere")
+    const out = await agent.stop({ sessionId: "s2", by: "parent" })
+    expect(out.status).toBe("stopping")
+    if (out.status === "stopping") await out.settled
+    const last = (await store.log.tail("s2", 1))[0]
+    expect(last?.payload).toMatchObject({ stopped: true, stoppedBy: "parent" })
+  })
 })

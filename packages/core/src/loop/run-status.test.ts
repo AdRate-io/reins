@@ -405,13 +405,29 @@ describe("awaiting：以时间线 pending 为准", () => {
     })
   })
 
-  it("用户停止收尾后为 []，且 stopped；RunStop('host') 同样 stopped", async () => {
-    for (const by of ["user", "host"] as const) {
+  it("用户停止收尾后为 []，且 stopped；四种 RunStop 都 stopped，并记 stoppedBy、runStatusOf 带出", async () => {
+    for (const by of ["user", "host", "parent", "cascade"] as const) {
       const log = new InMemoryEventLog()
       await pausedOnApproval(log)
       const { added } = await runOnce(log, [], { signal: AbortSignal.abort(new RunStop(by)) })
-      expect(tail(added).payload).toMatchObject({ reason: "host", awaiting: [], stopped: true })
+      expect(tail(added).payload).toMatchObject({
+        reason: "host",
+        awaiting: [],
+        stopped: true,
+        stoppedBy: by,
+      })
+      expect(runStatusOf({ held: false, lastMarker: tail(added) })).toMatchObject({
+        stopped: true,
+        stoppedBy: by,
+      })
     }
+  })
+
+  it("非停止中止的暂停不写 stoppedBy", async () => {
+    const log = new InMemoryEventLog()
+    await pausedOnApproval(log)
+    const { added } = await runOnce(log, [], { signal: AbortSignal.abort() })
+    expect(tail(added).payload).not.toHaveProperty("stoppedBy")
   })
 
   it("纯函数：只列 pending；已有结论、工具不在表里且无请求、非冒泡的一律跳过不抛", () => {
@@ -743,6 +759,32 @@ describe("runStatusOf / lastRunMarker", () => {
     expect(status(raw("core.tools_bound", { toolNames: [], configHash: "h" }))).toEqual({ state: "unknown" })
   })
 
+  it("stoppedBy：新事件读字段；老事件按 note 推 host / user；非法值当缺失；非 stopped 忽略", () => {
+    const paused = (payload: Record<string, unknown>) =>
+      status(raw("core.run_paused", { reason: "host", awaiting: [], ...payload }))
+    expect(paused({ stopped: true, stoppedBy: "parent" })).toMatchObject({
+      stopped: true,
+      stoppedBy: "parent",
+    })
+    expect(
+      paused({ stopped: true, stoppedBy: "cascade", note: "closed calls left by an interrupted run" }),
+    ).toMatchObject({
+      stoppedBy: "cascade",
+    })
+    expect(paused({ stopped: true, note: "closed calls left by an interrupted run" })).toMatchObject({
+      stoppedBy: "host",
+    })
+    expect(paused({ stopped: true, note: "stopped by the user" })).toMatchObject({ stoppedBy: "user" })
+    expect(paused({ stopped: true })).toMatchObject({ stoppedBy: "user" })
+    expect(
+      paused({ stopped: true, stoppedBy: "boss", note: "closed calls left by an interrupted run" }),
+    ).toMatchObject({
+      state: "paused",
+      stoppedBy: "host",
+    })
+    expect(paused({ stoppedBy: "parent" })).not.toHaveProperty("stoppedBy")
+  })
+
   it("四种结局", () => {
     expect(status(raw("core.run_ended", { status: "done" }))).toEqual({
       state: "done",
@@ -768,6 +810,7 @@ describe("runStatusOf / lastRunMarker", () => {
       endedAt: 5000,
       reason: "approval",
       stopped: true,
+      stoppedBy: "user",
       awaiting,
     })
     // subagents 原样带出；说明不是字符串当没写（同顶层 note）

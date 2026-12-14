@@ -24,6 +24,7 @@ import type { AwaitingCall, CoreEvent, PausedSubagent } from "../events/core.js"
 import { createCoreRegistry, type EventSchemaRegistry } from "../events/registry.js"
 import { isModelOutput } from "../replay/replay.js"
 import { checkRunEnded, checkRunPaused } from "./run-marker.js"
+import type { StopBy } from "./stop.js"
 import { isClientTool } from "./tools.js"
 import type { Interruption, PauseReason, Tool, ToolCallEvent } from "./types.js"
 
@@ -146,6 +147,8 @@ export type RunStatus =
       endedAt: number
       reason: PauseReason
       stopped: boolean
+      /** 停止来源（`run_paused.stoppedBy`，2026-12-15）：只在 stopped 时给出；老事件按 note 推 host / user（`checkRunPaused`） */
+      stoppedBy?: StopBy
       /** 老版本写的 run_paused 不带，为 undefined */
       awaiting: AwaitingCall[] | undefined
       /**
@@ -194,6 +197,7 @@ export function runStatusOf(input: {
         endedAt: at,
         reason: p.reason,
         stopped: p.stopped,
+        ...(p.stoppedBy !== undefined ? { stoppedBy: p.stoppedBy } : {}),
         awaiting: p.awaiting,
         ...(p.code !== undefined ? { code: p.code } : {}),
         ...(p.subagents !== undefined ? { subagents: p.subagents } : {}),

@@ -70,6 +70,9 @@ function isHandoffEnd(marker: Event | undefined): boolean {
  * 停止要不要补记一笔 run_paused(stopped)（真源索引：名额停止与空闲停止同一判定）：
  * 最后一条 run 标记已是 stopped 的 run_paused → false；
  * 有 pending 调用（core pendingToolCalls）或会话中断（最后一条 run 标记是带 marksEnd 的 core.tools_bound）→ true；
+ * 会话从没跑过 run（没有任何 run 标记）却有还没回应的输入（core needsTurn）→ true（2026-12-15）：子代理分支的 seq 1 就是任务消息，
+ * 首跑前被停（宿主 submit 撞 busy 退避中、开机前）不补记的话，之后的退避重交或开机恢复会把它拉起来、停止丢了。刻意收窄到"没有 run 标记"：
+ * 已有结局（done / error / handoff / 预算暂停）的会话不受影响，交接结局不被盖掉；
  * flushedUnderStop 且最后一条 run 标记不是 handoff 的 run_ended → true；其余 false。
  * handleStop 空闲路径与 decideWake 共用（前者 flushedUnderStop 恒为 false）
  */
@@ -78,6 +81,7 @@ export function stopNeeded(timeline: readonly Event[], flushedUnderStop: boolean
   if (isStoppedPause(marker)) return false
   if (pendingToolCalls(timeline).length > 0) return true
   if (runStatusOf({ held: false, lastMarker: marker }).state === "interrupted") return true
+  if (marker === undefined && needsTurn(timeline)) return true
   return flushedUnderStop && !isHandoffEnd(marker)
 }
 

@@ -21,11 +21,15 @@ import {
   MODEL_INTERRUPTED_NOT_EXECUTED_TEXT,
   OUTCOME_UNKNOWN_TEXT,
   outcomeUnknownText,
+  PARENT_STOPPED_IN_PROGRESS_TEXT,
+  PARENT_STOPPED_NOT_EXECUTED_TEXT,
   RunStop,
+  STOP_BY,
   STOPPED_IN_PROGRESS_TEXT,
   STOPPED_NOT_EXECUTED_TEXT,
   STOPPED_NOTE,
   startedToolCallIds,
+  stopByOf,
   stopTextsOf,
   toolStartedAt,
   withStartedAt,
@@ -139,6 +143,44 @@ describe("RunStop / isStopReason / isReplayable", () => {
     )
     for (const t of [INTERRUPTED_NOT_EXECUTED_TEXT, INTERRUPTED_IN_PROGRESS_TEXT])
       expect(t).not.toMatch(/user/)
+  })
+
+  it("RunStop 四种 by；非法值构造期 RangeError；stopByOf 合法值原样、其余按 user", () => {
+    expect(STOP_BY).toEqual(["user", "host", "parent", "cascade"])
+    for (const by of STOP_BY) {
+      expect(new RunStop(by).by).toBe(by)
+      expect(stopByOf(new RunStop(by))).toBe(by)
+    }
+    expect(new RunStop().by).toBe("user")
+    expect(() => new RunStop("boss" as never)).toThrow(
+      new RangeError("RunStop.by must be one of user, host, parent, cascade, got boss"),
+    )
+    expect(stopByOf(undefined)).toBe("user")
+    expect(stopByOf(null)).toBe("user")
+    expect(stopByOf({ by: "boss" })).toBe("user")
+    expect(stopByOf(new DOMException("aborted", "AbortError"))).toBe("user")
+    expect(stopByOf(Object.assign(new Error("x"), { name: "RunStop", by: "cascade" }))).toBe("cascade")
+  })
+
+  it("stopTextsOf 四支逐字：parent 换'派出它的会话停的'，cascade 沿用用户两句、只换 note", () => {
+    expect(stopTextsOf(new RunStop("host"))).toEqual({
+      notExecuted: INTERRUPTED_NOT_EXECUTED_TEXT,
+      inProgress: INTERRUPTED_IN_PROGRESS_TEXT,
+      note: "closed calls left by an interrupted run",
+    })
+    expect(stopTextsOf(new RunStop("parent"))).toEqual({
+      notExecuted: "Not executed: the session that started this task stopped it before this call started.",
+      inProgress:
+        "Interrupted: the session that started this task stopped it while this call was in progress; it may have partly taken effect.",
+      note: "stopped by the parent session",
+    })
+    expect(PARENT_STOPPED_NOT_EXECUTED_TEXT).toBe(stopTextsOf(new RunStop("parent")).notExecuted)
+    expect(PARENT_STOPPED_IN_PROGRESS_TEXT).toBe(stopTextsOf(new RunStop("parent")).inProgress)
+    expect(stopTextsOf(new RunStop("cascade"))).toEqual({
+      notExecuted: STOPPED_NOT_EXECUTED_TEXT,
+      inProgress: STOPPED_IN_PROGRESS_TEXT,
+      note: "stopped together with the parent session",
+    })
   })
 
   it("withStartedAt：句末缀 UTC 毫秒 ISO 时间，常量仍是逐字前缀；没有锚点原样返回", () => {

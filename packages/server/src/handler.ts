@@ -50,6 +50,8 @@ import {
   SchemaError,
   SESSION_ID_RE,
   type SerializedRunState,
+  STOP_BY,
+  type StopBy,
   type Tool,
   type ToolCallEvent,
   uuidv7,
@@ -84,6 +86,8 @@ import type {
   ReadHandlerOptions,
   SessionAuthzInput,
   SlotOrigin,
+  StopInput,
+  StopOutcome,
   StopResponse,
   StreamEncoder,
   StreamEncoderFactory,
@@ -1182,11 +1186,11 @@ export function createAgentHandler(
 
   /** 宿主的 waitUntil：同步抛错只 warn，名额照常驱动（fail-open 例外登记表） */
   function callWaitUntil(ctx: HandlerContext | undefined, run: ActiveRun, sessionId: string): void {
-    try {
-      ctx?.waitUntil?.(run.done)
-    } catch (err) {
-      warn(`[reins/server] waitUntil threw (session ${sessionId}): ${messageOf(err)}`)
-    }
+    callWaitUntilWith(
+      ctx?.waitUntil === undefined ? undefined : (p) => ctx.waitUntil?.(p),
+      run.done,
+      sessionId,
+    )
   }
 
   // ---- 名额驱动（HTTP POST、停止收尾、submit 三处共用，方案第四节） ----
@@ -1610,15 +1614,170 @@ export function createAgentHandler(
   }
 
   /**
-   * 停止请求（D3）：不等 run 结束，立即回 JSON。
-   * 1. 本进程有名额：信箱还收 submit（或没有信箱）→ 以 RunStop 中止它（循环在暂停时把 pending 收尾成"没执行"等结果；
-   *    名额的判定循环之后按 `stopNeeded` 补记一笔），回 stopping；已封口、正在让出 → 第一圈等它让出后重做这一步，第二圈回 stopping（极窄窗口，不再追）。
+   * 停止（D3；2026-12-15 抽出 `stopSession`，HTTP 与进程内 `stop()` 共用）：不等 run 结束，得出结论即返回。
+   * 1. 本进程有名额：信箱还收 submit（或没有信箱）→ 以 `RunStop(by)` 中止它（循环在暂停时把 pending 收尾成"没执行"等结果；
+   *    名额的判定循环之后按 `stopNeeded` 补记一笔，用的是名额 controller 的 signal，`by` 随之沿用），回 stopping；
+   *    已封口、正在让出 → 第一圈等它让出后重做这一步，第二圈回 stopping（极窄窗口，不再追）。
    * 2. 没有：读日志按 `stopNeeded(timeline, false)` 判——会话已停稳（done / error / handoff / 暂停、无 pending）回 idle、不记；
-   * 3. 否则（有 pending，或中断）起收尾名额：一个 signal 预先停止的 runLoop，在一轮开头就进入暂停、只收尾不问模型、写 run_paused(stopped)——
-   *    没有流驱动它，所以这里自己 drive，并 waitUntil(run.done)，否则 Workers 上收尾 run 可能被回收；
-   * 4. 去占名额撞上冲突：撞上的是读日志期间被 submit 占的名额 → 停掉它回 stopping；其余（别的实例的租约、HTTP 占的、刚登记还没开箱的）
-   *    回到原来的答复：无 pending 回 idle、有回 409
+   * 3. 否则（有 pending、中断、或从没跑过 run 却有未回应的输入）起收尾名额：一个 signal 预先停止的 runLoop，在一轮开头就进入暂停、
+   *    只收尾不问模型、写 run_paused(stopped)——没有流驱动它，所以这里自己 drive，并 waitUntil(run.done)，否则 Workers 上收尾 run 可能被回收；
+   * 4. 去占名额撞上冲突：撞上的是读日志期间被 submit 占的名额 → 停掉它回 stopping；进程内调用撞上本进程别的名额（刚登记还没开箱的）
+   *    回到第 1 步再试一圈；其余回 busy（租约 other_instance，其余 unavailable）。HTTP 把 busy 翻回原来的答复：无 pending 回 idle、有回 409。
+   * 读日志或占名额抛非冲突错：进程内 warn 后回 busy(unavailable)（同 submit）；HTTP 照旧上抛。
+   * 得出结论后调一次 `onStop`（不 await、promise 交 waitUntil、出错只 warn）
    */
+  async function stopSession(p: {
+    sessionId: string
+    by: StopBy
+    principal: Principal | undefined
+    request: Request
+    origin: SlotOrigin
+    waitUntil: ((promise: Promise<unknown>) => void) | undefined
+  }): Promise<{ outcome: StopOutcome; conflict?: RunConflictError; hasPending?: boolean }> {
+    const result = await stopSessionInner(p)
+    notifyStop(p, result.outcome.status)
+    return result
+  }
+
+  async function stopSessionInner(p: {
+    sessionId: string
+    by: StopBy
+    principal: Principal | undefined
+    request: Request
+    origin: SlotOrigin
+    waitUntil: ((promise: Promise<unknown>) => void) | undefined
+  }): Promise<{ outcome: StopOutcome; conflict?: RunConflictError; hasPending?: boolean }> {
+    const { sessionId, by } = p
+    const settledOf = (run: ActiveRun): Promise<void> =>
+      run.done.then(
+        () => {},
+        () => {},
+      )
+    const stopping = (run: ActiveRun) => ({
+      outcome: { status: "stopping" as const, sessionId, settled: settledOf(run) },
+    })
+    const idle = { outcome: { status: "idle" as const, sessionId, settled: Promise.resolve() } }
+    const busy = (reason: "other_instance" | "unavailable") => ({
+      outcome: { status: "busy" as const, sessionId, reason },
+    })
+    const inProcess = p.origin === "submit"
+    let retried = false
+    for (;;) {
+      for (let round = 0; ; round++) {
+        const active = runs.get(sessionId)
+        if (active === undefined) break
+        const box = mailboxes.get(active)
+        if (box === undefined || box.acceptingSubmit || round >= 1) {
+          active.controller.abort(new RunStop(by))
+          return stopping(active)
+        }
+        await box.gone
+      }
+      let timeline: readonly Event[]
+      try {
+        timeline = await readTimeline(log, sessionId, { registry })
+      } catch (err) {
+        if (!inProcess) throw err
+        warn(`[reins/server] Reading the timeline to stop session ${sessionId} failed: ${messageOf(err)}`)
+        return busy("unavailable")
+      }
+      if (!stopNeeded(timeline, false)) return idle
+      const controller = new AbortController()
+      controller.abort(new RunStop(by))
+      let run: ActiveRun
+      try {
+        run = await runs.create(sessionId, controller)
+      } catch (err) {
+        if (!(err instanceof RunConflictError)) {
+          if (!inProcess) throw err
+          warn(`[reins/server] Could not take session ${sessionId} to stop it: ${messageOf(err)}`)
+          return busy("unavailable")
+        }
+        const other = runs.get(sessionId)
+        if (
+          err.heldBy === "process" &&
+          other !== undefined &&
+          mailboxes.get(other)?.owner?.origin === "submit"
+        ) {
+          // 读日志期间被 submit 占了：停掉它，名额的判定循环按 stopNeeded 补记
+          other.controller.abort(new RunStop(by))
+          return stopping(other)
+        }
+        // 进程内：本进程刚登记还没开箱的名额（HTTP POST 起步途中），下一圈 runs.get 能拿到并中止它
+        if (inProcess && err.heldBy === "process" && !retried) {
+          retried = true
+          continue
+        }
+        return {
+          ...busy(err.heldBy === "lease" ? "other_instance" : "unavailable"),
+          conflict: err,
+          hasPending: pendingToolCalls(timeline).length > 0,
+        }
+      }
+      const slot = openSlot(run, p.origin, p.principal, {
+        sessionId,
+        principal: p.principal,
+        request: p.request,
+        origin: p.origin,
+      })
+      slot.box.configureHttp({ acceptsHttp: false, starterId: p.principal?.id })
+      // 先驱动再 waitUntil：宿主的 waitUntil 同步抛也不能留下没人驱动的名额
+      void run.drive(slotEvents(slot, coreRun(slot, {})))
+      callWaitUntilWith(p.waitUntil, run.done, sessionId)
+      return stopping(run)
+    }
+  }
+
+  /** 停止观测：不 await，promise 交 waitUntil，同步抛错与 reject 只 warn（fail-open） */
+  function notifyStop(
+    p: {
+      sessionId: string
+      by: StopBy
+      principal: Principal | undefined
+      waitUntil: ((promise: Promise<unknown>) => void) | undefined
+    },
+    status: StopOutcome["status"],
+  ): void {
+    const hook = options.onStop
+    if (hook === undefined) return
+    const report = (err: unknown) =>
+      warn(
+        `[reins/server] The onStop hook threw (session ${p.sessionId}): ${messageOf(err)}. The stop itself is unaffected.`,
+      )
+    let returned: unknown
+    try {
+      returned = hook({
+        sessionId: p.sessionId,
+        by: p.by,
+        status,
+        ...(p.principal !== undefined ? { principal: p.principal } : {}),
+      })
+    } catch (err) {
+      report(err)
+      return
+    }
+    if (returned !== undefined)
+      callWaitUntilWith(
+        p.waitUntil,
+        Promise.resolve(returned).then(() => {}, report),
+        p.sessionId,
+      )
+  }
+
+  /** 宿主的 waitUntil：同步抛错只 warn，名额照常驱动（fail-open 例外登记表） */
+  function callWaitUntilWith(
+    waitUntil: ((promise: Promise<unknown>) => void) | undefined,
+    promise: Promise<unknown>,
+    sessionId: string,
+  ): void {
+    try {
+      waitUntil?.(promise)
+    } catch (err) {
+      warn(`[reins/server] waitUntil threw (session ${sessionId}): ${messageOf(err)}`)
+    }
+  }
+
+  /** HTTP 停止：鉴权后交 `stopSession`（来源恒为 user），按结论回 JSON，应答形状与改造前一致 */
   async function handleStop(
     request: Request,
     ctx: HandlerContext | undefined,
@@ -1634,48 +1793,41 @@ export function createAgentHandler(
       decisions: NO_DECISIONS,
     })
     if (denied !== undefined) return denied
-    const stopping: StopResponse = { status: "stopping", sessionId }
-    const idle: StopResponse = { status: "idle", sessionId }
-    for (let round = 0; ; round++) {
-      const active = runs.get(sessionId)
-      if (active === undefined) break
-      const box = mailboxes.get(active)
-      if (box === undefined || box.acceptingSubmit || round >= 1) {
-        active.controller.abort(new RunStop())
-        return json(200, stopping)
-      }
-      await box.gone
+    const waitUntil =
+      ctx?.waitUntil === undefined ? undefined : (promise: Promise<unknown>) => ctx.waitUntil?.(promise)
+    const { outcome, conflict, hasPending } = await stopSession({
+      sessionId,
+      by: "user",
+      principal,
+      request,
+      origin: "http",
+      waitUntil,
+    })
+    if (outcome.status !== "busy" || conflict === undefined || !hasPending) {
+      const body: StopResponse = { status: outcome.status === "stopping" ? "stopping" : "idle", sessionId }
+      return json(200, body)
     }
-    const timeline = await readTimeline(log, sessionId, { registry })
-    if (!stopNeeded(timeline, false)) return json(200, idle)
-    const controller = new AbortController()
-    controller.abort(new RunStop())
-    let run: ActiveRun
-    try {
-      run = await runs.create(sessionId, controller)
-    } catch (err) {
-      if (err instanceof RunConflictError) {
-        const other = runs.get(sessionId)
-        if (
-          err.heldBy === "process" &&
-          other !== undefined &&
-          mailboxes.get(other)?.owner?.origin === "submit"
-        ) {
-          // 读日志期间被 submit 占了：停掉它，名额的判定循环按 stopNeeded 补记
-          other.controller.abort(new RunStop())
-          return json(200, stopping)
-        }
-        if (pendingToolCalls(timeline).length === 0) return json(200, idle)
-        return json(409, { error: err.code, message: err.message }, { [SESSION_HEADER]: sessionId })
-      }
-      throw err
-    }
-    const slot = openSlot(run, "http", principal, { sessionId, principal, request, origin: "http" })
-    slot.box.configureHttp({ acceptsHttp: false, starterId: principal?.id })
-    // 先驱动再 waitUntil：宿主的 waitUntil 同步抛也不能留下没人驱动的名额
-    void run.drive(slotEvents(slot, coreRun(slot, {})))
-    callWaitUntil(ctx, run, sessionId)
-    return json(200, stopping)
+    return json(409, { error: conflict.code, message: conflict.message }, { [SESSION_HEADER]: sessionId })
+  }
+
+  /** 进程内停止（`handler.stop`）：校验 → `stopSession`（origin submit） */
+  async function stop(input: StopInput): Promise<StopOutcome> {
+    const { sessionId, by } = input
+    if (!isValidSessionId(sessionId))
+      throw new RangeError(
+        `stop sessionId must be a non-empty printable ASCII string with no spaces, got ${describeValue(sessionId)}`,
+      )
+    if (!(STOP_BY as readonly unknown[]).includes(by))
+      throw new RangeError(`stop by must be one of ${STOP_BY.join(", ")}, got ${describeValue(by)}`)
+    const { outcome } = await stopSession({
+      sessionId,
+      by,
+      principal: input.principal,
+      request: input.request ?? new Request(IN_PROCESS_REQUEST_URL, { method: "POST" }),
+      origin: "submit",
+      waitUntil: input.waitUntil,
+    })
+    return outcome
   }
 
   const handle = async (request: Request, ctx?: HandlerContext): Promise<Response> => {
@@ -1691,7 +1843,10 @@ export function createAgentHandler(
       { allow: "GET, POST" },
     )
   }
-  return Object.assign(handle, { submit: (input: SubmitInput) => submit(input) })
+  return Object.assign(handle, {
+    submit: (input: SubmitInput) => submit(input),
+    stop: (input: StopInput) => stop(input),
+  })
 }
 
 /**

@@ -7,6 +7,7 @@
  * - 改字段语义、删字段、改必填 → 升版本，并在注册表登记 upcast 函数
  * 当前 core.user_message / core.tool_result 是 v2（图片引用形态，恒等升级），其余 v1，见 ./registry.ts 的 CORE_SCHEMAS。
  */
+import type { StopBy } from "../loop/stop.js"
 import type { PauseReason, SerializedRunState } from "../loop/types.js"
 import type { ContentPart, Event } from "./base.js"
 
@@ -235,6 +236,11 @@ export interface RunPausedPayload {
   awaiting?: AwaitingCall[]
   /** 这次暂停是停止（RunStop：用户停止或宿主收尾遗留调用）造成的，与断线中止、丢租约中止（同为 reason host）区分。可选字段，不升版本 */
   stopped?: true
+  /**
+   * 停止来源（2026-12-15）：user / host / parent / cascade，见 `StopBy`。只在 `stopped` 时写；可选字段，不升版本。
+   * 读侧只经 `checkRunPaused`（老事件没有这个字段时按 note 推 host / user）
+   */
+  stoppedBy?: StopBy
   /**
    * 冒泡上来、却**不在**等外部答复的子代理暂停（2026-12-12，Staffcraft 建议 2）：父中止连带、子的预算 / 轮数 / Socket 暂停。
    * 它们不进 `awaiting`（叫醒即续跑子 run），宿主靠这里找到子会话、看清子自己为什么停（如 `reins.compact_stalled`）。

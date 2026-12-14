@@ -92,22 +92,64 @@ export const OUTCOME_UNKNOWN_TEXT =
   "Execution was interrupted before a result was recorded; the outcome is unknown. Check the current state before retrying."
 
 /**
+ * 停止来源（2026-12-15，子代理按类委派与分支停止 §3.1）。落盘在 `run_paused.stoppedBy`，读侧只经 `checkRunPaused`：
+ *
+ * - `user`：用户停的；
+ * - `host`：宿主收拾遗留调用（中断的 run 留下的 pending，asTool 新一轮前的收尾）。不是"宿主主动停一个在跑的 run"，
+ *   那种情况今天没有对应来源，需要时另议；
+ * - `parent`：派出它的会话（主人格）停的；
+ * - `cascade`：派出它的会话被用户停了、它随之停下。
+ */
+export type StopBy = "user" | "host" | "parent" | "cascade"
+
+/** 停止来源的闭集，校验与归一只认它 */
+export const STOP_BY: readonly StopBy[] = ["user", "host", "parent", "cascade"]
+
+const isStopBy = (x: unknown): x is StopBy =>
+  typeof x === "string" && (STOP_BY as readonly string[]).includes(x)
+
+const RUN_STOP_MESSAGES: Record<StopBy, string> = {
+  user: "the run was stopped by the user",
+  host: "the host closed calls left by an interrupted run",
+  parent: "the run was stopped by the session that started it",
+  cascade: "the run was stopped together with the session that started it",
+}
+
+/**
  * 停止。作为 `AbortController.abort(reason)` 的 reason 传入：`controller.abort(new RunStop())`。
  * 判据只看 `name`（`isStopReason`），宿主装了两份 core 时 `instanceof` 会失效。
  *
- * `by` 决定模型读到的收尾文案（`stopTextsOf`）：缺省 `"user"`，用户点了停止；`"host"` 是宿主替自己收尾遗留调用
- * （asTool 开新一轮前清理子会话），多半是进程中途死亡留下的，不能对模型说"用户停止"
+ * `by` 决定模型读到的收尾文案（`stopTextsOf`）与落盘的停止来源（`stopByOf`），见 `StopBy`；缺省 `"user"`
  */
 export class RunStop extends Error {
-  readonly by: "user" | "host"
-  constructor(by: "user" | "host" = "user") {
-    super(
-      by === "user" ? "the run was stopped by the user" : "the host closed calls left by an interrupted run",
-    )
+  readonly by: StopBy
+  constructor(by: StopBy = "user") {
+    if (!isStopBy(by))
+      throw new RangeError(`RunStop.by must be one of ${STOP_BY.join(", ")}, got ${String(by)}`)
+    super(RUN_STOP_MESSAGES[by])
     this.name = "RunStop"
     this.by = by
   }
 }
+
+/**
+ * 中止原因 → 停止来源（`stopTextsOf` 与 runLoop `pause()` 共用的归一）：`by` 是合法值原样，其余（没有 `by`、别的 core 副本的怪值）按 user
+ */
+export function stopByOf(reason: unknown): StopBy {
+  const by = (reason as { by?: unknown } | null | undefined)?.by
+  return isStopBy(by) ? by : "user"
+}
+
+/** 主会话（派出它的会话）停分支：调用还没开始。只在分支自己的时间线里、分支被唤醒后可见（未经真模型验） */
+export const PARENT_STOPPED_NOT_EXECUTED_TEXT =
+  "Not executed: the session that started this task stopped it before this call started."
+
+/** 主会话停分支：可重放的调用做了一半 */
+export const PARENT_STOPPED_IN_PROGRESS_TEXT =
+  "Interrupted: the session that started this task stopped it while this call was in progress; it may have partly taken effect."
+
+/** 宿主收拾遗留调用时 paused 的 interruption note（老事件没有 `stoppedBy` 时按它推 host，见 `checkRunPaused`，经 `stopTextsOf` 取） */
+const HOST_STOPPED_NOTE = "closed calls left by an interrupted run"
 
 /** 停止收尾的三处模型 / 宿主可见文字：pending 没开始、可重放的做了一半、paused 的 interruption note */
 export interface StopTexts {
@@ -117,18 +159,38 @@ export interface StopTexts {
 }
 
 /**
- * 按停止原因取收尾文字（真源索引）。宿主那句 `note` 已是落盘的判定键：brain `branchReplyOf` 按它区分分支是宿主收尾还是用户停的
- * （`stoppedBy`），改字会让改字前写下的宿主收尾记录被误判成用户停止——要改先在 run_paused 里结构化记录停止来源。只有 `by === "host"` 换成"中断"口径，其余（含别的 core 副本造的、没有 `by` 的）一律按用户停止。
- * "结果未知"（`OUTCOME_UNKNOWN_TEXT`）两种口径通用，不在这里
+ * 按停止原因取收尾文字（真源索引）。来源归一走 `stopByOf`（未知 / 缺失按用户停止）：user、cascade 用用户停止口径
+ * （cascade 只换 note）；host 换成"中断"口径；parent 换成"派出它的会话停的"。
+ * 宿主那句 `note`（`HOST_STOPPED_NOTE`）仍是老事件的判定键：没有 `stoppedBy` 的 run_paused 按它推 host，改字前先想清老数据。
+ * "结果未知"（`OUTCOME_UNKNOWN_TEXT`）各口径通用，不在这里
  */
 export function stopTextsOf(reason: unknown): StopTexts {
-  return (reason as { by?: unknown } | null)?.by === "host"
-    ? {
+  switch (stopByOf(reason)) {
+    case "host":
+      return {
         notExecuted: INTERRUPTED_NOT_EXECUTED_TEXT,
         inProgress: INTERRUPTED_IN_PROGRESS_TEXT,
-        note: "closed calls left by an interrupted run",
+        note: HOST_STOPPED_NOTE,
       }
-    : { notExecuted: STOPPED_NOT_EXECUTED_TEXT, inProgress: STOPPED_IN_PROGRESS_TEXT, note: STOPPED_NOTE }
+    case "parent":
+      return {
+        notExecuted: PARENT_STOPPED_NOT_EXECUTED_TEXT,
+        inProgress: PARENT_STOPPED_IN_PROGRESS_TEXT,
+        note: "stopped by the parent session",
+      }
+    case "cascade":
+      return {
+        notExecuted: STOPPED_NOT_EXECUTED_TEXT,
+        inProgress: STOPPED_IN_PROGRESS_TEXT,
+        note: "stopped together with the parent session",
+      }
+    default:
+      return {
+        notExecuted: STOPPED_NOT_EXECUTED_TEXT,
+        inProgress: STOPPED_IN_PROGRESS_TEXT,
+        note: STOPPED_NOTE,
+      }
+  }
 }
 
 /** 这个中止原因是不是用户停止（`signal.reason`）。按 name 判，跨 core 副本成立 */

@@ -7,9 +7,13 @@
  */
 import type { AwaitingCall, PausedSubagent } from "../events/core.js"
 import { isPauseCode } from "./pause-code.js"
+import { STOP_BY, type StopBy, stopTextsOf } from "./stop.js"
 import type { PauseReason } from "./types.js"
 
 const PAUSE_REASONS: ReadonlySet<string> = new Set<PauseReason>(["approval", "budget", "host"])
+
+/** 宿主收拾遗留调用那句 note：老事件（没有 stoppedBy）按它推 host */
+const HOST_STOP_NOTE = stopTextsOf({ by: "host" }).note
 
 const isNonEmptyString = (x: unknown): x is string => typeof x === "string" && x !== ""
 
@@ -52,6 +56,11 @@ function normalizeSubagent(a: PausedSubagent): PausedSubagent {
 export interface CheckedRunPaused {
   reason: PauseReason
   stopped: boolean
+  /**
+   * 停止来源（2026-12-15）：只在 stopped 时给出。新事件读 `stoppedBy` 字段（非法值当缺失）；缺失时按 note 推——
+   * note 是宿主收尾那句为 host，其余 user（老事件兼容）。runStatusOf、transcriptOf、brain 分支回复都经这里，不另起判据
+   */
+  stoppedBy?: StopBy
   awaiting: AwaitingCall[] | undefined
   code?: string
   /** 只在原载荷里是字符串时给出；不参与合规判定（给人看的说明，形状不对就当没写） */
@@ -71,9 +80,11 @@ export function checkRunPaused(payload: unknown): CheckedRunPaused | undefined {
   if (p.code !== undefined && !isPauseCode(p.code)) return undefined
   if (p.subagents !== undefined && !(Array.isArray(p.subagents) && p.subagents.every(isPausedSubagent)))
     return undefined
+  const stopped = p.stopped === true
   return {
     reason: p.reason as PauseReason,
-    stopped: p.stopped === true,
+    stopped,
+    ...(stopped ? { stoppedBy: stoppedByOf(p) } : {}),
     awaiting: p.awaiting as AwaitingCall[] | undefined,
     ...(p.code !== undefined ? { code: p.code } : {}),
     ...(typeof p.note === "string" ? { note: p.note } : {}),
@@ -81,6 +92,12 @@ export function checkRunPaused(payload: unknown): CheckedRunPaused | undefined {
       ? { subagents: (p.subagents as PausedSubagent[]).map(normalizeSubagent) }
       : {}),
   }
+}
+
+function stoppedByOf(p: Record<string, unknown>): StopBy {
+  if (typeof p.stoppedBy === "string" && (STOP_BY as readonly string[]).includes(p.stoppedBy))
+    return p.stoppedBy as StopBy
+  return p.note === HOST_STOP_NOTE ? "host" : "user"
 }
 
 /** 通过守卫的 run_ended 载荷 */

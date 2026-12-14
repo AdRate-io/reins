@@ -472,6 +472,7 @@ describe("RunState 随 run_paused 进时间线（AdRate 建议 8）", () => {
       state: result.state,
       awaiting: [],
       stopped: true,
+      stoppedBy: "user",
       note: STOPPED_NOTE,
     })
     expect(result.state.pendingToolCallIds).toEqual([])

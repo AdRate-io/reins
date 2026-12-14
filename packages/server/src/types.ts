@@ -18,6 +18,7 @@ import type {
   Principal,
   RunResult,
   SerializedRunState,
+  StopBy,
 } from "@reinsjs/core"
 import type { RunRegistry } from "./runs.js"
 
@@ -174,7 +175,7 @@ export interface SessionAuthzInput {
 }
 
 /**
- * 名额由谁占：HTTP POST 与停止收尾是 "http"，宿主 `submit` 占的是 "submit"。
+ * 名额由谁占：HTTP POST 与 HTTP 停止的收尾是 "http"，宿主 `submit` 与进程内 `stop()` 的收尾占的是 "submit"。
  * 名额里的续跑段、收尾段、落盘都沿用占名额那一方的
  */
 export type SlotOrigin = "http" | "submit"
@@ -191,7 +192,7 @@ export interface EventObserverInput {
    */
   request: Request
   /**
-   * 这个名额由谁占（HTTP POST 与停止收尾是 http，submit 占的是 submit）。名额里的续跑段、收尾段、落盘都沿用；
+   * 这个名额由谁占（HTTP POST 与 HTTP 停止的收尾是 http，submit 与进程内 `stop()` 的收尾是 submit）。名额里的续跑段、收尾段、落盘都沿用；
    * submit 排进 HTTP 名额的草稿在这里看到的是 `origin: "http"` 与 HTTP 发起者的 request。
    * 按事件区分来源看 `event.provenance.source`
    */
@@ -258,11 +259,57 @@ export type SubmitOutcome =
    */
   | { status: "busy"; sessionId: string; reason: "other_instance" | "unavailable" }
 
+// ---- 进程内停止（stop，2026-12-15） ----
+
 /**
- * `createAgentHandler` 的返回类型：仍是 AgentHandler（可直接交给 Web 框架），多一个进程内方法（箭头函数属性，不依赖 this）。
- * submit 是宿主代码直接调用的库 API：不经 `principal` / `authorizeSession`，网络上碰不到
+ * 进程内停止的入参。与 HTTP 停止同一套处理（见 `AgentRequestBody.stop`），差别：来源由调用方写明（HTTP 停止恒为 user）、
+ * 不经 `principal` / `authorizeSession`、撞上本进程刚登记还没开箱的名额会再试一圈停掉它、应答是 `StopOutcome`（带 `settled`）。
+ *
+ * 用法约束：不要在**被停会话自己的** `onEvent` 里 await `settled`（名额等钩子、钩子等名额）；在别的会话的工具里等可以，
+ * 前提是各钩子里只 await `submit()` / `stop()` 本身。停止原因只认第一个：名额已被别的原因中止过，再 `stop()` 不改 `stoppedBy`
  */
-export type AgentHandlerWithSubmit = AgentHandler & { submit(input: SubmitInput): Promise<SubmitOutcome> }
+export interface StopInput {
+  sessionId: string
+  /** 进程内调用必须写明来源（user / host / parent / cascade，见 core `StopBy`）；HTTP 停止恒为 user（网络边界不能选来源） */
+  by: StopBy
+  /** 收尾名额交给 `onEvent` 的主事人，同 `SubmitInput.principal`；也原样交给 `onStop`。不给时为 undefined */
+  principal?: Principal
+  /** 收尾名额交给 `onEvent` 的 `input.request`；缺省占位请求（URL `IN_PROCESS_REQUEST_URL`、method POST） */
+  request?: Request
+  /** Workers 上收尾 run 与 `onStop` 返回的 promise 要 waitUntil，同 `SubmitInput.waitUntil`（别直接传 `ctx.waitUntil`） */
+  waitUntil?: (promise: Promise<unknown>) => void
+}
+
+export type StopOutcome =
+  /** 已发出停止 / 已起收尾名额；settled 在被停名额（或收尾名额）的 done 之后 resolve，永不 reject */
+  | { status: "stopping"; sessionId: string; settled: Promise<void> }
+  /** 没有可停的东西（会话已停稳）；settled 已 resolve */
+  | { status: "idle"; sessionId: string; settled: Promise<void> }
+  /**
+   * 没停成。other_instance：名额被别的实例（租约）占着；unavailable：本进程别的持有者占着、再试一圈仍停不到，
+   * 或读日志 / 占名额失败（已 warn）
+   */
+  | { status: "busy"; sessionId: string; reason: "other_instance" | "unavailable" }
+
+/** `HandlerOptions.onStop` 的入参 */
+export interface StopObserverInput {
+  sessionId: string
+  /** HTTP 停止恒为 user；进程内取 `StopInput.by` */
+  by: StopBy
+  /** 内部的 `StopOutcome.status`（含 busy），不是 HTTP 应答：HTTP 冲突时应答仍是 idle / 409，这里是 busy */
+  status: StopOutcome["status"]
+  /** HTTP 是 `principal` 钩子的解析结果，进程内取 `StopInput.principal` */
+  principal?: Principal
+}
+
+/**
+ * `createAgentHandler` 的返回类型：仍是 AgentHandler（可直接交给 Web 框架），多两个进程内方法（箭头函数属性，不依赖 this）。
+ * submit / stop 是宿主代码直接调用的库 API：不经 `principal` / `authorizeSession`，网络上碰不到
+ */
+export type AgentHandlerWithSubmit = AgentHandler & {
+  submit(input: SubmitInput): Promise<SubmitOutcome>
+  stop(input: StopInput): Promise<StopOutcome>
+}
 
 export interface HandlerOptions {
   /** 每条流一个编码器实例；缺省 `() => rawEncoder` */
@@ -339,6 +386,13 @@ export interface HandlerOptions {
    */
   onEvent?(event: Event, input: EventObserverInput): MaybePromise<void>
   /**
+   * 停止观测（2026-12-15）：**每一次被受理的停止**——HTTP 停止过了鉴权、进程内 `stop()`——在得出结论之后调一次，
+   * 不管会话当时在不在跑（主会话空闲时用户点停止也到这里）。用途：宿主据此连带停这条会话派出的分支（brain `branches()` 的配方）。
+   * 不 await（不拖住停止的应答）；返回的 promise 交给同一个 waitUntil（HTTP 取 `ctx.waitUntil`，进程内取 `StopInput.waitUntil`）。
+   * 同步抛错或 reject 只经 `warn` 报，不影响停止本身（fail-open）。钩子里只 await `stop()` / `submit()` 本身，别 await 它们的 `settled`
+   */
+  onStop?(input: StopObserverInput): MaybePromise<void>
+  /**
    * run 进行中到达的用户消息交给正在跑的 run（AdRate 建议 6）。缺省 false：进行中再 POST 回 409 `run_in_progress`。
    *
    * 开启后，会话的 run 正在**本进程**跑、由开了本选项的 handler 的普通 POST（或 submit，在它第一次起 core run 之后）起（共用同一个 `runs` 的任一 handler 都算，
@@ -363,7 +417,7 @@ export interface HandlerOptions {
    */
   maxBodyBytes?: number
   /**
-   * 告警出口；缺省 console.warn。报的是不打断 run 的失败：`onEvent` 出错（每个名额一次）、宿主 `waitUntil` 同步抛错、
+   * 告警出口；缺省 console.warn。报的是不打断 run 的失败：`onEvent` / `onStop` 出错（`onEvent` 每个名额一次）、宿主 `waitUntil` 同步抛错、
    * submit 落盘 / 读日志 / 占名额 / 图片引用检查失败、草稿被占名额方剔除、名额中止时草稿没写、名额里的 run 抛错
    */
   warn?: (message: string) => void

@@ -24,6 +24,8 @@ import {
   createAgentHandler,
   type HandlerOptions,
   leasedRunRegistry,
+  type StopInput,
+  type StopOutcome,
   type SubmitInput,
   type SubmitOutcome,
 } from "@reinsjs/server"
@@ -70,6 +72,11 @@ export interface Agent {
    * 草稿按 provenance `source + ref` 对目标会话查重，重复交是安全的。见 @reinsjs/server README "In-process delivery"
    */
   submit(input: SubmitInput): Promise<SubmitOutcome>
+  /**
+   * 进程内停止（转调 `handler.stop`，2026-12-15）：来源必须写明（`by`：user / host / parent / cascade），与 HTTP 停止同一套处理，
+   * 返回 `StopOutcome`（stopping / idle 带 `settled`，busy 表示没停成）。只停本进程的名额。见 @reinsjs/server README "In-process stop"
+   */
+  stop(input: StopInput): Promise<StopOutcome>
 }
 
 export function createAgent(options: CreateAgentOptions): Agent {
@@ -105,6 +112,7 @@ export function createAgent(options: CreateAgentOptions): Agent {
     definition,
     handler,
     submit: (input) => handler.submit(input),
+    stop: (input) => handler.stop(input),
     run(runOptions = {}) {
       const { sessionId, ...perRun } = runOptions
       return runLoop({ ...definition, ...stripUndefined(perRun), sessionId: sessionId ?? uuidv7() })
