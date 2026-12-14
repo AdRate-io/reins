@@ -9,6 +9,7 @@ import {
   InMemoryEventLog,
   type LoopConfig,
   type RunResult,
+  RunStop,
   runLoop,
   type ToRequestInput,
 } from "@reinsjs/core"
@@ -175,5 +176,33 @@ describe("forks 全链集成", () => {
     expect(textOf(replies[0] as unknown as Event)).toBe(
       `[Branch "${b}" handed off to session "${reply.toSessionId}".]`,
     )
+  })
+
+  it('谁停的经真实 runLoop 落盘：RunStop() → user、RunStop("host") → host、其它中止不算停止', async () => {
+    const cases: [reason: unknown, stopped: boolean, by: "user" | "host" | undefined][] = [
+      [new RunStop(), true, "user"],
+      [new RunStop("host"), true, "host"],
+      [new Error("lease lost"), false, undefined],
+    ]
+    for (const [reason, stopped, by] of cases) {
+      const log = new InMemoryEventLog()
+      const controller = new AbortController()
+      controller.abort(reason)
+      await drain(
+        runLoop({
+          sessionId: "s",
+          log,
+          lowering: new ScriptedLowering(() => ({ drafts: [say("x")] })),
+          model: MODEL,
+          tools: [],
+          input: "go",
+          signal: controller.signal,
+        }),
+      )
+      const reply = branchReplyOf(await all(log, "s"))
+      expect(reply).toMatchObject({ status: "paused", stopped })
+      if (by === undefined) expect(reply).not.toHaveProperty("stoppedBy")
+      else expect(reply).toMatchObject({ stoppedBy: by })
+    }
   })
 })

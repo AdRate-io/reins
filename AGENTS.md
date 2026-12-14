@@ -297,7 +297,7 @@ pnpm changeset    # 改公开行为就加一条；发布前 pnpm changeset versi
 - **Socket 顺序有讲究**：haltOnFailure 最前；stopAfter 在 handoff 之后、compact / budget 之前；sessions 在 compact 之后；lazy 工具的来源要注册在 lazy-tools 之前。
 - **自带工具的模块见到同名外来工具整个不注册**，判定只走 `shared/own-tools.ts`，新模块照此接入。
 - **`ctx.events` / `ctx.timeline` 是轮初快照，同批前面刚写的在 `ctx.batch.events`**（`mergeEvents`，踩坑 62）。
-- **分支被用户停下的通知必须写明"不是故障、是用户选择停的"**，删了主会话就多半自己把活接着做完；框架不拦 `fork_send`，靠的就是这句感知。
+- **分支被用户停下的通知必须写明"不是故障、是用户选择停的"**，删了这半句先问用户掉到五到八成，退回"被停了"则几乎都自己把活接着做完；框架不拦 `fork_send`，靠的就是这句感知。
 - **pins 常驻快照只在段起点取**（踩坑 57）；`memory({ index })` 由 memory 内部的 pins 写，宿主别再声明同名快照。
 - **`memories` 段归记忆工具独占**，skills 根带它即构造期拒绝——否则模型能写出 system 信任的技能。
 - **memory 写命令 `replayable: false`，编辑经 `writeIf` 以读到的内容为前提写回**，落空回冲突、不自动重试。

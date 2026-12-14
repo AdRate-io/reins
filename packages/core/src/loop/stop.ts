@@ -117,7 +117,8 @@ export interface StopTexts {
 }
 
 /**
- * 按停止原因取收尾文字（真源索引）。只有 `by === "host"` 换成"中断"口径，其余（含别的 core 副本造的、没有 `by` 的）一律按用户停止。
+ * 按停止原因取收尾文字（真源索引）。宿主那句 `note` 已是落盘的判定键：brain `branchReplyOf` 按它区分分支是宿主收尾还是用户停的
+ * （`stoppedBy`），改字会让改字前写下的宿主收尾记录被误判成用户停止——要改先在 run_paused 里结构化记录停止来源。只有 `by === "host"` 换成"中断"口径，其余（含别的 core 副本造的、没有 `by` 的）一律按用户停止。
  * "结果未知"（`OUTCOME_UNKNOWN_TEXT`）两种口径通用，不在这里
  */
 export function stopTextsOf(reason: unknown): StopTexts {
