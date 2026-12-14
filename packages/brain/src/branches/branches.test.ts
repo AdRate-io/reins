@@ -1122,7 +1122,7 @@ describe("branch_stop", () => {
     const cases: [string, RegExp, RegExp | undefined][] = [
       [
         "user",
-        /^Branch "main\/fork\/f1" was stopped by the user before finishing\. It did not fail; the user chose to stop it\. Nothing more to stop\.$/,
+        /^Branch "main\/fork\/f1" was stopped by the user before finishing\. It did not fail; the user chose to stop it\. The user's intent may have changed; confirm it with the user before continuing\. Nothing more to stop\.$/,
         /wake|branch_send/,
       ],
       [

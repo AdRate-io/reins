@@ -520,7 +520,7 @@ describe("README 配方：handler 宿主的 branches 接线", () => {
     await branchGate.entered(2)
     // 停止的回复已投回主会话（主会话跑完 → 叫醒），主会话下一轮发了 branch_send
     expect((await bySource(h.log, MAIN, BRANCH_REPLY_SOURCE)).map(textOf)).toEqual([
-      `[Branch "${BRANCH}" was stopped by the user before finishing. It did not fail; the user chose to stop it.]`,
+      `[Branch "${BRANCH}" was stopped by the user before finishing. It did not fail; the user chose to stop it. The user's intent may have changed; confirm it with the user before continuing.]`,
     ])
     const send = h.submits.find((s) => s.input.sessionId === BRANCH && s.input.drafts.length > 0)
     expect(send?.input.wake).toBe("always")
@@ -858,7 +858,7 @@ describe("README 配方：handler 宿主的 branches 接线", () => {
       (e) => e.type === "core.tool_result" && (e.payload as { toolCallId?: string }).toolCallId === "k1",
     )
     expect(textOf(result)).toBe(
-      `Branch "${BRANCH}" was stopped by the user before finishing. It did not fail; the user chose to stop it. Nothing more to stop.`,
+      `Branch "${BRANCH}" was stopped by the user before finishing. It did not fail; the user chose to stop it. The user's intent may have changed; confirm it with the user before continuing. Nothing more to stop.`,
     )
     expect(textOf(result)).not.toMatch(/wake|branch_send/)
     expect(await statusOf(h.log, BRANCH)).toMatchObject({ stoppedBy: "user" })

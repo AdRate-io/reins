@@ -278,12 +278,12 @@ describe("branchReplyDraft", () => {
     )
     // 用户停止：写明是用户的决定、不是故障（不带 stoppedBy 也按用户）
     expect(body({ status: "paused", seq: 9, reason: "host", stopped: true, text: "" })).toBe(
-      `[Branch "${id}" was stopped by the user before finishing. It did not fail; the user chose to stop it.]`,
+      `[Branch "${id}" was stopped by the user before finishing. It did not fail; the user chose to stop it. The user's intent may have changed; confirm it with the user before continuing.]`,
     )
     expect(
       body({ status: "paused", seq: 9, reason: "host", stopped: true, stoppedBy: "user", text: "z" }),
     ).toBe(
-      `[Branch "${id}" was stopped by the user before finishing. It did not fail; the user chose to stop it.]\nIts last words:\nz`,
+      `[Branch "${id}" was stopped by the user before finishing. It did not fail; the user chose to stop it. The user's intent may have changed; confirm it with the user before continuing.]\nIts last words:\nz`,
     )
     // 宿主收尾遗留调用：不说"用户"
     expect(

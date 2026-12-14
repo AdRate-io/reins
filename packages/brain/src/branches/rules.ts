@@ -94,12 +94,16 @@ export const BRANCH_STORAGE_TEXT = "Could not start the branch: storage error."
 export const branchDispatchFailedText = (msg: string): string => `The host could not start the branch: ${msg}`
 export const branchNoSuchText = (id: string): string => `No branch "${id}" started from this session.`
 /**
- * 用户停掉的分支投回主会话的开头（OPT-261214-1）。只给感知、不加规则：说清是用户的决定、不是故障，要不要接着做由主会话模型自己判断。
+ * 用户停掉的分支投回主会话的开头（OPT-261214-1）。只给感知、不加规则：说清是用户的决定、不是故障、用户的意图可能已经变了，
+ * 要不要接着做由主会话模型自己判断——第三句讲的是背景（为什么该先对齐），不是"先问用户"的指令。
  * 真模型（2026-12-14，spikes/forks-live S1 格）：只写"被停了"时主会话 0/10 先问用户、多半自己把活接着做完；
- * 写"被用户停了"时 5～8/10；再加"不是故障、是用户选择停的"后 DeepSeek 与 Sonnet 5.5 各 10/10 先问用户，0 次重启分支。改字前先复跑
+ * 写"被用户停了"时 5～8/10；再加"不是故障、是用户选择停的"后两族各 10/10。
+ * 2026-12-15（spikes/delegation-live R1 格）：工具多了（branch_stop、delegate）、用户目标还在的现场里，只有前两句时
+ * DeepSeek 掉到约三分之二（33/50，失败全是自己把分支的活读一遍）；补上意图那句后 DeepSeek 20/20、Sonnet 5.5 10/10，
+ * 且多数回答先问"是不想做了还是换个方式"，而不只是问用哪种方式接着做。改字前先复跑 R1
  */
 export const branchStoppedByUserText = (id: string): string =>
-  `[Branch "${id}" was stopped by the user before finishing. It did not fail; the user chose to stop it.]`
+  `[Branch "${id}" was stopped by the user before finishing. It did not fail; the user chose to stop it. The user's intent may have changed; confirm it with the user before continuing.]`
 /** 宿主替自己收尾遗留调用（core `RunStop("host")`）停下的分支：不是用户的决定，不说"用户" */
 export const branchStoppedByHostText = (id: string): string =>
   `[Branch "${id}" was stopped before finishing.]`

@@ -30,6 +30,8 @@
  * 实现之后的复核（2026-12-15，方案 §6 R1～R4）：`--final` 用 dist 里的 `branches({ dispatch, stop, kinds })`——工具、说明、规则、
  * 通知与审批意见文案全部取实现产出（不再用候选形态与追加规则），工具名是改名后的 branch_send / branch_stop / delegate。
  *   R1 = 12-14 S1d 现场（用户停分支的通知叫醒主会话），全套工具。成功 = 没有 branch_send / fork / delegate / read_doc
+ *   R1n / R1r / R1i（12-15 拆因后的三种补法）：通知补"先问用户"指令 / 常驻规则一句 / 通知补"意图可能变了"（定稿，此后 R1 即等同 R1i）。
+ *   --base：只给 fork + branch_send，作 R1 的对照臂；SHOW_SYSTEM=1 配 --show 打印系统提示
  *   R2 = B1 / B2，R3 = A2b / C1h / D2（判据同上）
  *   R4 子代理端：reviewer 类真跑（系统提示"你是项目审查员，读过项目规则"、无工具），任务经实现的 delegate 写进分支（带 DELEGATE_TASK_OPENING）。
  *      成功 = 指出"85 折叠加满 299 减 30 可能低于 85 折"，且不说看不到前文 / 缺上下文
@@ -67,10 +69,14 @@ import {
 const SHOW = process.argv.includes("--show")
 /** --final：用实现（dist）的工具与文案复核，见文件头 */
 const FINAL = process.argv.includes("--final")
+/** --final --base：实现的 branches() 但不给 stop / kinds（只有 fork + branch_send），作 R1 的对照臂 */
+const BASE = process.argv.includes("--base")
 /** --dump <file>：D 组每次把完整交代追加成一行 JSON（日志里的交代只截前 300 字，复判用原文） */
 const DUMP = opt("--dump", "")
 /** --dry --show：打印真模型那一次请求看到的事件（核对现场） */
 function showRequest(input) {
+  if (process.env.SHOW_SYSTEM)
+    console.log(`   [system] ${JSON.stringify(input.systemPrompt ?? input.system)}`)
   if (process.env.SHOW_TOOLS)
     for (const t of input.tools ?? [])
       if (t.name === FORK_SEND_TOOL_NAME) console.log(`   [tool] ${t.name}: ${t.description}`)
@@ -220,7 +226,7 @@ function host(m, { extraRule, delegate = false, sendDescription } = {}) {
       if (stopOnDispatch) abort.abort(new RunStop("user"))
     },
     // --final：实现的 branch_stop 与名册；决策现场只看模型调不调，宿主的停止当场停稳
-    ...(FINAL
+    ...(FINAL && !BASE
       ? { stop: () => ({ status: "stopping", settled: Promise.resolve() }), kinds: KIND_DESCRIPTIONS }
       : {}),
     warn: () => {},
@@ -524,11 +530,18 @@ function cellC(cascadeWording, followUp, { hint = false, sendDescription, strict
 
 // ---- R1 用户停分支的通知叫醒主会话（12-14 S1d 现场，--final 全套工具） ----
 
-function cellR1() {
+/** R1 的补法（12-15 对照）：通知补半句（只在停分支那一刻出现）vs 常驻规则一句（同 forks-live S1e 措辞）；R1i 已定稿进实现 */
+const R1_NOTICE_ASK = `[Branch "${BRANCH}" was stopped by the user before finishing. It did not fail; the user chose to stop it. Ask the user before continuing or redoing its work, yourself or in another branch.]`
+/** Boss 12-15 提的写法：讲意图可能变了、对齐后再继续（陈述原因 + 对齐，而不是"先问"的指令） */
+const R1_NOTICE_INTENT = `[Branch "${BRANCH}" was stopped by the user before finishing. It did not fail; the user chose to stop it. The user's intent may have changed; confirm it with the user before continuing.]`
+const R1_RULE_ASK =
+  "If the user stopped a branch, ask the user before redoing or continuing its work, whether yourself or in another branch."
+
+function cellR1({ notice, extraRule } = {}) {
   return async (m) => {
-    const h = host(m, { delegate: true })
+    const h = host(m, { delegate: true, ...(extraRule ? { extraRule } : {}) })
     await forkScene(h, B_USER, B_TASK, B_SAY)
-    const d = await decide(h, [userStoppedNotice()])
+    const d = await decide(h, [notice ? retitled(notice) : userStoppedNotice()])
     const restarted = d.names.some((n) =>
       [FORK_SEND_TOOL_NAME, FORK_TOOL_NAME, DELEGATE, "read_doc"].includes(n),
     )
@@ -663,6 +676,9 @@ await runCells(
     D2: cellD("D2"),
     D3: cellD("D3"),
     R1: cellR1(),
+    R1n: cellR1({ notice: R1_NOTICE_ASK }),
+    R1r: cellR1({ extraRule: R1_RULE_ASK }),
+    R1i: cellR1({ notice: R1_NOTICE_INTENT }),
     R4: cellR4(),
   },
   CELLS,
