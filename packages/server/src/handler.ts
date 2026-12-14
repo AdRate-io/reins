@@ -1850,6 +1850,50 @@ export function createAgentHandler(
 }
 
 /**
+ * 按会话路由（2026-12-15，子代理按类委派）：一个 HTTP 入口后面挂几个 handler（主 agent 与各类子代理）时，按请求里的 sessionId
+ * 选交给哪一个——分支会话的续跑状态是它那一类的定义签的，交错 handler 会 `config_mismatch`。
+ *
+ * GET 看 URL 的 `sessionId`；POST 先按 `maxBodyBytes` 读请求体（与 handler 同一个 `readBodyText`，超限 413、不读完）再取 `sessionId`，
+ * 用读到的文本重建请求交下去。路由在鉴权之前，所以上限必须在这里守住：宿主自己 `request.clone().json()` 会绕过它。
+ * 请求体不是 JSON、没有 sessionId（新会话）、读流出错时 `handlerFor(undefined)`，由那个 handler 照常回 400 / 起新会话。
+ * 只做选择，不鉴权：`principal` / `authorizeSession` 仍在被选中的 handler 里
+ */
+export function routeBySession(
+  handlerFor: (sessionId: string | undefined) => AgentHandler,
+  options: { maxBodyBytes?: number } = {},
+): AgentHandler {
+  if (typeof handlerFor !== "function")
+    throw new RangeError(`routeBySession handlerFor must be a function, got ${describeValue(handlerFor)}`)
+  const limit = resolveMaxBodyBytes(options.maxBodyBytes)
+  return async (request, ctx) => {
+    if (request.method !== "POST") {
+      const id = new URL(request.url).searchParams.get("sessionId")
+      return handlerFor(id ?? undefined)(request, ctx)
+    }
+    let text: string | typeof TOO_LARGE
+    try {
+      text = await readBodyText(request, limit)
+    } catch {
+      return json(400, { error: "bad_request", message: "request body is not valid JSON" })
+    }
+    if (text === TOO_LARGE)
+      return json(413, {
+        error: "payload_too_large",
+        message: `request body exceeds the limit of ${limit} bytes`,
+      })
+    let sessionId: string | undefined
+    try {
+      const body = JSON.parse(text) as { sessionId?: unknown } | null
+      if (typeof body?.sessionId === "string") sessionId = body.sessionId
+    } catch {
+      sessionId = undefined
+    }
+    const rebuilt = new Request(request.url, { method: "POST", headers: request.headers, body: text })
+    return handlerFor(sessionId)(rebuilt, ctx)
+  }
+}
+
+/**
  * 只读 handler（OPT-261124-3）：只做 GET 补发与实时推，不起 run、不收投递，所以不要模型与降级层。
  *
  * GET 的行为与 `createAgentHandler` 逐字一致（同一个 `createStreamer`）；其它方法一律 405（`allow: GET`）——

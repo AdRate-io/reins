@@ -236,6 +236,14 @@ if (out.status === "busy") {
 - `onStop` sees every accepted stop, including one on an idle session — the place to stop the branches a session started (`brain` `branches()` recipe, `cascadeStop`). A `busy` stop didn't take: don't cascade it.
 - Only runs of this process can be stopped.
 
+## Several agents behind one endpoint
+
+When sessions belong to different agent definitions — a main agent and the agents its branches are delegated to — a session's requests must reach the handler that runs it: a resume state is signed with that agent's configuration, and another handler answers `409 config_mismatch`. `routeBySession(handlerFor, { maxBodyBytes? })` returns one `AgentHandler` that picks by `sessionId` (the URL's for `GET`, the body's for `POST`; `undefined` for a new session or an unreadable body) and passes the request, and `ctx`, on. It reads a `POST` body under the same limit as the handler and answers `413` past it: routing runs before `principal` and `authorizeSession`, so a router that reads the body without a limit would let anyone fill your memory. Authorization still happens in the handler it picks.
+
+```ts
+const handle = routeBySession((sessionId) => (sessionId && reviewerSessions.has(sessionId) ? reviewer : main).handler)
+```
+
 ## Images by reference
 
 A user message (or a client-tool result) may carry `{ type: "image", mime, blobId }` instead of inline `data`: `put` the raw bytes into the agent's `BlobStore` under the session's id first, then send the reference. The handler checks every reference **before** it queues a message during a run or starts a run, with the same function the loop uses (`checkImageRefs` from `@reinsjs/core`):

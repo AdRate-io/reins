@@ -159,6 +159,7 @@ export interface BranchStop {
 export type BranchStopHandle =
   | {
       status: "stopping" | "idle"
+      /** 分支停稳后 resolve；不得 reject（server 的 `StopOutcome.settled` 如此）。reject 了按"没停稳"处理 */
       settled: Promise<void>
       afterLate?: () => void | Promise<void>
     }
@@ -623,7 +624,14 @@ export function branches(options: BranchesOptions): Socket {
   const lateFollowUp = (handle: Promise<BranchStopHandle> | BranchStopHandle) => {
     void Promise.resolve(handle)
       .then(async (h) => {
-        if (h.status === "busy") return
+        // 模型已被告知"已要求停止"，宿主随后才回 busy：分支没停、会照常跑完。只能告警，让宿主排查
+        if (h.status === "busy") {
+          warnOnce(
+            "late-busy",
+            `the host answered busy after branch_stop gave up waiting (${h.reason}); the branch was not stopped`,
+          )
+          return
+        }
         await h.settled
         await h.afterLate?.()
       })
@@ -701,8 +709,12 @@ export function branches(options: BranchesOptions): Socket {
               if (first.kind === "error") return failedCall(first.err)
               const handle = first.h
               if (handle.status === "busy") return fail(branchStopBusyText(branch))
+              // settled 不该 reject（server 的保证）；别的宿主 reject 了按"没停稳"处理，afterLate 那条路里会告警
               const second = await Promise.race([
-                handle.settled.then(() => "settled" as const),
+                handle.settled.then(
+                  () => "settled" as const,
+                  () => "failed" as const,
+                ),
                 clock.done,
                 abort.done,
               ])

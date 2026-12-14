@@ -263,7 +263,7 @@ import {
 } from "@reinsjs/brain"
 import type { EventLog, Principal } from "@reinsjs/core"
 import type { AgentHandler, AgentHandlerWithSubmit, HandlerOptions, SubmitInput } from "@reinsjs/server"
-import { InMemoryRunRegistry } from "@reinsjs/server"
+import { InMemoryRunRegistry, routeBySession } from "@reinsjs/server"
 
 /** 一类 agent：`createAgent` 的结果即可（宿主各类共用同一个 store 与名额登记表） */
 type KindAgent = Pick<AgentHandlerWithSubmit, "submit" | "stop"> & { handler: AgentHandler }
@@ -420,22 +420,14 @@ function cascadeStop(
   }
 }
 
-/** HTTP 入口：分支会话的请求（交审批、停止、观看）交给跑它的那一类 agent——续跑状态的 configHash 是那一类定义签的 */
+/**
+ * HTTP 入口：分支会话的请求（交审批、停止、观看）交给跑它的那一类 agent——续跑状态的 configHash 是那一类定义签的。
+ * 取 sessionId 经 server 的 `routeBySession`（POST 先按请求体上限读，别自己 `request.clone().json()`：路由在鉴权之前）
+ */
 function routeByKind(agentFor: AgentFor, kindOf: (sessionId: string) => string | undefined): AgentHandler {
-  return async (request, ctx) => {
-    const sessionId =
-      request.method === "GET"
-        ? new URL(request.url).searchParams.get("sessionId")
-        : await request
-            .clone()
-            .json()
-            .then(
-              (body: { sessionId?: unknown } | null) => body?.sessionId,
-              () => undefined,
-            )
-    const kind = typeof sessionId === "string" ? kindOf(sessionId) : undefined
-    return agentFor(kind).handler(request, ctx)
-  }
+  return routeBySession(
+    (sessionId) => agentFor(sessionId === undefined ? undefined : kindOf(sessionId)).handler,
+  )
 }
 
 /** 只在开机对每个登记过的分支调一次：先按此刻的结局投回、同步审批意见，再交起步与追加消息，都有查重兜着 */
@@ -485,7 +477,7 @@ export const handle = routeByKind(agentFor, (sessionId) => branchOf(sessionId)?.
 // on boot: for (const branch of await allBranches()) await recoverBranch(agentFor, store.log, branch, retryLater)
 ```
 
-`agentFor` is a function so the hooks can be built before the agents exist. Serve HTTP through `routeByKind`: a branch's requests (an approval, a stop, watching it) must reach the agent of its kind — the run state was signed with that kind's definition, and the main agent's handler refuses it with `config_mismatch`. Branches run, and replies are delivered, as the **session's owner** — from your own ownership table (`ownerOf`), not `d.principal`: a run resumed over HTTP by an approver runs as the approver, and using that principal would make the owner's own in-run deliveries 409. On Workers, pass `waitUntil` to `submit` and `stop` (left out above). Things to know:
+`agentFor` is a function so the hooks can be built before the agents exist. Serve HTTP through `routeByKind`: a branch's requests (an approval, a stop, watching it) must reach the agent of its kind — the run state was signed with that kind's definition, and the main agent's handler refuses it with `config_mismatch`. It picks the agent with the server's `routeBySession`, which reads a POST body under the same size limit as the handler (pass `maxBodyBytes` if you changed it); don't route by `request.clone().json()` yourself — routing runs before authorization, so an unbounded read there lets anyone fill your memory. Branches run, and replies are delivered, as the **session's owner** — from your own ownership table (`ownerOf`), not `d.principal`: a run resumed over HTTP by an approver runs as the approver, and using that principal would make the owner's own in-run deliveries 409. On Workers, pass `waitUntil` to `submit` and `stop` (left out above). Things to know:
 
 - **One slot registry for every agent.** Without a `runLease` store, pass the same `InMemoryRunRegistry` as `handler.runs` to every agent, or a stop through one agent won't find a run held by another; with a `runLease` store each agent's lease registry is shared already. Use the same `onEvent` and `onStop` on every agent — branch sessions run under their kind's handler.
 - **Branch runs don't take a slot in your per-agent queue** — if your agent runs one turn at a time, that queue would serialize the branches. Register the branch under the agent and its main session so `sessions().canRead` and `authorizeSession` (watching a branch over HTTP) recognise it.

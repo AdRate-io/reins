@@ -25,6 +25,7 @@ import {
   InMemoryRunRegistry,
   RunConflictError,
   type RunRegistry,
+  routeBySession,
   type StopInput,
   type SubmitInput,
   type SubmitOutcome,
@@ -205,22 +206,14 @@ function cascadeStop(
   }
 }
 
-/** HTTP 入口：分支会话的请求（交审批、停止、观看）交给跑它的那一类 agent——续跑状态的 configHash 是那一类定义签的 */
+/**
+ * HTTP 入口：分支会话的请求（交审批、停止、观看）交给跑它的那一类 agent——续跑状态的 configHash 是那一类定义签的。
+ * 取 sessionId 经 server 的 `routeBySession`（POST 先按请求体上限读，别自己 `request.clone().json()`：路由在鉴权之前）
+ */
 function routeByKind(agentFor: AgentFor, kindOf: (sessionId: string) => string | undefined): AgentHandler {
-  return async (request, ctx) => {
-    const sessionId =
-      request.method === "GET"
-        ? new URL(request.url).searchParams.get("sessionId")
-        : await request
-            .clone()
-            .json()
-            .then(
-              (body: { sessionId?: unknown } | null) => body?.sessionId,
-              () => undefined,
-            )
-    const kind = typeof sessionId === "string" ? kindOf(sessionId) : undefined
-    return agentFor(kind).handler(request, ctx)
-  }
+  return routeBySession(
+    (sessionId) => agentFor(sessionId === undefined ? undefined : kindOf(sessionId)).handler,
+  )
 }
 
 /** 只在开机对每个登记过的分支调一次：先按此刻的结局投回、同步审批意见，再交起步与追加消息，都有查重兜着 */

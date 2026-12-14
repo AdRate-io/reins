@@ -411,7 +411,7 @@
 
 | 对子 | 刻意差异 |
 | --- | --- |
-| 停止通知：用户停的 vs 连带停 / 主会话自停 | 用户停的不提可唤醒（先问用户，2026-12-14）；连带停与 `branch_stop` 的结果、afterLate 补投提可唤醒（2026-12-15 真模型定）——别顺手统一 |
+| 停止通知：用户停的 vs 连带停 / 主会话自停 | 用户停的不提可唤醒（先问用户，2026-12-14）；`branch_stop` 的结果（停稳与"已要求停止"两句）与连带停通知提可唤醒；afterLate 补投那句（"stopped at your request"）不提（2026-12-15 真模型定）——别顺手统一 |
 | `recall` vs `session_recall` | 前者只读本会话、恒可读、只看稳定字段、外溢原件指向 `fetch_blob`；后者跨会话、先问宿主 `canRead`（本会话除外）、过注册表加守卫（读不出的拒绝）、外溢原件直接读 BlobStore——别把两者合并。`session_search` 的命中一律指向 `session_recall`（本会话也是：`recall` 只收 tool_result / user_message，取不回回复与交接摘要） |
 
 ### fail-open 例外（本包相关行）

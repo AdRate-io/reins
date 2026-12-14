@@ -16,6 +16,7 @@ export {
   DEFAULT_HEARTBEAT_MS,
   DEFAULT_MAX_BODY_BYTES,
   IN_PROCESS_REQUEST_URL,
+  routeBySession,
   SESSION_HEADER,
 } from "./handler.js"
 export { type LeasedRunRegistryOptions, leasedRunRegistry } from "./leased-runs.js"

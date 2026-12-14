@@ -1239,6 +1239,47 @@ describe("branch_stop", () => {
     expect(afterLate).toHaveBeenCalledTimes(1)
   })
 
+  it("settled reject（非 server 宿主）：按没停稳出'已要求停止'，告警一次；等不到后宿主才回 busy：告警分支没停", async () => {
+    const log = await opened([BOUND(), TASK_ROW, BOUND()])
+    const afterLate = vi.fn()
+    const rejecting = stopHarness(() => ({
+      status: "stopping",
+      settled: Promise.reject(new Error("lost")),
+      afterLate,
+    }))
+    expect(
+      await exec(
+        (await toolsOf(rejecting.socket, log)).branch_stop,
+        { branch },
+        ctxOf(log, { toolCallId: "t1" }),
+      ),
+    ).toEqual({
+      text: branchStopAskedText(branch),
+      isError: false,
+    })
+    await new Promise((r) => setTimeout(r, 0))
+    expect(afterLate).not.toHaveBeenCalled()
+    expect(rejecting.warn.mock.calls).toEqual([
+      ["[reins/branches] the late follow-up of a branch stop failed: lost"],
+    ])
+
+    let give!: (h: BranchStopHandle) => void
+    const late = stopHarness(() => new Promise<BranchStopHandle>((r) => (give = r)), { stopWaitMs: 5 })
+    expect(
+      await exec((await toolsOf(late.socket, log)).branch_stop, { branch }, ctxOf(log, { toolCallId: "t1" })),
+    ).toEqual({
+      text: branchStopAskedText(branch),
+      isError: false,
+    })
+    give({ status: "busy", reason: "other_instance" })
+    await new Promise((r) => setTimeout(r, 0))
+    expect(late.warn.mock.calls).toEqual([
+      [
+        "[reins/branches] the host answered busy after branch_stop gave up waiting (other_instance); the branch was not stopped",
+      ],
+    ])
+  })
+
   it("busy → isError；宿主抛错 → isError 带 message、告警一次", async () => {
     const log = await opened()
     const busy = stopHarness(() => ({ status: "busy", reason: "other_instance" }))
