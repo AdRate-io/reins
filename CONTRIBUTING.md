@@ -32,8 +32,10 @@ feat: 事件模型与 upcast 表
 
 对应任务：T3
 
-Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ```
+
+结尾署名写做这次提交的 AI 自己的产品名与实际模型名；其他 AI（如 Codex）写自己的名字、模型与所属厂商的 noreply 邮箱，不套用上例。
 
 ## 硬约束
 
