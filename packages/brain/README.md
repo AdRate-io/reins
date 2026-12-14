@@ -234,10 +234,10 @@ What the search covers and how it reports:
 
 With `createAgent` / the server handler, start branches, add messages and deliver replies through `agent.submit` — it takes the same slot and lease as HTTP runs, goes through `onEvent`, and dedupes by `provenance` (`source` + `ref`), so delivering twice writes once. Don't call `agent.run` for a branch yourself: it does not hold the handler's slot, so a user POST at that moment collides on `seq_conflict`. The wiring:
 
-<!-- recipe: packages/brain/src/forks/forks.recipe.test.ts#fork-host -->
+<!-- recipe: packages/brain/src/branches/branches.recipe.test.ts#branch-host -->
 ```ts
 import { createAgent } from "@reinsjs/agent"
-import { branchReplyDraft, branchReplyOf, type ForksOptions, forkMessagesOf, forks } from "@reinsjs/brain"
+import { type BranchesOptions, branches, branchMessagesOf, branchReplyDraft, branchReplyOf } from "@reinsjs/brain"
 import type { EventLog, Principal } from "@reinsjs/core"
 import type { AgentHandlerWithSubmit, HandlerOptions, SubmitInput } from "@reinsjs/server"
 
@@ -257,13 +257,13 @@ async function submitOrRetry(agent: Submitter, input: SubmitInput, retryLater: R
   else if (outcome.status !== "recorded") void outcome.written.then((ok) => ok || retryLater(again))
 }
 
-/** forks({ dispatch }) 的实现：登记分支；分支以主会话的主人执行；起步只叫醒（缺省 auto），追加消息用 always */
-function forkDispatch(
+/** branches({ dispatch }) 的实现：登记分支；分支以主会话的主人执行；起步只叫醒（缺省 auto），追加消息用 always */
+function branchDispatch(
   agent: Submitter,
   register: (branch: BranchRecord) => void | Promise<void>,
   ownerOf: (sessionId: string) => Principal | undefined,
   retryLater: RetryLater,
-): ForksOptions["dispatch"] {
+): BranchesOptions["dispatch"] {
   return async (d) => {
     const owner = ownerOf(d.parentSessionId)
     const as = owner ? { principal: owner } : {}
@@ -306,7 +306,7 @@ async function deliverBranchReply(
 }
 
 /** handler 的 onEvent：分支的 run 收尾（run_ended / run_paused）时投回 */
-function forkReplyHook(
+function branchReplyHook(
   agent: () => Submitter,
   log: EventLog,
   branchOf: (sessionId: string) => BranchRecord | undefined,
@@ -330,7 +330,7 @@ async function recoverBranch(
   await deliverBranchReply(agent, log, branch, retryLater)
   const as = branch.owner ? { principal: branch.owner } : {}
   await submitOrRetry(agent, { sessionId: branch.id, drafts: [], ...as }, retryLater)
-  const messages = forkMessagesOf(await readRaw(log, branch.parent), branch.id)
+  const messages = branchMessagesOf(await readRaw(log, branch.parent), branch.id)
   if (messages.length > 0)
     await submitOrRetry(agent, { sessionId: branch.id, drafts: messages, wake: "always", ...as }, retryLater)
 }
@@ -341,8 +341,8 @@ const agent = createAgent({
   model,
   store,
   tools,
-  sockets: [...yourSockets, forks({ dispatch: forkDispatch(later, saveBranch, ownerOf, retryLater) })],
-  handler: { onEvent: forkReplyHook(() => agent, store.log, branchOf, retryLater) },
+  sockets: [...yourSockets, branches({ dispatch: branchDispatch(later, saveBranch, ownerOf, retryLater) })],
+  handler: { onEvent: branchReplyHook(() => agent, store.log, branchOf, retryLater) },
 })
 // on boot: for (const branch of await allBranches()) await recoverBranch(agent, store.log, branch, retryLater)
 ```

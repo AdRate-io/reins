@@ -1,6 +1,6 @@
 /**
  * 会话 id 的字符口径（真源索引）。原是 server/handler.ts 的本地正则，2026-12-07 挪进 core 共用：
- * HTTP 边界（server）与跨会话工具（brain sessions、forks）判的是同一件事——这个 id 能不能被外部点名。
+ * HTTP 边界（server）与跨会话工具（brain sessions、branches）判的是同一件事——这个 id 能不能被外部点名。
  */
 
 /**

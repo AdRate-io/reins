@@ -1,5 +1,5 @@
 /**
- * forks 的 handler 宿主接线配方（brain README "Forks"）的可执行版本（异步分支 fork 方案第二节「Staffcraft 形状的写法」、第五节「配方」）。
+ * branches 的 handler 宿主接线配方（brain README "Branches"）的可执行版本（异步分支 fork 方案第二节「Staffcraft 形状的写法」、第五节「配方」）。
  * 配方本体与 README 逐字一致，由结构守门 scripts/structure/readme-recipes.test.ts 机械比对。
  * brain 不能依赖 agent 包：测试里把 `createAgentHandler(def)` 的返回值命名为 `agent`，配方块里的 `agent.submit(...)` 因此逐字一致。
  */
@@ -25,11 +25,11 @@ import {
   type SubmitOutcome,
 } from "@reinsjs/server"
 import { describe, expect, it } from "vitest"
-import { type ForksOptions, forks } from "./forks.js"
-import { branchReplyDraft, branchReplyOf, forkMessagesOf } from "./reply.js"
-import { FORK_MESSAGE_SOURCE, FORK_REPLY_SOURCE, FORK_SEND_TOOL_NAME, FORK_TOOL_NAME } from "./rules.js"
+import { type BranchesOptions, branches } from "./branches.js"
+import { branchMessagesOf, branchReplyDraft, branchReplyOf } from "./reply.js"
+import { BRANCH_MESSAGE_SOURCE, BRANCH_REPLY_SOURCE, BRANCH_SEND_TOOL_NAME, FORK_TOOL_NAME } from "./rules.js"
 
-// ---- 配方本体 fork-host（handler 宿主的 forks 接线）----
+// ---- 配方本体 branch-host（handler 宿主的 branches 接线）----
 type Submitter = Pick<AgentHandlerWithSubmit, "submit">
 type RetryLater = (again: () => Promise<void>) => void
 interface BranchRecord {
@@ -46,13 +46,13 @@ async function submitOrRetry(agent: Submitter, input: SubmitInput, retryLater: R
   else if (outcome.status !== "recorded") void outcome.written.then((ok) => ok || retryLater(again))
 }
 
-/** forks({ dispatch }) 的实现：登记分支；分支以主会话的主人执行；起步只叫醒（缺省 auto），追加消息用 always */
-function forkDispatch(
+/** branches({ dispatch }) 的实现：登记分支；分支以主会话的主人执行；起步只叫醒（缺省 auto），追加消息用 always */
+function branchDispatch(
   agent: Submitter,
   register: (branch: BranchRecord) => void | Promise<void>,
   ownerOf: (sessionId: string) => Principal | undefined,
   retryLater: RetryLater,
-): ForksOptions["dispatch"] {
+): BranchesOptions["dispatch"] {
   return async (d) => {
     const owner = ownerOf(d.parentSessionId)
     const as = owner ? { principal: owner } : {}
@@ -95,7 +95,7 @@ async function deliverBranchReply(
 }
 
 /** handler 的 onEvent：分支的 run 收尾（run_ended / run_paused）时投回 */
-function forkReplyHook(
+function branchReplyHook(
   agent: () => Submitter,
   log: EventLog,
   branchOf: (sessionId: string) => BranchRecord | undefined,
@@ -119,7 +119,7 @@ async function recoverBranch(
   await deliverBranchReply(agent, log, branch, retryLater)
   const as = branch.owner ? { principal: branch.owner } : {}
   await submitOrRetry(agent, { sessionId: branch.id, drafts: [], ...as }, retryLater)
-  const messages = forkMessagesOf(await readRaw(log, branch.parent), branch.id)
+  const messages = branchMessagesOf(await readRaw(log, branch.parent), branch.id)
   if (messages.length > 0)
     await submitOrRetry(agent, { sessionId: branch.id, drafts: messages, wake: "always", ...as }, retryLater)
 }
@@ -187,7 +187,7 @@ function host(
   log: EventLog = new InMemoryEventLog(),
   extraSockets: Socket[] = [],
 ) {
-  const branches = new Map<string, BranchRecord>()
+  const records = new Map<string, BranchRecord>()
   const owners = new Map<string, Principal>([[MAIN, OWNER]])
   const retries: (() => Promise<void>)[] = []
   const retryLater: RetryLater = (again) => void retries.push(again)
@@ -202,22 +202,22 @@ function host(
       return outcome
     },
   }
-  const dispatch = forkDispatch(
+  const dispatch = branchDispatch(
     agent,
-    (b) => void branches.set(b.id, b),
+    (b) => void records.set(b.id, b),
     (id) => owners.get(id),
     retryLater,
   )
   handler = createAgentHandler(
-    { log, lowering, model: MODEL, tools, sockets: [forks({ dispatch }), ...extraSockets] },
+    { log, lowering, model: MODEL, tools, sockets: [branches({ dispatch }), ...extraSockets] },
     {
       heartbeatMs: 0,
       runs,
       principal: () => OWNER,
-      onEvent: forkReplyHook(
+      onEvent: branchReplyHook(
         () => agent,
         log,
-        (id) => branches.get(id),
+        (id) => records.get(id),
         retryLater,
       ),
     },
@@ -226,10 +226,10 @@ function host(
   async function settle(): Promise<void> {
     for (let i = 0; i < 100; i++) {
       await new Promise((r) => setTimeout(r, 0))
-      const active = [MAIN, ...branches.keys()].map((id) => runs.get(id)).filter((r) => r !== undefined)
+      const active = [MAIN, ...records.keys()].map((id) => runs.get(id)).filter((r) => r !== undefined)
       if (active.length === 0) {
         await new Promise((r) => setTimeout(r, 0))
-        if ([MAIN, ...branches.keys()].every((id) => runs.get(id) === undefined)) return
+        if ([MAIN, ...records.keys()].every((id) => runs.get(id) === undefined)) return
         continue
       }
       await Promise.all(active.map((r) => r.done))
@@ -247,7 +247,7 @@ function host(
   /** 停止一个会话（回 JSON） */
   const stop = async (sessionId: string) =>
     (await (await post({ sessionId, stop: true })).json()) as { status: string }
-  return { log, handler, agent, branches, owners, retries, retryLater, submits, runs, settle, post, stop }
+  return { log, handler, agent, records, owners, retries, retryLater, submits, runs, settle, post, stop }
 }
 
 async function raw(log: EventLog, sessionId: string): Promise<Event[]> {
@@ -272,7 +272,7 @@ const lastRequestText = (lowering: ScriptedLowering, sessionId: string) =>
     ?.events.map(textOf)
     .join("\n") ?? ""
 
-describe("README 配方：handler 宿主的 forks 接线", () => {
+describe("README 配方：handler 宿主的 branches 接线", () => {
   it("主会话 fork → 分支跑完 → 投回主会话（主会话跑完时 started）；dispatch 与钩子只 await submit()，run 正常收尾", async () => {
     const lowering = scripted((sid, turn) =>
       sid === MAIN
@@ -285,8 +285,8 @@ describe("README 配方：handler 宿主的 forks 接线", () => {
     const h = host(lowering, [])
     await (await h.post({ sessionId: MAIN, input: "go" })).text()
     await h.settle()
-    expect([...h.branches.values()]).toEqual([{ id: BRANCH, parent: MAIN, owner: OWNER }])
-    const replies = await bySource(h.log, MAIN, FORK_REPLY_SOURCE)
+    expect([...h.records.values()]).toEqual([{ id: BRANCH, parent: MAIN, owner: OWNER }])
+    const replies = await bySource(h.log, MAIN, BRANCH_REPLY_SOURCE)
     expect(replies.map(textOf)).toEqual([`[Reply from branch "${BRANCH}"]\nbranch says 0`])
     // 投回那次 submit：主会话已跑完 → started
     const delivery = h.submits.find((s) => s.input.sessionId === MAIN)
@@ -304,14 +304,14 @@ describe("README 配方：handler 宿主的 forks 接线", () => {
     )
     expect(await runsIn(h.log, BRANCH)).toBe(runsBefore)
     // 投回再交一次 → 主会话仍只有一条回复
-    const branch = h.branches.get(BRANCH)
+    const branch = h.records.get(BRANCH)
     if (!branch) throw new Error("branch not registered")
     await deliverBranchReply(h.agent, h.log, branch, h.retryLater)
     await h.settle()
-    expect(await bySource(h.log, MAIN, FORK_REPLY_SOURCE)).toHaveLength(1)
+    expect(await bySource(h.log, MAIN, BRANCH_REPLY_SOURCE)).toHaveLength(1)
   })
 
-  it("分支被停止后再交起步不起 run；fork_send 叫醒它（started），用户再停止后按 forkMessagesOf 原样再交 → recorded", async () => {
+  it("分支被停止后再交起步不起 run；branch_send 叫醒它（started），用户再停止后按 branchMessagesOf 原样再交 → recorded", async () => {
     const branchGate = gateTool("work", { respectAbort: true })
     let branchTurns = 0
     const lowering = scripted((sid, turn) => {
@@ -322,7 +322,9 @@ describe("README 配方：handler 宿主的 forks 接线", () => {
             { drafts: [say("forked")] },
             // 被停分支的回复进来之后：带首尾空格的 branch 入参也认得
             {
-              drafts: [callTool("s1", FORK_SEND_TOOL_NAME, { branch: ` ${BRANCH} `, message: "try again" })],
+              drafts: [
+                callTool("s1", BRANCH_SEND_TOOL_NAME, { branch: ` ${BRANCH} `, message: "try again" }),
+              ],
             },
             { drafts: [say("sent")] },
           ],
@@ -337,18 +339,18 @@ describe("README 配方：handler 宿主的 forks 接线", () => {
     await (await h.post({ sessionId: MAIN, input: "go" })).text()
     await branchGate.entered(1)
     expect((await h.stop(BRANCH)).status).toBe("stopping")
-    // 停止的回复投回主会话 → 主会话被叫醒、发 fork_send → 分支被叫醒、再次停在 work 上
+    // 停止的回复投回主会话 → 主会话被叫醒、发 branch_send → 分支被叫醒、再次停在 work 上
     await branchGate.entered(2)
-    // 停止的回复已投回主会话（主会话跑完 → 叫醒），主会话下一轮发了 fork_send
-    expect((await bySource(h.log, MAIN, FORK_REPLY_SOURCE)).map(textOf)).toEqual([
+    // 停止的回复已投回主会话（主会话跑完 → 叫醒），主会话下一轮发了 branch_send
+    expect((await bySource(h.log, MAIN, BRANCH_REPLY_SOURCE)).map(textOf)).toEqual([
       `[Branch "${BRANCH}" was stopped by the user before finishing. It did not fail; the user chose to stop it.]`,
     ])
     const send = h.submits.find((s) => s.input.sessionId === BRANCH && s.input.drafts.length > 0)
     expect(send?.input.wake).toBe("always")
     expect(send?.outcome.status).toBe("started")
-    expect(await bySource(h.log, BRANCH, FORK_MESSAGE_SOURCE)).toHaveLength(1)
+    expect(await bySource(h.log, BRANCH, BRANCH_MESSAGE_SOURCE)).toHaveLength(1)
 
-    // fork_send 叫醒的 run 停在 work 上：用户再停止
+    // branch_send 叫醒的 run 停在 work 上：用户再停止
     expect((await h.stop(BRANCH)).status).toBe("stopping")
     await h.settle()
     expect(await statusOf(h.log, BRANCH)).toMatchObject({ state: "paused", stopped: true })
@@ -357,15 +359,15 @@ describe("README 配方：handler 宿主的 forks 接线", () => {
     expect((await h.agent.submit({ sessionId: BRANCH, drafts: [], principal: OWNER })).status).toBe(
       "recorded",
     )
-    // 按 forkMessagesOf 原样再交（always）→ 已写入、按 auto 判 → recorded、不起 run
-    const messages = forkMessagesOf(await raw(h.log, MAIN), BRANCH)
+    // 按 branchMessagesOf 原样再交（always）→ 已写入、按 auto 判 → recorded、不起 run
+    const messages = branchMessagesOf(await raw(h.log, MAIN), BRANCH)
     expect(messages).toHaveLength(1)
     expect(
       (await h.agent.submit({ sessionId: BRANCH, drafts: messages, wake: "always", principal: OWNER }))
         .status,
     ).toBe("recorded")
     expect(branchTurns).toBe(turnsBefore)
-    expect(await bySource(h.log, BRANCH, FORK_MESSAGE_SOURCE)).toHaveLength(1)
+    expect(await bySource(h.log, BRANCH, BRANCH_MESSAGE_SOURCE)).toHaveLength(1)
   })
 
   it("分支起步即被停止（模型一个字都没说）后，再交起步不起 run", async () => {
@@ -443,9 +445,9 @@ describe("README 配方：handler 宿主的 forks 接线", () => {
     expect(lastRequestText(lowering, MAIN)).toContain(`[Reply from branch "${BRANCH}"]\nbranch result`)
   })
 
-  it("进程死在 fork_send 草稿还在信箱里：新 handler 按 recoverBranch 恢复，分支里有且只有一条该消息", async () => {
+  it("进程死在 branch_send 草稿还在信箱里：新 handler 按 recoverBranch 恢复，分支里有且只有一条该消息", async () => {
     const log = new InMemoryEventLog()
-    // ② 分支第 1 轮调一件不可重放、永不放行的闸门工具；主会话在 fork 与 fork_send 之间等"分支已进入闸门"
+    // ② 分支第 1 轮调一件不可重放、永不放行的闸门工具；主会话在 fork 与 branch_send 之间等"分支已进入闸门"
     const stuck = gateTool("stuck", { replayable: false })
     const waitBranch: Tool = {
       name: "wait_branch",
@@ -463,7 +465,7 @@ describe("README 配方：handler 宿主的 forks 接线", () => {
             [
               { drafts: [callTool("f1", FORK_TOOL_NAME, { task: "do x" })] },
               { drafts: [callTool("w1", "wait_branch", {})] },
-              { drafts: [callTool("s1", FORK_SEND_TOOL_NAME, { branch: BRANCH, message: "also y" })] },
+              { drafts: [callTool("s1", BRANCH_SEND_TOOL_NAME, { branch: BRANCH, message: "also y" })] },
               { drafts: [say("main done")] },
             ],
             turn,
@@ -475,7 +477,7 @@ describe("README 配方：handler 宿主的 forks 接线", () => {
     const send = old.submits.find((s) => s.input.sessionId === BRANCH && s.input.drafts.length > 0)
     expect(send?.outcome.status).toBe("queued")
     // ③ 丢掉旧 handler 前：分支时间线里还没有这条消息，旧 written 还没落定
-    expect(await bySource(log, BRANCH, FORK_MESSAGE_SOURCE)).toEqual([])
+    expect(await bySource(log, BRANCH, BRANCH_MESSAGE_SOURCE)).toEqual([])
     if (send?.outcome.status !== "queued") throw new Error("expected queued")
     const settled = await Promise.race([
       send.outcome.written.then(() => true),
@@ -486,29 +488,29 @@ describe("README 配方：handler 宿主的 forks 接线", () => {
     // ④ 新 handler：新的 runs、共用同一存储；开机对登记过的分支调 recoverBranch
     const newLowering = scripted((sid) => ({ drafts: [say(sid === MAIN ? "main again" : "branch resumed")] }))
     const fresh = host(newLowering, [stuck.tool, waitBranch], log)
-    for (const branch of old.branches.values()) fresh.branches.set(branch.id, branch)
-    for (const branch of fresh.branches.values())
+    for (const branch of old.records.values()) fresh.records.set(branch.id, branch)
+    for (const branch of fresh.records.values())
       await recoverBranch(fresh.agent, log, branch, fresh.retryLater)
     await fresh.settle()
-    const delivered = await bySource(log, BRANCH, FORK_MESSAGE_SOURCE)
+    const delivered = await bySource(log, BRANCH, BRANCH_MESSAGE_SOURCE)
     expect(delivered).toHaveLength(1)
     expect(textOf(delivered[0])).toContain("also y")
     // 闸门工具落"结果未知"、不重放；分支结束后回复照常投回
     expect(await statusOf(log, BRANCH)).toMatchObject({ state: "done" })
-    expect((await bySource(log, MAIN, FORK_REPLY_SOURCE)).map(textOf)).toEqual([
+    expect((await bySource(log, MAIN, BRANCH_REPLY_SOURCE)).map(textOf)).toEqual([
       `[Reply from branch "${BRANCH}"]\nbranch resumed`,
     ])
     expect(fresh.retries).toEqual([])
   })
 
-  it("分支已以 done 结束、回复没投回、还有一条没送到的 fork_send：recoverBranch 先投回那次 done 的回复，再叫醒", async () => {
+  it("分支已以 done 结束、回复没投回、还有一条没送到的 branch_send：recoverBranch 先投回那次 done 的回复，再叫醒", async () => {
     const log = new InMemoryEventLog()
     const lowering = scripted((sid, turn) =>
       sid === MAIN
         ? pick(
             [
               { drafts: [callTool("f1", FORK_TOOL_NAME, { task: "do x" })] },
-              { drafts: [callTool("s1", FORK_SEND_TOOL_NAME, { branch: BRANCH, message: "late note" })] },
+              { drafts: [callTool("s1", BRANCH_SEND_TOOL_NAME, { branch: BRANCH, message: "late note" })] },
               { drafts: [say("main done")] },
             ],
             turn,
@@ -523,7 +525,7 @@ describe("README 配方：handler 宿主的 forks 接线", () => {
         lowering,
         model: MODEL,
         sockets: [
-          forks({
+          branches({
             dispatch: async (d) => {
               if (d.kind !== "start") return
               records.set(d.branchSessionId, {
@@ -553,7 +555,7 @@ describe("README 配方：handler 宿主的 forks 接线", () => {
     const done = await statusOf(log, BRANCH)
     expect(done).toMatchObject({ state: "done" })
     if (done.state !== "done") return
-    expect(await bySource(log, MAIN, FORK_REPLY_SOURCE)).toEqual([])
+    expect(await bySource(log, MAIN, BRANCH_REPLY_SOURCE)).toEqual([])
 
     const fresh = host(
       scripted((sid) => ({ drafts: [say(sid === MAIN ? "main again" : "branch after note")] })),
@@ -561,21 +563,21 @@ describe("README 配方：handler 宿主的 forks 接线", () => {
       log,
     )
     for (const branch of records.values()) {
-      fresh.branches.set(branch.id, branch)
+      fresh.records.set(branch.id, branch)
       await recoverBranch(fresh.agent, log, branch, fresh.retryLater)
     }
     await fresh.settle()
-    const replies = await bySource(log, MAIN, FORK_REPLY_SOURCE)
+    const replies = await bySource(log, MAIN, BRANCH_REPLY_SOURCE)
     expect(replies[0]?.provenance?.ref).toBe(`${BRANCH}#${done.seq}`)
     expect(textOf(replies[0])).toBe(`[Reply from branch "${BRANCH}"]\nbranch 0`)
     // 随后追加消息叫醒了分支，它的新回复也投回了
-    expect(await bySource(log, BRANCH, FORK_MESSAGE_SOURCE)).toHaveLength(1)
+    expect(await bySource(log, BRANCH, BRANCH_MESSAGE_SOURCE)).toHaveLength(1)
     expect(replies.map(textOf).at(-1)).toBe(`[Reply from branch "${BRANCH}"]\nbranch after note`)
   })
 
   it("branchReplyDraft 的 ref 带分支 id 与结局 seq", () => {
     expect(branchReplyDraft(BRANCH, { status: "done", seq: 3, text: "x" }).provenance).toEqual({
-      source: FORK_REPLY_SOURCE,
+      source: BRANCH_REPLY_SOURCE,
       ref: `${BRANCH}#3`,
     })
     expect(branchReplyOf([])).toEqual({ status: "unknown" })

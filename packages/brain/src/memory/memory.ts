@@ -27,9 +27,12 @@ import {
   executeMemoryCommand,
   expandMemoryDirectories,
   MEMORY_INPUT_SCHEMA,
+  MEMORY_READONLY_INPUT_SCHEMA,
+  MEMORY_READONLY_TEXT,
   type MemoryCommand,
   type MemoryLimits,
   parseMemoryCommand,
+  parseMemoryViewCommand,
 } from "./commands.js"
 import {
   assertFirstLineMaxChars,
@@ -43,8 +46,11 @@ import {
 import { hasMemorySegment, MEMORY_ROOT, resolveMemoryPath } from "./paths.js"
 import {
   MEMORY_INDEX_EMPTY_TEXT,
+  MEMORY_INDEX_READONLY_RULES,
   MEMORY_INDEX_RULES,
   MEMORY_INDEX_UNAVAILABLE_TEXT,
+  MEMORY_READONLY_RULES,
+  MEMORY_READONLY_TOOL_DESCRIPTION,
   MEMORY_RULES,
   MEMORY_TOOL_DESCRIPTION,
   MEMORY_TOOL_NAME,
@@ -113,7 +119,13 @@ export interface MemoryOptions {
    * 别再用 `pins()` 声明同名快照。缺省不开（没开时工具、规则、行为逐字不变）
    */
   index?: boolean | MemoryIndexOptions
-  /** 规则提示：缺省内置英文文案（开了 `index` 用 `MEMORY_INDEX_RULES`）；传字符串替换；false 则不碰系统提示 */
+  /**
+   * 整块只读（2026-12-15）：工具只剩 `view`（独立的说明与 schema，模型看不到写命令），写命令一律 isError、不碰存储；
+   * 规则换成只读版（`MEMORY_READONLY_RULES` / `MEMORY_INDEX_READONLY_RULES`），工具可重放。给"项目内的旁观者"类子代理用：
+   * 读得到项目记录的记忆、不能改。缺省 false。共享只读 + 私有可写的挂载表不在这里（OPT-260910-1 仍搁置）
+   */
+  readOnly?: boolean
+  /** 规则提示：缺省内置英文文案（开了 `index` 用 `MEMORY_INDEX_RULES`，只读用只读版）；传字符串替换；false 则不碰系统提示 */
   rules?: string | false
   /**
    * 告警出口（各自每个 memory() 实例只告警一次）：没有 MemoryStore；namespace 返回值不合规（给了 `index.onError` 时索引路径上的改由它报，工具路径照旧告警）；工具表里已有别家的 memory 工具
@@ -141,6 +153,10 @@ export function memory(opts: MemoryOptions = {}): Socket {
   if (opts.namespace !== undefined && typeof opts.namespace !== "function") {
     throw new RangeError("memory.namespace must be a function")
   }
+  if (opts.readOnly !== undefined && typeof opts.readOnly !== "boolean") {
+    throw new RangeError(`memory.readOnly must be a boolean, got ${typeof opts.readOnly}`)
+  }
+  const readOnly = opts.readOnly === true
   const directories = expandMemoryDirectories(resolveDirectories(opts.directories))
   const index = resolveIndex(opts.index)
   const hostNamespace = opts.namespace
@@ -203,14 +219,20 @@ export function memory(opts: MemoryOptions = {}): Socket {
 
   const tool: Tool<MemoryCommand> = {
     name: MEMORY_TOOL_NAME,
-    description: MEMORY_TOOL_DESCRIPTION,
-    inputSchema: MEMORY_INPUT_SCHEMA as unknown as Record<string, unknown>,
-    validate: parseMemoryCommand,
+    description: readOnly ? MEMORY_READONLY_TOOL_DESCRIPTION : MEMORY_TOOL_DESCRIPTION,
+    inputSchema: (readOnly ? MEMORY_READONLY_INPUT_SCHEMA : MEMORY_INPUT_SCHEMA) as unknown as Record<
+      string,
+      unknown
+    >,
+    validate: readOnly ? parseMemoryViewCommand : parseMemoryCommand,
     risk: "low",
     // low 只表示不用问人；insert / str_replace / delete / rename 不幂等（再跑一遍会插重复行、把成功的删除报成不存在），
-    // 开始动手后被中断的调用续跑时不能重放，落"结果未知"由模型 view 后自己判断
-    replayable: false,
+    // 开始动手后被中断的调用续跑时不能重放，落"结果未知"由模型 view 后自己判断。只读时只有 view，可重放
+    replayable: readOnly,
     async execute(cmd, ctx) {
+      // schema 与 validate 之外再拦一道：宿主绕过 validate 直接调 execute 时也不碰存储
+      if (readOnly && cmd.command !== "view")
+        return { content: [{ type: "text", text: MEMORY_READONLY_TEXT }], isError: true }
       if (!ctx.memory) {
         // 正常装法到不了这里（没有 MemoryStore 时工具不注册）；宿主自己把工具塞进 LoopConfig.tools 才会
         return {
@@ -266,7 +288,8 @@ export function memory(opts: MemoryOptions = {}): Socket {
   const available = (setup: SocketSetup): boolean => {
     if (setup.memory) {
       if (!registers(setup)) return false
-      if (typeof setup.memory.writeIf !== "function" && !warnedNoWriteIf) {
+      // 只读时不写，条件写缺不缺无所谓
+      if (!readOnly && typeof setup.memory.writeIf !== "function" && !warnedNoWriteIf) {
         warnedNoWriteIf = true
         warn(
           "[reins/memory] The MemoryStore has no writeIf, so memory edits and renames fall back to plain overwrites: if two sessions edit the same memory file at the same time, the later write silently replaces the earlier one. Implement writeIf on the store (and forward it from any wrapper around it) to get conflict detection.",
@@ -288,7 +311,15 @@ export function memory(opts: MemoryOptions = {}): Socket {
     tools: (setup) => (available(setup) ? [tool as Tool] : undefined),
   }
   if (opts.rules !== false) {
-    const rules = opts.rules ?? (index ? MEMORY_INDEX_RULES : MEMORY_RULES)
+    const rules =
+      opts.rules ??
+      (readOnly
+        ? index
+          ? MEMORY_INDEX_READONLY_RULES
+          : MEMORY_READONLY_RULES
+        : index
+          ? MEMORY_INDEX_RULES
+          : MEMORY_RULES)
     socket.systemPrompt = (setup) => (available(setup) ? rules : undefined)
   }
 

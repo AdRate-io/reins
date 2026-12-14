@@ -3,8 +3,23 @@
  */
 import { type Event, STOPPED_NOTE, stopTextsOf } from "@reinsjs/core"
 import { describe, expect, it } from "vitest"
-import { type BranchReply, branchReplyDraft, branchReplyOf } from "./reply.js"
-import { FORK_REPLY_SOURCE, FORK_TASK_SOURCE, forkReplyTruncatedText } from "./rules.js"
+import {
+  approvalCommentDraft,
+  type BranchReply,
+  branchApprovalCommentsOf,
+  branchMessagesOf,
+  branchReplyDraft,
+  branchReplyOf,
+} from "./reply.js"
+import {
+  BRANCH_APPROVAL_COMMENT_SOURCE,
+  BRANCH_MESSAGE_OPENING,
+  BRANCH_MESSAGE_SOURCE,
+  BRANCH_REPLY_SOURCE,
+  BRANCH_TASK_SOURCE,
+  branchReplyTruncatedText,
+} from "./rules.js"
+import { branchTaskOf, openedBranchOf } from "./task.js"
 
 type Row = [type: string, payload?: unknown, extra?: Record<string, unknown>]
 
@@ -31,7 +46,7 @@ const USER = (text: string): Row => ["core.user_message", { content: [{ type: "t
 const TASK: Row = [
   "core.user_message",
   { content: [{ type: "text", text: "task" }] },
-  { provenance: { source: FORK_TASK_SOURCE, ref: "main" } },
+  { provenance: { source: BRANCH_TASK_SOURCE, ref: "main" } },
 ]
 const TEXT = (text: string): Row => ["core.model_text", { text }]
 const CALL = (id: string): Row => ["core.tool_call", { toolCallId: id, name: "t", args: {} }]
@@ -113,6 +128,9 @@ describe("branchReplyOf：结局映射", () => {
       stoppedBy: "host",
     })
     expect(paused({ stopped: true })).toMatchObject({ stopped: true, stoppedBy: "user" })
+    // 新事件读结构化的 stoppedBy（2026-12-15），四种原样
+    for (const by of ["user", "host", "parent", "cascade"])
+      expect(paused({ stopped: true, stoppedBy: by })).toMatchObject({ stopped: true, stoppedBy: by })
     // 不是停止的暂停不带 stoppedBy
     expect(paused({})).not.toHaveProperty("stoppedBy")
   })
@@ -271,6 +289,19 @@ describe("branchReplyDraft", () => {
     expect(
       body({ status: "paused", seq: 9, reason: "host", stopped: true, stoppedBy: "host", text: "" }),
     ).toBe(`[Branch "${id}" was stopped before finishing.]`)
+    // 主会话经 branch_stop 停的（只出现在 afterLate 补投里）与随主会话连带停的：提可唤醒（刻意不对称）
+    expect(
+      body({ status: "paused", seq: 9, reason: "host", stopped: true, stoppedBy: "parent", text: "w" }),
+    ).toBe(`[Branch "${id}" was stopped at your request (branch_stop) before finishing.]\nIts last words:\nw`)
+    expect(
+      body({ status: "paused", seq: 9, reason: "host", stopped: true, stoppedBy: "cascade", text: "" }),
+    ).toBe(
+      `[Branch "${id}" was stopped together with this session when the user stopped the session. It did not fail. branch_send wakes it to continue from where it stopped.]`,
+    )
+    // 用户停的那句绝不提可唤醒（2026-12-14 先问用户）
+    expect(
+      body({ status: "paused", seq: 9, reason: "host", stopped: true, stoppedBy: "user", text: "" }),
+    ).not.toMatch(/branch_send|wake/)
     expect(body({ status: "paused", seq: 9, reason: "budget", stopped: false, text: "y" })).toBe(
       `[Branch "${id}" is paused (budget).]\nIts last words:\ny`,
     )
@@ -281,7 +312,7 @@ describe("branchReplyDraft", () => {
       type: "core.user_message",
       actor: "host",
       trust: "untrusted",
-      provenance: { source: FORK_REPLY_SOURCE, ref: `${id}#42` },
+      provenance: { source: BRANCH_REPLY_SOURCE, ref: `${id}#42` },
       payload: { content: [{ type: "text", text: `[Reply from branch "${id}"]\na` }] },
     })
   })
@@ -289,10 +320,10 @@ describe("branchReplyDraft", () => {
   it("超过 maxChars：截到 maxChars，正文末尾接截断说明", () => {
     const long = "a".repeat(1500)
     expect(body({ status: "done", seq: 1, text: long }, 1000)).toBe(
-      `[Reply from branch "${id}"]\n${"a".repeat(1000)}\n${forkReplyTruncatedText(id, 1000)}`,
+      `[Reply from branch "${id}"]\n${"a".repeat(1000)}\n${branchReplyTruncatedText(id, 1000)}`,
     )
     expect(body({ status: "error", seq: 1, category: "c", text: long }, 1000)).toBe(
-      `[Branch "${id}" stopped with an error (c).]\nIts last words:\n${"a".repeat(1000)}\n${forkReplyTruncatedText(id, 1000)}`,
+      `[Branch "${id}" stopped with an error (c).]\nIts last words:\n${"a".repeat(1000)}\n${branchReplyTruncatedText(id, 1000)}`,
     )
     expect(body({ status: "done", seq: 1, text: "a".repeat(20000) })).toBe(
       `[Reply from branch "${id}"]\n${"a".repeat(20000)}`,
@@ -307,5 +338,167 @@ describe("branchReplyDraft", () => {
       expect(() => branchReplyDraft(id, { status: "done", seq: 1, text: "" }, { maxChars: bad })).toThrow(
         "branchReplyDraft maxChars must be an integer >= 1000, got",
       )
+  })
+})
+
+describe("branchTaskOf / openedBranchOf / branchMessagesOf：子代理类名与老工具名", () => {
+  it("branchTaskOf：delegate 写的任务带合规 delegateKind 时给出 agentKind；不合规或 fork 任务不给", () => {
+    const task = (meta?: unknown): Row => [
+      "core.user_message",
+      { content: [{ type: "text", text: "t" }], ...(meta !== undefined ? { meta } : {}) },
+      { provenance: { source: BRANCH_TASK_SOURCE, ref: "main" } },
+    ]
+    expect(branchTaskOf(build([task({ delegateKind: "reviewer" })]))).toEqual({
+      seq: 1,
+      parentSessionId: "main",
+      agentKind: "reviewer",
+    })
+    expect(branchTaskOf(build([task({ delegateKind: "Bad Kind" })]))).toEqual({
+      seq: 1,
+      parentSessionId: "main",
+    })
+    expect(branchTaskOf(build([task()]))).toEqual({ seq: 1, parentSessionId: "main" })
+  })
+
+  const call = (id: string, name: string, args: unknown): Row => [
+    "core.tool_call",
+    { toolCallId: id, name, args },
+  ]
+  const result = (id: string, name: string, isError = false): Row => [
+    "core.tool_result",
+    { toolCallId: id, name, content: [], isError },
+  ]
+  const derive = (id: string) => `main/fork/${id}`
+
+  it("openedBranchOf：认成功的 fork / delegate（带 to），不认失败的、别的工具与推不出的", () => {
+    const rows = build([
+      BOUND,
+      call("f1", "fork", { task: "a" }),
+      call("d1", "delegate", { task: "b", to: "reviewer" }),
+      call("d2", "delegate", { task: "c", to: "reviewer" }),
+      call("x1", "other", {}),
+      result("f1", "fork"),
+      result("d1", "delegate"),
+      result("d2", "delegate", true),
+      result("x1", "other"),
+    ])
+    expect(openedBranchOf(rows, "main/fork/f1", derive)).toEqual({ toolCallId: "f1", name: "fork" })
+    expect(openedBranchOf(rows, "main/fork/d1", derive)).toEqual({
+      toolCallId: "d1",
+      name: "delegate",
+      agentKind: "reviewer",
+    })
+    expect(openedBranchOf(rows, "main/fork/d2", derive)).toBeUndefined()
+    expect(openedBranchOf(rows, "main/fork/x1", derive)).toBeUndefined()
+    expect(openedBranchOf(rows, "main/fork/f1", () => undefined)).toBeUndefined()
+  })
+
+  it("老会话（改名前）：fork + fork_send 的组合照样认出分支、重建追加消息，与新名逐字同形", () => {
+    const rows = build([
+      BOUND,
+      call("f1", "fork", { task: "a" }),
+      result("f1", "fork"),
+      call("s1", "fork_send", { branch: "main/fork/f1", message: " old " }),
+      result("s1", "fork_send"),
+      call("s2", "branch_send", { branch: "main/fork/f1", message: "new" }),
+      result("s2", "branch_send"),
+    ]).map((e) => ({ ...e, sessionId: "main" }))
+    expect(openedBranchOf(rows, "main/fork/f1", derive)).toEqual({ toolCallId: "f1", name: "fork" })
+    expect(branchMessagesOf(rows, "main/fork/f1")).toEqual([
+      {
+        type: "core.user_message",
+        actor: "model",
+        provenance: { source: BRANCH_MESSAGE_SOURCE, ref: "main/s1" },
+        payload: { content: [{ type: "text", text: `${BRANCH_MESSAGE_OPENING}\n\nold` }] },
+      },
+      {
+        type: "core.user_message",
+        actor: "model",
+        provenance: { source: BRANCH_MESSAGE_SOURCE, ref: "main/s2" },
+        payload: { content: [{ type: "text", text: `${BRANCH_MESSAGE_OPENING}\n\nnew` }] },
+      },
+    ])
+  })
+})
+
+describe("审批意见：branchApprovalCommentsOf / approvalCommentDraft", () => {
+  const decision = (toolCallId: string, payload: Record<string, unknown>, actor = "host"): Row => [
+    "core.approval_decision",
+    { toolCallId, ...payload },
+    { actor, trust: actor === "host" ? "principal" : "system" },
+  ]
+  const call = (id: string, name: string): Row => ["core.tool_call", { toolCallId: id, name, args: {} }]
+
+  it("只取任务之后、actor host、意见非空的结论；策略拒绝（system）与复制来的主会话结论不算；工具名查找", () => {
+    const rows = build([
+      BOUND,
+      call("m1", "deploy"),
+      // 复制来的主会话自己的结论（seq 在任务之前）
+      decision("m1", { approved: false, by: "alice", reason: "not now" }),
+      TASK,
+      BOUND,
+      call("c1", "send_email"),
+      decision("c1", { approved: false, by: "alice", reason: "  以后别群发  " }),
+      call("c2", "deploy"),
+      decision("c2", { approved: true, by: "alice", reason: "ok, but tag it" }),
+      call("c3", "deploy"),
+      decision("c3", { approved: false, by: "policy:p1", reason: "blocked" }, "system"),
+      decision("c4", { approved: false, by: "alice", reason: "   " }),
+      decision("c5", { approved: false, by: "timer", reason: "timed out" }),
+    ])
+    expect(branchApprovalCommentsOf(rows)).toEqual([
+      {
+        seq: 7,
+        toolCallId: "c1",
+        toolName: "send_email",
+        approved: false,
+        by: "alice",
+        reason: "以后别群发",
+      },
+      { seq: 9, toolCallId: "c2", toolName: "deploy", approved: true, by: "alice", reason: "ok, but tag it" },
+      { seq: 13, toolCallId: "c5", toolName: "a tool", approved: false, by: "timer", reason: "timed out" },
+    ])
+    // 不是分支：空
+    expect(
+      branchApprovalCommentsOf(
+        build([BOUND, call("c1", "x"), decision("c1", { approved: false, by: "a", reason: "r" })]),
+      ),
+    ).toEqual([])
+  })
+
+  it("草稿：两种正文逐字、壳字段、who 校验、意见截断到 2000", () => {
+    const comment = {
+      seq: 7,
+      toolCallId: "c1",
+      toolName: "send_email",
+      approved: false,
+      by: "alice",
+      reason: "以后别群发",
+    }
+    expect(approvalCommentDraft("main/fork/f1", comment)).toEqual({
+      type: "core.user_message",
+      actor: "host",
+      trust: "principal",
+      provenance: { source: BRANCH_APPROVAL_COMMENT_SOURCE, ref: "main/fork/f1#7" },
+      payload: {
+        content: [
+          {
+            type: "text",
+            text: '[The user denied branch "main/fork/f1"\'s request to call send_email and commented: "以后别群发" The branch has received this comment and is handling it.]',
+          },
+        ],
+      },
+    })
+    const textOf = (d: ReturnType<typeof approvalCommentDraft>) =>
+      (d.payload as { content: { text: string }[] }).content[0]?.text
+    expect(textOf(approvalCommentDraft("b", { ...comment, approved: true }, { who: "Alice" }))).toBe(
+      '[Alice approved branch "b"\'s request to call send_email and commented: "以后别群发" The branch has received this comment and is handling it.]',
+    )
+    expect(BRANCH_APPROVAL_COMMENT_SOURCE).toBe("fork.approval_comment")
+    for (const who of ["", "a\nb", "x".repeat(65)])
+      expect(() => approvalCommentDraft("b", comment, { who })).toThrow(RangeError)
+    const long = textOf(approvalCommentDraft("b", { ...comment, reason: "r".repeat(3000) })) ?? ""
+    expect(long).toContain(`"${"r".repeat(2000)}"`)
+    expect(long).not.toContain("r".repeat(2001))
   })
 })

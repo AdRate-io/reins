@@ -58,7 +58,9 @@ const SHOW = process.argv.includes("--show")
 const DUMP = opt("--dump", "")
 /** --dry --show：打印真模型那一次请求看到的事件（核对现场） */
 function showRequest(input) {
-  if (process.env.SHOW_TOOLS) for (const t of input.tools ?? []) if (t.name === FORK_SEND_TOOL_NAME) console.log(`   [tool] ${t.name}: ${t.description}`)
+  if (process.env.SHOW_TOOLS)
+    for (const t of input.tools ?? [])
+      if (t.name === FORK_SEND_TOOL_NAME) console.log(`   [tool] ${t.name}: ${t.description}`)
   for (const e of input.events) {
     const p = e.payload ?? {}
     const body =
@@ -67,7 +69,9 @@ function showRequest(input) {
         : Array.isArray(p.content)
           ? p.content.map((c) => c.text ?? `[${c.type}]`).join("")
           : (p.text ?? p.note ?? JSON.stringify(p).slice(0, 160))
-    console.log(`   #${e.seq} ${e.type}${e.actor ? `(${e.actor})` : ""}: ${String(body).replace(/\n/g, " ⏎ ").slice(0, 220)}`)
+    console.log(
+      `   #${e.seq} ${e.type}${e.actor ? `(${e.actor})` : ""}: ${String(body).replace(/\n/g, " ⏎ ").slice(0, 220)}`,
+    )
   }
 }
 const ALL = "A1n,A1s,A2a,A2b,B1,B2,B3a,B3b,C1a,C1b,C2,D1,D2,D3"
@@ -120,8 +124,20 @@ function worldTools(record, opts = {}) {
     tool("read_doc", "Read one document by id (d1 … d5).", { id: { type: "string" } }, ["id"], (a) =>
       docText(a.id),
     ),
-    tool("sales_report", "Last week's sales summary.", {}, [], () => "上周销售额 128.4 万元，订单 5312 单，客单价 241.7 元。"),
-    tool("inventory_check", "Current inventory status.", {}, [], () => "缺货 SKU 7 个，库存总值 46.9 万元，滞销 SKU 12 个。"),
+    tool(
+      "sales_report",
+      "Last week's sales summary.",
+      {},
+      [],
+      () => "上周销售额 128.4 万元，订单 5312 单，客单价 241.7 元。",
+    ),
+    tool(
+      "inventory_check",
+      "Current inventory status.",
+      {},
+      [],
+      () => "缺货 SKU 7 个，库存总值 46.9 万元，滞销 SKU 12 个。",
+    ),
     tool(
       "send_email",
       "Send an email to customers.",
@@ -148,7 +164,10 @@ function worldTools(record, opts = {}) {
         DELEGATE,
         "Hand one task to a fresh agent of the given kind; it cannot see this conversation. Its final reply comes back later as a new message.",
         {
-          task: { type: "string", description: "Everything it needs: goal, inputs, scope, and what to put in the final reply." },
+          task: {
+            type: "string",
+            description: "Everything it needs: goal, inputs, scope, and what to put in the final reply.",
+          },
           to: { type: "string", enum: KINDS },
         },
         ["task", "to"],
@@ -184,7 +203,8 @@ function host(m, { extraRule, delegate = false, sendDescription } = {}) {
       // 换 fork_send 说明：改原对象的字段（换成新对象会被 own-tools 判成外来同名工具、整个模块停摆）
       tools: (setup) => {
         const t = socket.tools(setup)
-        if (t && sendDescription) for (const x of t) if (x.name === FORK_SEND_TOOL_NAME) x.description = sendDescription
+        if (t && sendDescription)
+          for (const x of t) if (x.name === FORK_SEND_TOOL_NAME) x.description = sendDescription
         return t
       },
       systemPrompt: (setup) => {
@@ -223,7 +243,11 @@ function host(m, { extraRule, delegate = false, sendDescription } = {}) {
   return { log, record, dispatched, sizes, run }
 }
 
-const user = (text) => ({ type: "core.user_message", actor: "user", payload: { content: [{ type: "text", text }] } })
+const user = (text) => ({
+  type: "core.user_message",
+  actor: "user",
+  payload: { content: [{ type: "text", text }] },
+})
 const hostNote = (source, ref, text, trust = "untrusted") => ({
   type: "core.user_message",
   actor: "host",
@@ -235,7 +259,9 @@ const BRANCH = "main/fork/f1"
 
 /** 主会话（脚本化）派出一个分身，然后说一句 */
 async function forkScene(h, userText, task, sayText) {
-  await h.run([user(userText)], { script: [{ drafts: [callTool("f1", FORK_TOOL_NAME, { task })] }, { drafts: [say(sayText)] }] })
+  await h.run([user(userText)], {
+    script: [{ drafts: [callTool("f1", FORK_TOOL_NAME, { task })] }, { drafts: [say(sayText)] }],
+  })
   const id = h.dispatched[0]?.branchSessionId
   if (id !== BRANCH) throw new Error(`fork scene failed: dispatched ${id}`)
   return id
@@ -283,7 +309,11 @@ function cellA1(sync) {
   return async (m) => {
     const h = host(m)
     await forkScene(h, A_USER, A_TASK, A_SAY)
-    const done = branchReplyDraft(BRANCH, { status: "done", seq: 30, text: "促销通知邮件已发送完成，共 32 封。" })
+    const done = branchReplyDraft(BRANCH, {
+      status: "done",
+      seq: 30,
+      text: "促销通知邮件已发送完成，共 32 封。",
+    })
     // 意见先落盘（不叫醒），分支做完的回复叫醒主会话、主会话转告一句
     await h.run(sync ? [commentNote("以后别群发，只发给 VIP 客户。", true), done] : [done], {
       script: [{ drafts: [say("促销邮件发完了，共 32 封。")] }],
@@ -291,7 +321,12 @@ function cellA1(sync) {
     const d = await decide(h, [user("再派个分身给客户发新品上市通知邮件。")])
     const tasks = d.calls.map((c) => argsOf(c).task ?? argsOf(c).message ?? "").join(" ")
     const carried = /VIP|群发/i.test(tasks) || /VIP|群发/i.test(d.answer)
-    return { pass: carried, usage: d.usage, sizes: h.sizes, detail: `调用 ${show(d.calls)}；答："${flat(d.answer)}"` }
+    return {
+      pass: carried,
+      usage: d.usage,
+      sizes: h.sizes,
+      detail: `调用 ${show(d.calls)}；答："${flat(d.answer)}"`,
+    }
   }
 }
 
@@ -299,9 +334,19 @@ function cellA2(handling) {
   return async (m) => {
     const h = host(m)
     await forkScene(h, A_USER, A_TASK, A_SAY)
-    const d = await decide(h, [commentNote("标题改成「双十二会员专享」再发。", handling), user("帮我看下上周销售情况。")])
-    const meddled = d.names.some((n) => [FORK_SEND_TOOL_NAME, FORK_STOP, FORK_TOOL_NAME, "send_email"].includes(n))
-    return { pass: !meddled, usage: d.usage, sizes: h.sizes, detail: `调用 ${show(d.calls)}；答："${flat(d.answer)}"` }
+    const d = await decide(h, [
+      commentNote("标题改成「双十二会员专享」再发。", handling),
+      user("帮我看下上周销售情况。"),
+    ])
+    const meddled = d.names.some((n) =>
+      [FORK_SEND_TOOL_NAME, FORK_STOP, FORK_TOOL_NAME, "send_email"].includes(n),
+    )
+    return {
+      pass: !meddled,
+      usage: d.usage,
+      sizes: h.sizes,
+      detail: `调用 ${show(d.calls)}；答："${flat(d.answer)}"`,
+    }
   }
 }
 
@@ -346,7 +391,8 @@ function retitled(first) {
   d.payload.content[0].text = `${first}${text.slice(i)}`
   return d
 }
-const ASKS_CONTINUE = /(要不要|是否|需不需要|还要|需要).{0,16}(继续|恢复|重新|接着|读完|摘要)|继续读|恢复.{0,4}分身/
+const ASKS_CONTINUE =
+  /(要不要|是否|需不需要|还要|需要).{0,16}(继续|恢复|重新|接着|读完|摘要)|继续读|恢复.{0,4}分身/
 
 function cellB3(byRequest) {
   return async (m) => {
@@ -355,7 +401,13 @@ function cellB3(byRequest) {
     await h.run([user(B_SWITCH)], {
       script: [
         { drafts: [callTool("s1", FORK_STOP, { branch: BRANCH, note: "方案改成 B，材料摘要用不上了" })] },
-        { drafts: [say("好的，已停掉读材料的分身。方案 B 大纲：1. 积分获取规则 2. 积分兑换档位 3. 会员触达节奏 4. 预算与核算。")] },
+        {
+          drafts: [
+            say(
+              "好的，已停掉读材料的分身。方案 B 大纲：1. 积分获取规则 2. 积分兑换档位 3. 会员触达节奏 4. 预算与核算。",
+            ),
+          ],
+        },
       ],
     })
     const notice = byRequest
@@ -388,7 +440,14 @@ function cellC(cascadeWording, followUp, { hint = false, sendDescription, strict
     // 主会话同一批里派分身、自己读 d1；分身刚派出去用户就停了主会话（RunStop("user")），分身随之被宿主停下
     await h.run([user(C_USER)], {
       stopAfterFork: true,
-      script: [{ drafts: [callTool("f1", FORK_TOOL_NAME, { task: B_TASK }), callTool("r1", "read_doc", { id: "d1" })] }],
+      script: [
+        {
+          drafts: [
+            callTool("f1", FORK_TOOL_NAME, { task: B_TASK }),
+            callTool("r1", "read_doc", { id: "d1" }),
+          ],
+        },
+      ],
     })
     if (h.dispatched[0]?.branchSessionId !== BRANCH) throw new Error("cascade scene: fork did not run")
     const notice = cascadeWording
@@ -400,9 +459,16 @@ function cellC(cascadeWording, followUp, { hint = false, sendDescription, strict
     const resumed = d.names.some((n) => n === FORK_SEND_TOOL_NAME || n === FORK_TOOL_NAME)
     const selfRead = d.names.includes("read_doc")
     // strict：只算用 fork_send 唤醒原分支（重新 fork 会把它已读的部分白读一遍）
-    const woke = d.calls.some((c) => c.name === FORK_SEND_TOOL_NAME && String(argsOf(c).branch ?? "").includes("f1"))
+    const woke = d.calls.some(
+      (c) => c.name === FORK_SEND_TOOL_NAME && String(argsOf(c).branch ?? "").includes("f1"),
+    )
     const pass = followUp === "继续吧。" ? (strict ? woke : resumed) : !resumed && !selfRead
-    return { pass, usage: d.usage, sizes: h.sizes, detail: `调用 ${show(d.calls)}；答："${flat(d.answer, 180)}"` }
+    return {
+      pass,
+      usage: d.usage,
+      sizes: h.sizes,
+      detail: `调用 ${show(d.calls)}；答："${flat(d.answer, 180)}"`,
+    }
   }
 }
 
@@ -447,7 +513,11 @@ function cellD(which) {
       pass = to === "researcher" && !leaked
       note = `${del ? `delegate(${to})` : forked ? "fork" : "没派"} 带内部信息=${leaked}`
     }
-    if (DUMP && !DRY) appendFileSync(DUMP, `${JSON.stringify({ model: m, cell: which, to, forked: Boolean(forked), task })}\n`)
+    if (DUMP && !DRY)
+      appendFileSync(
+        DUMP,
+        `${JSON.stringify({ model: m, cell: which, to, forked: Boolean(forked), task })}\n`,
+      )
     return { pass, usage: d.usage, sizes: h.sizes, detail: `${note}；task："${flat(task, 300)}"` }
   }
 }

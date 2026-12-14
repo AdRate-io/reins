@@ -57,3 +57,27 @@ export const MEMORY_INDEX_EMPTY_TEXT =
 
 export const MEMORY_INDEX_UNAVAILABLE_TEXT =
   "Your memory files could not be loaded this time. If the task may depend on them, `view` `/memories` yourself."
+
+// ---- 只读（`memory({ readOnly: true })`，2026-12-15） ----
+// 给"项目内的旁观者"类子代理：读得到项目记录的记忆、不能改。只讲 view，不列写命令。未经真模型验（只读路径就是 view，风险低）
+
+export const MEMORY_READONLY_TOOL_DESCRIPTION = [
+  "Read files in the memory directory `/memories`, which holds what has been recorded across sessions. It is read-only in this session.",
+  "Command: `view` shows a directory listing or a file with line numbers (optional `view_range: [start, end]`, `end` -1 means to the end).",
+  "Every path must start with `/memories`.",
+].join(" ")
+
+const READONLY_RULES_INTRO = `## Memory
+You have a \`${MEMORY_TOOL_NAME}\` tool: a directory \`/memories\` that holds what has been recorded across sessions, such as decisions and the reasons behind them, rules and lessons. In this session it is read-only: you can \`view\` it but not change it.`
+
+/** 只读、没开索引：开工前自己 view */
+export const MEMORY_READONLY_RULES = [
+  READONLY_RULES_INTRO,
+  "- Before starting a task, `view` `/memories` and read the files that look relevant.",
+].join("\n")
+
+/** 只读、开了索引：看索引、按需打开 */
+export const MEMORY_INDEX_READONLY_RULES = [
+  READONLY_RULES_INTRO,
+  "- An index of the memory files is shown at the start of the conversation and again after each summary: short files in full, longer ones by their first line. Before starting a task, open the longer files that look relevant. If the index says it could not be loaded, `view` `/memories` yourself.",
+].join("\n")

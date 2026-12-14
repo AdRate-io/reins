@@ -16,7 +16,7 @@ import { callTool, ScriptedLowering, type ScriptedTurn, say } from "@reinsjs/cor
 import { createAgentHandler } from "@reinsjs/server"
 import { describe, expect, it } from "vitest"
 import { branchReplyDraft } from "./reply.js"
-import { FORK_REPLY_SOURCE } from "./rules.js"
+import { BRANCH_REPLY_SOURCE } from "./rules.js"
 
 const MODEL = { provider: "scripted", id: "scripted" }
 const DRAFT = branchReplyDraft("main/fork/f1", { status: "done", seq: 7, text: "the answer" })
@@ -59,7 +59,7 @@ describe("分支回复草稿：进程内原样，HTTP 被重建", () => {
     )
     const [msg] = await userMessages(log, "s1")
     expect(msg).toMatchObject({ actor: "user", trust: "principal" })
-    expect(msg?.provenance?.source).not.toBe(FORK_REPLY_SOURCE)
+    expect(msg?.provenance?.source).not.toBe(BRANCH_REPLY_SOURCE)
   })
 
   it("core runLoop({ input })：untrusted、provenance 原样", async () => {
@@ -77,7 +77,7 @@ describe("分支回复草稿：进程内原样，HTTP 被重建", () => {
     expect(msg).toMatchObject({
       actor: "host",
       trust: "untrusted",
-      provenance: { source: FORK_REPLY_SOURCE, ref: REF },
+      provenance: { source: BRANCH_REPLY_SOURCE, ref: REF },
     })
   })
 
@@ -94,7 +94,7 @@ describe("分支回复草稿：进程内原样，HTTP 被重建", () => {
     expect(msg).toMatchObject({
       actor: "host",
       trust: "untrusted",
-      provenance: { source: FORK_REPLY_SOURCE, ref: REF },
+      provenance: { source: BRANCH_REPLY_SOURCE, ref: REF },
     })
   })
 
@@ -145,7 +145,7 @@ describe("分支回复草稿：进程内原样，HTTP 被重建", () => {
       type: "core.user_message",
       actor: "host",
       trust: "untrusted",
-      provenance: { source: FORK_REPLY_SOURCE, ref: REF },
+      provenance: { source: BRANCH_REPLY_SOURCE, ref: REF },
     })
   })
 })

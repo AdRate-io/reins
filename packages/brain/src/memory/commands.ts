@@ -84,6 +84,32 @@ export const MEMORY_INPUT_SCHEMA = {
   additionalProperties: false,
 } as const
 
+/**
+ * 只读（`memory({ readOnly: true })`，2026-12-15）的入参 schema：`command` 只有 view，只保留 view 用得到的字段。
+ * 与完整版分开写，不靠运行时裁剪：模型看到的就是一个只能看的工具
+ */
+export const MEMORY_READONLY_INPUT_SCHEMA = {
+  type: "object",
+  properties: {
+    command: { type: "string", enum: ["view"], description: "The operation to perform." },
+    path: MEMORY_INPUT_SCHEMA.properties.path,
+    view_range: MEMORY_INPUT_SCHEMA.properties.view_range,
+  },
+  required: ["command"],
+  additionalProperties: false,
+} as const
+
+/** 只读时拒绝非 view 命令的那句（validate 与 execute 共用） */
+export const MEMORY_READONLY_TEXT = "Memory is read-only in this session; only view is available."
+
+/** 只读版的入参解析：非 view 一律按只读拒绝（报错只提 view），view 走完整版的解析 */
+export function parseMemoryViewCommand(raw: unknown): MemoryCommand {
+  if (typeof raw !== "object" || raw === null)
+    throw new RangeError("memory expects an object with a `command`")
+  if ((raw as Record<string, unknown>).command !== "view") throw new RangeError(MEMORY_READONLY_TEXT)
+  return parseMemoryCommand(raw)
+}
+
 /** 解析并校验模型给的入参：路径在这里就规范化（防穿越），字段缺失或类型不对抛 RangeError */
 export function parseMemoryCommand(raw: unknown): MemoryCommand {
   if (typeof raw !== "object" || raw === null)

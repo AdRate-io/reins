@@ -106,7 +106,7 @@ export const SUBAGENT_TASK_SCHEMA: Record<string, unknown> = {
 }
 
 /**
- * 子代理任务消息的来源（真源索引；与 brain forks 的 `FORK_TASK_SOURCE` 同一用法）。2026-12-07 起 asTool 新一轮写进子会话的任务
+ * 子代理任务消息的来源（真源索引；与 brain branches 的 `BRANCH_TASK_SOURCE` 同一用法）。2026-12-07 起 asTool 新一轮写进子会话的任务
  * 记 `actor: "model"`、`provenance: { source: SUBAGENT_TASK_SOURCE, ref: 父会话 id }`；之前写下的旧子会话仍是 actor user，不迁移
  */
 export const SUBAGENT_TASK_SOURCE = "subagent.task"

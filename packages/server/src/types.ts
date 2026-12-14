@@ -220,7 +220,7 @@ export interface SubmitInput {
    * 想让同一内容再出现一次就换一个 ref；同一身份交了不同内容，先写进去的那份生效；fork 分支复制了主会话历史，交给分支的身份要对分支唯一。
    * source 不能是保留的 `USER_DELIVERY_SOURCE`，建议用宿主自己的命名空间（如 `staffcraft:callback`）。同一次调用内身份不能重复。草稿须能 JSON 往返（入箱前按 JSON 往返复制）。
    * 壳字段（actor / trust / provenance）原样写入，宿主自定——**严禁把网络请求体里的草稿或壳字段转交给这里**（那会绕过网络边界的重建）。
-   * 空数组 = 只叫醒：按 wake 判要不要起 run，不写任何草稿（如 forks 的分支起步）。只带 ext.* 的投递只记录、不构成叫醒理由（模型看不见它）
+   * 空数组 = 只叫醒：按 wake 判要不要起 run，不写任何草稿（如 branches 的分支起步）。只带 ext.* 的投递只记录、不构成叫醒理由（模型看不见它）
    */
   drafts: readonly EventDraft[]
   /**

@@ -2,7 +2,7 @@
  * 自带工具的模块被同名工具顶掉时的统一处置（真源；全库审查 2026-11-25 #51）。
  *
  * core 合并工具表时同名先到者赢、后到者静默丢掉（`resolveSocketContributions`，登记过的口径，不改）。自带工具的模块——
- * compact（compact / recall）、spill（fetch_blob）、pins（pin）、handoff、memory、skills（skill_read）、lazy-tools（tool_find）、sessions、forks、clock（current_time）——
+ * compact（compact / recall）、spill（fetch_blob）、pins（pin）、handoff、memory、skills（skill_read）、lazy-tools（tool_find）、sessions、branches、clock（current_time）——
  * 都在规则提示、说明文字或按工具名认调用的钩子里指向自家工具。宿主或排在前面的 Socket（典型是一台 MCP 服务器）带了同名工具时，
  * 模块的工具被丢掉，模型却会被指向别人的工具（取回外溢、翻技能书都落到别人那里），钩子还会把别人的调用当成自家的
  * （一次 MCP 的 `handoff` 调用就让会话交接）。

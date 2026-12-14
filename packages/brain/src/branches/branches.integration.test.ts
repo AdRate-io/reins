@@ -1,7 +1,7 @@
 /**
- * forks 全链集成（异步分支 fork 方案第五节「集成」）：runLoop + 内存存储，宿主用进程内队列模拟。
+ * branches 全链集成（异步分支 fork 方案第五节「集成」）：runLoop + 内存存储，宿主用进程内队列模拟。
  * 主会话 fork → dispatch 起分支 run（同一定义）→ 分支里再 fork 被拒、没有工具表变化说明 → 分支结束 →
- * branchReplyDraft 作为主会话下一 run 的 input → 主会话看到 untrusted 的回复；fork_send 往返；分支 handoff 的回复形状。
+ * branchReplyDraft 作为主会话下一 run 的 input → 主会话看到 untrusted 的回复；branch_send 往返；分支 handoff 的回复形状。
  */
 import {
   type Event,
@@ -16,9 +16,9 @@ import {
 import { callTool, ScriptedLowering, type ScriptedTurn, say } from "@reinsjs/core/testing"
 import { describe, expect, it } from "vitest"
 import { handoff } from "../handoff/index.js"
-import { type ForkDispatch, forks } from "./forks.js"
+import { type BranchDispatch, branches } from "./branches.js"
 import { branchReplyDraft, branchReplyOf } from "./reply.js"
-import { FORK_NESTED_TEXT, FORK_REPLY_SOURCE, FORK_SEND_TOOL_NAME, FORK_TOOL_NAME } from "./rules.js"
+import { BRANCH_REPLY_SOURCE, BRANCH_SEND_TOOL_NAME, FORK_NESTED_TEXT, FORK_TOOL_NAME } from "./rules.js"
 
 const MODEL = { provider: "scripted", id: "scripted" }
 const MAIN = "main"
@@ -55,17 +55,17 @@ const textOf = (e: Event) =>
 /** 宿主：进程内串行队列；分支收尾即把回复交给主会话的下一个 run */
 function host(lowering: ScriptedLowering, extra: Partial<LoopConfig> = {}) {
   const log = new InMemoryEventLog()
-  const dispatched: ForkDispatch[] = []
+  const dispatched: BranchDispatch[] = []
   const queue: (() => Promise<void>)[] = []
   const replies: EventDraft[] = []
   const def = {
     log,
     model: MODEL,
     lowering,
-    sockets: [forks({ dispatch: (d) => void enqueue(d) }), handoff()],
+    sockets: [branches({ dispatch: (d) => void enqueue(d) }), handoff()],
     ...extra,
   }
-  const enqueue = (d: ForkDispatch) => {
+  const enqueue = (d: BranchDispatch) => {
     dispatched.push(d)
     queue.push(async () => {
       await drain(
@@ -85,7 +85,7 @@ function host(lowering: ScriptedLowering, extra: Partial<LoopConfig> = {}) {
   return { log, def, dispatched, replies, flush }
 }
 
-describe("forks 全链集成", () => {
+describe("branches 全链集成", () => {
   it("fork → 分支跑完（嵌套被拒、无工具表变化说明）→ 回复作为主会话下一 run 的 input，untrusted", async () => {
     const lowering = bySession({
       [MAIN]: (turn) =>
@@ -118,19 +118,19 @@ describe("forks 全链集成", () => {
       type: "core.user_message",
       actor: "host",
       trust: "untrusted",
-      provenance: { source: FORK_REPLY_SOURCE },
+      provenance: { source: BRANCH_REPLY_SOURCE },
     })
     expect(textOf(reply)).toBe(`[Reply from branch "${MAIN}/fork/f1"]\nsummary: A, B`)
   })
 
-  it("fork_send 往返：分支提问 → 主会话 fork_send 作答 → 分支接着完成", async () => {
+  it("branch_send 往返：分支提问 → 主会话 branch_send 作答 → 分支接着完成", async () => {
     const b = `${MAIN}/fork/f1`
     const lowering = bySession({
       [MAIN]: (turn) =>
         [
           { drafts: [callTool("f1", FORK_TOOL_NAME, { task: "write report" })] },
           { drafts: [say("waiting")] },
-          { drafts: [callTool("s1", FORK_SEND_TOOL_NAME, { branch: b, message: "use Q3 numbers" })] },
+          { drafts: [callTool("s1", BRANCH_SEND_TOOL_NAME, { branch: b, message: "use Q3 numbers" })] },
           { drafts: [say("sent")] },
           { drafts: [say("thanks")] },
         ][turn] as ScriptedTurn,
