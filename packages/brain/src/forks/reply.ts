@@ -20,6 +20,7 @@ import {
   type PauseReason,
   RUN_MARKER_TYPES,
   runStatusOf,
+  stopTextsOf,
 } from "@reinsjs/core"
 import {
   DEFAULT_FORK_REPLY_MAX_CHARS,
@@ -30,6 +31,8 @@ import {
   FORK_SEND_TOOL_NAME,
   FORK_TEXT_MAX,
   forkReplyTruncatedText,
+  forkStoppedByHostText,
+  forkStoppedByUserText,
   MIN_FORK_REPLY_MAX_CHARS,
 } from "./rules.js"
 import { deliveryIdOf, forkTaskOf, succeededCallIds } from "./task.js"
@@ -43,6 +46,11 @@ export type BranchReply =
       seq: number
       reason: PauseReason
       stopped: boolean
+      /**
+       * 谁停的（只在 stopped 时给）：按 run_paused 的 note 判，宿主收尾（core `RunStop("host")`）那句是 host，其余一律 user——
+       * 与 core `stopTextsOf` 同一口径。宿主自己拼 BranchReply 时不给也按 user
+       */
+      stoppedBy?: "user" | "host"
       code?: string
       awaiting?: AwaitingCall[]
       /** 冒泡上来、没在等外部答复的子代理暂停（core `run_paused.subagents`）：分出"分支自己触顶"与"分支的子代理卡住" */
@@ -59,6 +67,8 @@ export type BranchReplyDraft = EventDraft & { provenance: { source: string; ref:
 export type BranchMessageDraft = EventDraft & { provenance: { source: string; ref: string } }
 
 const MARKER_SET: ReadonlySet<string> = new Set(RUN_MARKER_TYPES)
+/** 宿主收尾遗留调用时 run_paused 的 note（真源在 core stopTextsOf） */
+const HOST_STOP_NOTE = stopTextsOf({ by: "host" }).note
 const isTerminal = (e: Event) => e.type === "core.run_paused" || e.type === "core.run_ended"
 
 /**
@@ -95,12 +105,26 @@ export function branchReplyOf(
         seq: status.seq,
         reason: status.reason,
         stopped: status.stopped,
+        ...(status.stopped ? { stoppedBy: stoppedByOf(shells, registry) } : {}),
         ...(status.code !== undefined ? { code: status.code } : {}),
         ...(Array.isArray(status.awaiting) ? { awaiting: status.awaiting } : {}),
         ...(status.subagents !== undefined ? { subagents: status.subagents } : {}),
         text,
       }
   }
+}
+
+/** 最后一条 run 标记（已判定是用户停止的 run_paused）的 note 是宿主收尾那句 → host，其余 user */
+function stoppedByOf(shells: readonly Event[], registry: EventSchemaRegistry): "user" | "host" {
+  const marker = lastRunMarker(shells)
+  if (marker === undefined) return "user"
+  let note: unknown
+  try {
+    note = (registry.read(marker).payload as { note?: unknown } | null)?.note
+  } catch {
+    return "user"
+  }
+  return note === HOST_STOP_NOTE ? "host" : "user"
 }
 
 /** 本次 run 的最后回复：范围内最后一条 tool_call 之后的 model_text（没有 tool_call 取全部），按 seq 以换行拼接、trim */
@@ -179,7 +203,7 @@ export function branchReplyDraft(
       break
     default:
       body = reply.stopped
-        ? `[Branch "${id}" was stopped before finishing.]${lastWords}`
+        ? `${reply.stoppedBy === "host" ? forkStoppedByHostText(id) : forkStoppedByUserText(id)}${lastWords}`
         : `[Branch "${id}" is paused (${reply.reason}).]${lastWords}`
   }
   if (truncated) body += `\n${forkReplyTruncatedText(id, maxChars)}`

@@ -88,5 +88,14 @@ export const FORK_COLLISION_TEXT =
 export const FORK_STORAGE_TEXT = "Could not start the branch: storage error."
 export const forkDispatchFailedText = (msg: string): string => `The host could not start the branch: ${msg}`
 export const forkNoSuchBranchText = (id: string): string => `No branch "${id}" started from this session.`
+/**
+ * 用户停掉的分支投回主会话的开头（OPT-261214-1）。只给感知、不加规则：说清是用户的决定、不是故障，要不要接着做由主会话模型自己判断。
+ * 真模型（2026-12-14，spikes/forks-live S1 格）：只写"被停了"时主会话 0/10 先问用户、多半自己把活接着做完；
+ * 写"被用户停了"时 5～8/10；再加"不是故障、是用户选择停的"后 DeepSeek 与 Sonnet 5.5 各 10/10 先问用户，0 次重启分支。改字前先复跑
+ */
+export const forkStoppedByUserText = (id: string): string =>
+  `[Branch "${id}" was stopped by the user before finishing. It did not fail; the user chose to stop it.]`
+/** 宿主替自己收尾遗留调用（core `RunStop("host")`）停下的分支：不是用户的决定，不说"用户" */
+export const forkStoppedByHostText = (id: string): string => `[Branch "${id}" was stopped before finishing.]`
 export const forkReplyTruncatedText = (id: string, n: number): string =>
   `[Truncated at ${n} characters; the full reply is in session "${id}".]`

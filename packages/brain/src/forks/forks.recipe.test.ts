@@ -341,7 +341,7 @@ describe("README 配方：handler 宿主的 forks 接线", () => {
     await branchGate.entered(2)
     // 停止的回复已投回主会话（主会话跑完 → 叫醒），主会话下一轮发了 fork_send
     expect((await bySource(h.log, MAIN, FORK_REPLY_SOURCE)).map(textOf)).toEqual([
-      `[Branch "${BRANCH}" was stopped before finishing.]`,
+      `[Branch "${BRANCH}" was stopped by the user before finishing. It did not fail; the user chose to stop it.]`,
     ])
     const send = h.submits.find((s) => s.input.sessionId === BRANCH && s.input.drafts.length > 0)
     expect(send?.input.wake).toBe("always")
