@@ -34,7 +34,7 @@ The umbrella package `@reinsjs/agent` wraps this as `createAgent(...).handler` w
 | `POST` | `{ input }` | new session, id returned in the `start` frame and the `X-Reins-Session` header |
 | `POST` | `{ sessionId, input }` | continue a session |
 | `POST` | `{ sessionId, resume, decisions }` | resume a paused run with approval decisions (`resume` is the `state` from the `result` frame of the run that paused, or from the `end` frame of a replay — see below; a decision for a sub-agent's call carries `sessionId: childSessionId`) |
-| `POST` | `{ sessionId, stop: true }` | the user pressed stop. Answers JSON `{ status: "stopping" | "idle", sessionId }` right away (no stream). A run active in this process is aborted with `RunStop` and its stream still ends with the `result` frame (this includes a session that was just taken by an in-process `submit`); an idle session that has not settled — pending calls, or a run that started and never finished (interrupted) — gets a short run that closes the calls as not executed and records the stop (`run_paused` with `stopped: true`); a session that ended cleanly (done, error, handoff, paused) answers `idle` and records nothing. Must not be combined with `input` / `resume` / `decisions`. Only runs of this process can be stopped |
+| `POST` | `{ sessionId, stop: true }` | the user pressed stop. Answers JSON `{ status: "stopping" | "idle", sessionId }` right away (no stream). A run active in this process is aborted with `RunStop` and its stream still ends with the `result` frame (this includes a session that was just taken by an in-process `submit`); an idle session that has not settled — pending calls, a run that started and never finished (interrupted), or a session that never ran but has unanswered input — gets a short run that closes the calls as not executed and records the stop (`run_paused` with `stopped: true`); a session that ended cleanly (done, error, handoff, paused) answers `idle` and records nothing. Must not be combined with `input` / `resume` / `decisions`. Recorded as stopped by the user (`stoppedBy: "user"`); stopping from your own code with another source is `handler.stop` (see "In-process stop"). Only runs of this process can be stopped |
 | `POST` | `{ sessionId, input, deliveryId? }` while a run is active, with `midRunInput: true` | the message is queued into that run and answers JSON `202 { status: "queued", sessionId, deliveryId }` (no stream); see "Messages during a run" |
 | `POST` / `GET` | `lastSeq` | replay `(lastSeq, tail]` first, then continue live. `GET` also honours the `Last-Event-ID` header (so a plain `EventSource` reconnects correctly); `POST` reads `body.lastSeq` only |
 
@@ -73,6 +73,7 @@ Frames: `start`, one frame per event, `delta` (optional streaming increments), `
 | `principal(req)` | — | who is asking; passed to the loop and tools |
 | `authorizeSession(input)` | — | whether they may touch this session (see above) |
 | `onEvent(event, input)` | — | side-channel observer: called once per event appended while the session is held, with `input.origin` telling who took it (`"http"` / `"submit"`); see below |
+| `onStop(input)` | — | called once for every accepted stop — an HTTP stop after `authorizeSession`, or `handler.stop()` — whether or not the session was running, with `{ sessionId, by, status, principal }` (`status` is `"stopping"`, `"idle"` or `"busy"`). Not awaited; a returned promise goes to `waitUntil`; throwing only warns. See "In-process stop" |
 | `warn(message)` | `console.warn` | where failures that do not break a run are reported: an `onEvent` failure, a throwing `waitUntil`, `submit` failing to write, read or take the session or to check image references, a submitted draft dropped by the holding handler, drafts left unwritten when the session was aborted, a run that threw |
 | `midRunInput` | `false` | queue user messages that arrive while a run is active into that run instead of answering `409` (see below) |
 | `runs` | `new InMemoryRunRegistry()` | run registry — one run per session at a time. The default only knows this process; multi-instance deployments pass `leasedRunRegistry(store.runLease)` (below) |
@@ -205,6 +206,35 @@ async function deliverReport(
 - Concurrent submits to one session are not ordered; to keep an order, wait for one to return before the next, or pass one array.
 - **One held session may run several times.** Drafts that arrive after a run's last model call start a follow-up run in the same slot; a host that submits on every run end keeps the session going, and the HTTP starter's stream stays open until the last run ends. Its `result` frame is that of the last run (possibly a follow-up's `error` or `paused` though the client's own run was `done`) and its `lastSeq` can be lower than the last event on the stream when drafts were written afterwards — resume from the highest `seq` you saw. Sockets and tools built per request are reused across those runs: per-run state (an "already asked once" guard) must be reset when a run starts (each run resolves Socket contributions again).
 - `onEvent` reports a session taken by `submit` with `origin: "submit"` (including recorded drafts and the stop clean-up); drafts queued into a session taken over HTTP report that session's `origin: "http"` and request. To tell where an event came from, look at `event.provenance.source`. `GET` joins any held session live, and a stop request stops it.
+
+## In-process stop
+
+`handler.stop({ sessionId, by })` (`agent.stop` in `@reinsjs/agent`) stops a session from your own code — for example when the agent stops a branch it started, or when stopping the main session should stop its branches too. It is handled like an HTTP stop (abort the run held in this process, or close pending calls of an idle session and record the stop), with two differences: you say who stopped it, and you get to wait for it.
+
+| `by` | meaning | how the model is told (brain `branchReplyDraft`) |
+| --- | --- | --- |
+| `"user"` | the user stopped it (an HTTP stop is always this) | stopped by the user, it did not fail |
+| `"host"` | you closed calls left by an interrupted run | stopped before finishing |
+| `"parent"` | the session that started it stopped it | stopped at your request |
+| `"cascade"` | it was stopped together with the session that started it | stopped together with this session, it did not fail, it can be resumed |
+
+The source is recorded on `core.run_paused` as `stoppedBy` (`runStatusOf` returns it). Only the first reason counts: a slot already aborted for another reason keeps it.
+
+```ts
+const out = await handler.stop({ sessionId, by: "parent" })
+if (out.status === "busy") {
+  // held by another instance (other_instance) or could not be taken (unavailable): not stopped
+} else {
+  await out.settled // the stopped slot (or the slot closing pending calls) has finished; never rejects
+}
+```
+
+- `stopping`: a run was aborted, or a short run was started to close pending calls; `settled` resolves when that slot has finished. `idle`: nothing to stop (the session had settled); `settled` is already resolved. `busy`: not stopped — another instance holds the session, or reading the log or taking the session failed (warned).
+- **Don't await `settled` in the stopped session's own `onEvent`** — the slot waits for its hooks, and the hook would wait for the slot. Awaiting it in a tool of another session is fine, as long as every hook awaits only `submit()` / `stop()` themselves.
+- A session that has never run but has unanswered input (a branch whose first run hasn't started) is recorded as stopped too, so a later retry of its start only records.
+- Like `submit`, `stop` skips `principal` and `authorizeSession`; pass `principal` / `request` for the `onEvent` input of the closing slot (its `origin` is `"submit"`), and `waitUntil` on Workers.
+- `onStop` sees every accepted stop, including one on an idle session — the place to stop the branches a session started (`brain` `branches()` recipe, `cascadeStop`). A `busy` stop didn't take: don't cascade it.
+- Only runs of this process can be stopped.
 
 ## Images by reference
 

@@ -121,7 +121,7 @@ reins（缰绳）是 Boss 与我（AI 技术合伙人）从零建起、现在由
                           └── @reinsjs/tools-mcp（MCP 服务器 → 一个 Socket；/node 有 stdio）
 ```
 
-脑子十五个模块：perception / compact / pins / spill / budget / approval 推荐默认；memory / handoff 不默认；skills / lazy-tools / halt-on-failure / stop-after / sessions / forks / clock opt-in（缺省依据见全景图「核心设计决策」）。宿主：AdRate（投放工具，dogfood，经官方 CLI 与 TikTok MCP，走 `createAgent` + handler）、OnSet（多角色长期会话）、Staffcraft（Agent 当同事）。版本以各包 `package.json` / `CHANGELOG.md` 与 git tag 为准。
+脑子十五个模块：perception / compact / pins / spill / budget / approval 推荐默认；memory / handoff 不默认；skills / lazy-tools / halt-on-failure / stop-after / sessions / branches / clock opt-in（缺省依据见全景图「核心设计决策」）。宿主：AdRate（投放工具，dogfood，经官方 CLI 与 TikTok MCP，走 `createAgent` + handler）、OnSet（多角色长期会话）、Staffcraft（Agent 当同事）。版本以各包 `package.json` / `CHANGELOG.md` 与 git tag 为准。
 
 ## 技术栈
 
@@ -182,7 +182,7 @@ docs/                # 维护者文档（中文），见文档索引
 
 全文（含 decisions / resume / 回填的逐项口径）见 server 盘点「维护警示」。
 
-- **server 两层鉴权**：`principal(request)` 认人，`authorizeSession(...)` 在读写日志之前定能碰哪条会话；**只有字面 `true` 放行，拒绝回 404**（不用 403）。`handler.submit` 是进程内 API，不经这两层。
+- **server 两层鉴权**：`principal(request)` 认人，`authorizeSession(...)` 在读写日志之前定能碰哪条会话；**只有字面 `true` 放行，拒绝回 404**（不用 403）。`handler.submit` / `handler.stop` 是进程内 API，不经这两层。
 - **客户端输入两道类型白名单（循环层 `inputDrafts`、server 层 `parseBody` 重建），哪道都不能删**（伪造审批事件曾可绕过审批，踩坑 10）。审批结论只走 `decisions`，只认正在等审批的调用（`assertDecisionsAwaitApproval`）：经 HTTP 必须连同 `resume` 交（宿主给 `secret` 时验签）；进程内 runLoop 收只带结论的、宿主自担；审批人不是会话主人时宿主在 `authorizeSession` 里看 `decisions` 把关。
 - **客户端工具回填有两道 409**：等审批的不许直接回填（`approval_pending`，判定走 core `awaitingOf`）；会话最后一条 run 标记不是普通暂停时不收（`call_not_evaluated`——宿主中止后批里排在后面的调用没走过判定，放宽就能绕过审批）。
 - **trust**：工具结果缺省 untrusted，降级层包 `<untrusted source="tool:<name>">…</untrusted>`；只有 `Tool.resultTrust: "system"` 的成功结果是 system（`skill_read`、`tool_find`）。
@@ -244,6 +244,7 @@ pnpm changeset    # 改公开行为就加一条；发布前 pnpm changeset versi
 | 回填 `tool_result`：进程内 vs HTTP | 都拒不在 pending、重复、在等审批的；HTTP 另拒回填服务端工具 |
 | MCP 注解 vs MCP spec | 没写 `destructiveHint` 不当破坏性（缺省 medium），要严用 `override` 或 `approval({ unmatched: "ask" })` |
 | 分支草稿：进程内入口 vs HTTP | 进程内壳字段原样；HTTP 重建成 actor user、principal 信任，分支认不出自己 |
+| 停止通知：用户停的 vs 连带停 / 主会话自停 | 前者不提可唤醒（先问用户）；后两者提（连带停的写"不是故障、`branch_send` 可接着做"） |
 | `recall` vs `session_recall` | 前者只读本会话、恒可读；后者跨会话、先问 `canRead`、直读 BlobStore——别合并；`session_search` 命中一律指向 `session_recall` |
 | runLoop vs TanStack 适配器（14 对：defer、子代理暂停、`ctx.batch`、`ToolBatch.events`、入参二次编码、停止、审批可信度、工具表、parentId、续跑校验、运行状态、图片引用、toolCallId、fork） | TanStack 路径受引擎形状约束，多处弱于 runLoop 且刻意不绕；逐对见 adapter-tanstack-ai 盘点「维护警示」，改适配器前必读 |
 
@@ -263,6 +264,7 @@ pnpm changeset    # 改公开行为就加一条；发布前 pnpm changeset versi
 | `trustMarkers: false` | 不给 untrusted 内容包标记 |
 | `MemoryStore` 没有 `writeIf` | 编辑与单文件改名退回覆盖写，告警一次 |
 | handler `onEvent` 钩子抛错 | 只经 `warn` 报，不影响 run（挂住不返回会让会话永久 409） |
+| handler `onStop` 钩子抛错 | 只经 `warn` 报，不影响停止本身与应答 |
 | 宿主 `waitUntil` 同步抛错 | 只经 `warn` 报，名额照常驱动 |
 | 流开后的 SSE `error` 帧 | 原样带出厂商响应体，面向公网由宿主截断 |
 | Socket 暂停意见的 `code` / `reason` 不合规 | 改正后照常暂停，记一条模型不可见的 `core.error(input)` |
@@ -297,7 +299,8 @@ pnpm changeset    # 改公开行为就加一条；发布前 pnpm changeset versi
 - **Socket 顺序有讲究**：haltOnFailure 最前；stopAfter 在 handoff 之后、compact / budget 之前；sessions 在 compact 之后；lazy 工具的来源要注册在 lazy-tools 之前。
 - **自带工具的模块见到同名外来工具整个不注册**，判定只走 `shared/own-tools.ts`，新模块照此接入。
 - **`ctx.events` / `ctx.timeline` 是轮初快照，同批前面刚写的在 `ctx.batch.events`**（`mergeEvents`，踩坑 62）。
-- **分支被用户停下的通知必须写明"不是故障、是用户选择停的"**，删了这半句先问用户掉到五到八成，退回"被停了"则几乎都自己把活接着做完；框架不拦 `fork_send`，靠的就是这句感知。
+- **分支被用户停下的通知必须写明"不是故障、是用户选择停的"**，删了这半句先问用户掉到五到八成，退回"被停了"则几乎都自己把活接着做完；框架不拦 `branch_send`，靠的就是这句感知。
+- **`branch_stop` 是否停稳只由 branches 判**，宿主的 `stop` 立即返回句柄；等不到停稳时 settled 之后调 `afterLate` 只落盘补投。
 - **pins 常驻快照只在段起点取**（踩坑 57）；`memory({ index })` 由 memory 内部的 pins 写，宿主别再声明同名快照。
 - **`memories` 段归记忆工具独占**，skills 根带它即构造期拒绝——否则模型能写出 system 信任的技能。
 - **memory 写命令 `replayable: false`，编辑经 `writeIf` 以读到的内容为前提写回**，落空回冲突、不自动重试。
@@ -339,7 +342,7 @@ pnpm changeset    # 改公开行为就加一条；发布前 pnpm changeset versi
 - **信箱挂在 handler.ts 模块级 WeakMap（键是 `ActiveRun`）**，不能挪回闭包；`deliver` 必须整段同步。
 - **流开了之后的失败是 200 + `error` 帧；run 尚未 `begin()` 时必须 `run.abandon()`**，否则会话永久 409。
 - **`onEvent` 异步钩子挂住不返回，名额就不判定、会话永久 409**。
-- **停止请求回 JSON 不开流，鉴权 `method` 是 "STOP"**，只认本进程的 run。
+- **停止请求回 JSON 不开流，鉴权 `method` 是 "STOP"**，只认本进程的 run；HTTP 停止恒记 user，别的来源只经进程内 `handler.stop`（`settled` 别在被停会话自己的 `onEvent` 里等）。
 - **补发 end 帧的 `state` 绝不按当前配置重算**，只取暂停那一刻签的。
 - **AG-UI 编码器按内容认领块，不按顺序**（踩坑 49，全文在 ui-agui 盘点）。
 - **多实例部署必须共用 `store.runLease`**，否则第二个实例撞 `seq_conflict`。

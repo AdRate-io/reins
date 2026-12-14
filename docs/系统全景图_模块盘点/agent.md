@@ -23,6 +23,7 @@ CreateAgentOptions { model: BoundModel, store: Stores, handler?: HandlerOptions,
              ▼                                                    sessionId: sessionId ?? uuidv7() })
   Agent.handler: (Request, ctx?) => Promise<Response>          Agent.run: AsyncGenerator<Event, RunResult>
   Agent.submit(input) = handler.submit(input)（进程内投递，2026-12-07）
+  Agent.stop(input) = handler.stop(input)（进程内停止，2026-12-15）
 ```
 
 ## 2 文件清单
@@ -35,8 +36,8 @@ CreateAgentOptions { model: BoundModel, store: Stores, handler?: HandlerOptions,
 | `packages/agent/src/as-tool.ts` | `asTool(agent, opts)`：把 `Agent` 包成 `Tool`；子 run 暂停 → 返回 core `subagentPause`（审批冒泡），子 `budget_usage` → `ctx.spend`（预算合算），principal / signal（`abort`）下传，结果 JSON `SubagentOutcome` 带 childSessionId；委派身份（2026-12-12）：任务草稿带 `meta.parentToolCallId`，包内 `subagentTaskContent`（写草稿与认委派同一函数）/ `delegationOf`（找委派段）/ `subagentOutcomeOf`（从委派段算结局，首次与恢复共用）/ `lastUserMessageBefore`（无委派身份时的段起点）；`usageOf` 从子时间线算用量，`subagentOutcomesOf` 从父时间线找子会话 |
 | `packages/agent/src/as-tool.test.ts` | 用例（2026-12-12 起另有「委派身份与恢复」一组：子以 done / handoff / error 收尾而父写结果失败、父续跑不再派单且结局逐字相同；父进程在子干活时死掉后续跑不追加任务、不落"之前的 run 中断了"；委派后宿主又在子会话跑一段不计入结局；子暂停续跑后结局逐字相同且 answer 含暂停前文本；同 id 不同任务、空 id、同批两次委派到固定子会话的"被取代"、旧子会话退回 started 判据；子以"正文 + 最后一个调用" error 收尾、子输出 length 截断、宿主直接在子会话里批准并跑完——三种恢复逐字相同）。原有 10 个（2026-11-25）：审批冒泡与预算合算 4 例：子等审批 → 父 paused(kind=subagent) 且父日志无 tool_result → 新实例同一存储、结论带子 sessionId 续跑，子先续跑父再拿结果；拒绝；`spend` 合算（onTurnEnd 看到父 + 子总账，父 budget_usage 不掺）；自定义 childSessionId 的多轮。停止 4 例：父被停止时子拿到同一停止原因、子等审批时父空闲停止后遗留调用按"之前的 run 中断了"收尾、停止后同一专家的新一轮不被吞、显式 `replayable` 不判"结果未知"。经 `agent.handler` 的 HTTP 续跑 2 例：带子 sessionId 的结论 200 跑到 done、本会话结论仍对照 pending（409 `unknown_tool_call`） |
 | `packages/agent/src/as-tool-wake.cross.test.ts` | 子代理暂停可叫醒（2026-12-12，Staffcraft 建议 2）跨包用例（agent + server submit + brain compact / budget，假模型）：父名额被普通 Error 中止 / 子 maxTurns / 子 Socket 暂停 → 父 awaiting 为空、`subagents` 指向子会话，auto 只记录、always 叫醒后子续跑且任务只一条；两层嵌套逐层续跑；叫醒后补跑批按父单次 run 预算再停；子等审批与第三方 `interruptions: []` 仍不叫醒；空闲停止落"做了一半"；子整理卡住 → 叫醒又停 → 停止 → 再叫醒父模型接手。为此 agent 加 devDependency `@reinsjs/brain` |
-| `packages/agent/src/create-agent.ts` | 全部实现：`CreateAgentOptions`、`RunOptions`（`input` 取 core `LoopConfig["input"]` 去 undefined，类型单源，含草稿数组；`pullInput` 同法取，per-run，`CreateAgentOptions` 经 `AgentDefinition` 排除它，`createAgent` 解构时运行时也摘掉，否则 asTool 子 run 会继承）、`Agent` 三个接口（`Agent` 含 `submit(SubmitInput): Promise<SubmitOutcome>`，转调内部 handler 的 `submit`；`Agent.handler` 类型仍是 `AgentHandler`），`createAgent` 与内部的 `stripUndefined` |
-| `packages/agent/src/create-agent.test.ts` | 测试。覆盖：handler 缺省 AG-UI 编码（POST 一次拿到 `RUN_STARTED … RUN_FINISHED`）、`handler` 选项可覆盖编码改推原始事件、`run()` 不经 HTTP 直接跑且缺省新建会话、`run({ pullInput })` 透传且 `createAgent` 上写它类型报错、`handler: { midRunInput: true }` 透传（进行中 POST 202、缺省 AG-UI 下 `TEXT_MESSAGE_START` 带出 deliveryId）、事件都落进 `store.log`、`store.runLease` 自动装租约登记表（别处占着即 409、跑完释放）而宿主自传 `runs` 时不碰租约、`agent.submit` 转调 `handler.submit`（空闲会话 started、草稿壳字段原样；带 runLease 时 submit 占的名额占租约、结束释放） |
+| `packages/agent/src/create-agent.ts` | 全部实现：`CreateAgentOptions`、`RunOptions`（`input` 取 core `LoopConfig["input"]` 去 undefined，类型单源，含草稿数组；`pullInput` 同法取，per-run，`CreateAgentOptions` 经 `AgentDefinition` 排除它，`createAgent` 解构时运行时也摘掉，否则 asTool 子 run 会继承）、`Agent` 三个接口（`Agent` 含 `submit(SubmitInput): Promise<SubmitOutcome>` 与 `stop(StopInput): Promise<StopOutcome>`，转调内部 handler 的同名方法；`Agent.handler` 类型仍是 `AgentHandler`），`createAgent` 与内部的 `stripUndefined` |
+| `packages/agent/src/create-agent.test.ts` | 测试。覆盖：handler 缺省 AG-UI 编码（POST 一次拿到 `RUN_STARTED … RUN_FINISHED`）、`handler` 选项可覆盖编码改推原始事件、`run()` 不经 HTTP 直接跑且缺省新建会话、`run({ pullInput })` 透传且 `createAgent` 上写它类型报错、`handler: { midRunInput: true }` 透传（进行中 POST 202、缺省 AG-UI 下 `TEXT_MESSAGE_START` 带出 deliveryId）、事件都落进 `store.log`、`store.runLease` 自动装租约登记表（别处占着即 409、跑完释放）而宿主自传 `runs` 时不碰租约、`agent.submit` 转调 `handler.submit`（空闲会话 started、草稿壳字段原样；带 runLease 时 submit 占的名额占租约、结束释放）、`agent.stop` 转调（已停稳 idle、租约在别处 busy、从没跑过有任务的会话 stopping 记 parent） |
 
 ## 3 核心流程
 
@@ -45,7 +46,7 @@ CreateAgentOptions { model: BoundModel, store: Stores, handler?: HandlerOptions,
 1. 解构出 `model` / `store` / `handler`（选项名 `handler`，即 `HandlerOptions`），其余字段 `...rest` 原样进 definition。
 2. 拼 `definition: AgentDefinition` —— `model: model.model`、`lowering: model.lowering`、`log: store.log`；`store.blobs` / `store.memory` 存在才加键（`exactOptionalPropertyTypes` 下不能传 `undefined`）。`store.runLease` 不进 definition：它是 handler 的事，见下一步。
 3. `createAgentHandler(definition, { encode: aguiEncoding(), ...runs, ...handlerOptions })` —— `runs` 是 `store.runLease` 存在时的 `{ runs: leasedRunRegistry(store.runLease, { warn }) }`（`warn` 沿用 `handlerOptions.warn`），否则空对象；两个缺省都写在前面，所以宿主传自己的 `encode`（例如 `() => rawEncoder`）或 `runs` 会覆盖；`principal` / `authorizeSession` / `onDisconnect` 等其余 `HandlerOptions` 一并透传。
-4. 返回 `{ definition, handler, run, submit }`（`submit` 转调 `handler.submit`：宿主草稿进会话，与 HTTP run 同一名额、租约与 `onEvent`，见 server 盘点「进程内投递」）。`definition` 暴露出来，是为了让人能自己起 `runLoop` 或接别的传输层。
+4. 返回 `{ definition, handler, run, submit, stop }`（`stop` 转调 `handler.stop`；`submit` 转调 `handler.submit`：宿主草稿进会话，与 HTTP run 同一名额、租约与 `onEvent`，见 server 盘点「进程内投递」）。`definition` 暴露出来，是为了让人能自己起 `runLoop` 或接别的传输层。
 
 **直接跑**（`Agent.run`）
 
