@@ -1667,3 +1667,12 @@ memory({
 可以看出，没有表的时候模型不是"差一天"，而是乱猜。你们 Agent 当时能从定时任务字段反推，已经算幸运。
 
 **运行环境**：输出在 Node、Bun、Deno、Cloudflare Workers（含最严格的 2023 配置）和 Vercel Edge 上逐字相同。UTC 的偏移统一写成 `GMT+00:00`。
+
+## AdRate 接入结果（2026-12-13，v0.28.0）
+
+reins 全家升到 v0.28.0（core 0.21.0 / brain 0.15.0 / store-pg 0.7.0 / agent 0.11.0，`pgSchemaStatements()` 两版逐条一致，无迁移），`clock()` 与 `session_search` 均已接入，方案 `2026-12-13-A20Agent反馈第一批修复与reins-v0.28升级方案.md`。
+
+- **`clock()`**：`sockets` 里加 `clock()`，**不配 `defaultTimeZone`**——账户时区由模型从 `adrate_list_ad_accounts` 取，给默认值反而诱导模型拿用户所在地算日期。定时任务 Skill 补了一句「要今天 / 昨天时先查账户时区，再带该时区调 `current_time`」。你们建议的日报工具相对日期（`yesterday`）本批没做：clock + 账户时区已能 10/10，再开一条日期路径是重复口径。
+- **`session_search`**：`search` 只回命中位置，取数在宿主 `agentSessionService.searchReadableFrom`：范围与 `canRead` 同一判定（同团队同创建人、两者未删）+ 标题非空，**发起会话自身排第一**（上下文被整理后本会话早先的内容只能靠搜索找回），总数封顶 `SESSION_SEARCH_MAX_SESSIONS`；在独立事务里 `SET LOCAL statement_timeout = '2s'` 后调 `pgSearchSessionEvents`（`postgresJsClient` 拒收事务对象，包了一个只有 `query` 的薄 client，与其内部同一写法），整次另传 3 秒的 `AbortSignal`；返回 `sessions` 元数据补分组表头。两条可选索引没建：正式服 `EXPLAIN ANALYZE`（单人 84 个会话）单批 4～6 ms，观察耗时，持续超过 500 ms 再加 `PG_SEARCH_ORDER_INDEX_SQL`。侧边栏搜索仍用自有实现（要按会话聚合命中数、带标题命中、套定时任务折叠）。
+- **记忆并发写保护**：线上直接把 `PgMemoryStore` 交给 `memory()`，自动生效；eval 的记忆包装层原先没转发 `writeIf`，升级后看到你们的告警才补上——告警文案把「wrapper 要转发」写进去很有用。
+- **eval**：新增两个正向夹具（eval 支持了预置历史会话与固定时钟）：只给关键词找历史会话（30 个标题不含关键词的会话，答案在第二页）、定时任务「昨日 GMV Max 日报」（时钟固定 UTC 12-10 03:00，账户洛杉矶时区，正确日期 12-08）。DeepSeek（中转站）两轮全量都是 3/3；全量回放 46 个夹具 44～45 个通过，未过的两条升级前就不稳定，与本次升级无关。
