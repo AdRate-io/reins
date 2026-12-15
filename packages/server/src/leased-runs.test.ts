@@ -274,6 +274,92 @@ describe("D4 leasedRunRegistry：两台实例共用一份租约", () => {
     expect(inner.holderOf("s1")).toBeUndefined()
   })
 
+  it("两个 create 都等过上一个 release，后到者 acquire 在途时先到者跑完：先到者迟到的 release 删不掉后到者的租约", async () => {
+    // 时钟冻结：租约只可能被 DELETE 删掉，不会按时间过期
+    const inner = new InMemoryRunLease({ now: () => 0 })
+    // 按调用次序逐个放行：第 n 次 acquire / release 各一道闸，未设闸的直通
+    const acquireGates = new Map<number, ReturnType<typeof gate>>()
+    const releaseGates = new Map<number, ReturnType<typeof gate>>()
+    let acquires = 0
+    let releases = 0
+    const gated: RunLease = {
+      acquire: async (s, o, t) => {
+        await acquireGates.get(++acquires)?.wait()
+        return inner.acquire(s, o, t)
+      },
+      renew: (s, o, t) => inner.renew(s, o, t),
+      release: async (s, o) => {
+        await releaseGates.get(++releases)?.wait()
+        await inner.release(s, o)
+      },
+    }
+    releaseGates.set(1, gate()) // 第一个 run 的 release 卡在路上
+    acquireGates.set(3, gate()) // C 的 acquire 卡在路上
+    // 第 2 次 release：旧实现里是 B 的 DELETE，卡到 C 登记之后才落地、删掉 C 的租约；新实现里 B 的 DELETE 被跳过，不会有这一次
+    releaseGates.set(2, gate())
+
+    const runs = leasedRunRegistry(gated, { owner: "A", ttlMs: 30_000, warn: () => {} })
+    const first = await runs.create("s1")
+    first.abandon("test", "收工")
+    const b = runs.create("s1")
+    const c = runs.create("s1")
+    releaseGates.get(1)?.open()
+    const runB = await b // B 的 acquire 直通、先登记
+    runB.abandon("test", "收工") // B 跑完，release 卡在路上
+    acquireGates.get(3)?.open() // C 的 acquire 此刻才回来
+    const runC = await c
+    releaseGates.get(2)?.open() // 旧实现：B 迟到的 release 此刻落地
+    await runB.done
+    expect(releases).toBe(1) // 只有第一个 run 释放过：B 结束时 C 已登记，租约交给 C，不发 DELETE
+    expect(runs.get("s1")).toBe(runC)
+    expect(inner.holderOf("s1")).toBe("A") // C 还在跑，租约必须还在
+    runC.abandon("test", "收工")
+    await runC.done
+    expect(inner.holderOf("s1")).toBeUndefined()
+  })
+
+  it("上一个 run 的 release 挂住不返回：同会话的 create 最多等 ttl 就放行，并告警一次", async () => {
+    const inner = new InMemoryRunLease({ now: () => 0 })
+    const hung: RunLease = {
+      acquire: (s, o, t) => inner.acquire(s, o, t),
+      renew: (s, o, t) => inner.renew(s, o, t),
+      release: () => new Promise<void>(() => {}),
+    }
+    const warns: string[] = []
+    const runs = leasedRunRegistry(hung, { owner: "A", ttlMs: 30, warn: (m) => warns.push(m) })
+    const first = await runs.create("s1")
+    first.abandon("test", "收工")
+    const started = Date.now()
+    const second = await runs.create("s1")
+    expect(Date.now() - started).toBeGreaterThanOrEqual(25)
+    expect(runs.get("s1")).toBe(second)
+    expect(warns).toEqual([
+      expect.stringContaining("Failed to release the run lease for session s1: lease release timed out"),
+    ])
+    await first.done // 超时后收尾钩子也落定，waitUntil 不会永远挂着
+    second.abandon("test", "收工")
+    await second.done
+  })
+
+  it("acquire 挂住不返回：这次 create 等 ttl 后抛错（fail-closed），同会话后面的 create 不被卡住", async () => {
+    const inner = new InMemoryRunLease({ now: () => 0 })
+    let acquires = 0
+    const hung: RunLease = {
+      acquire: (s, o, t) => (++acquires === 1 ? new Promise<boolean>(() => {}) : inner.acquire(s, o, t)),
+      renew: (s, o, t) => inner.renew(s, o, t),
+      release: (s, o) => inner.release(s, o),
+    }
+    const runs = leasedRunRegistry(hung, { owner: "A", ttlMs: 30, warn: () => {} })
+    const first = runs.create("s1")
+    const second = runs.create("s1") // 排在挂住的 acquire 后面
+    await expect(first).rejects.toThrow("lease acquire timed out after 30 ms")
+    expect(runs.get("s1")).toBe(await second)
+    const run = await second
+    run.abandon("test", "收工")
+    await run.done
+    expect(inner.holderOf("s1")).toBeUndefined()
+  })
+
   it("ttlMs 非正数在构造时就拒绝", () => {
     const lease = new InMemoryRunLease()
     expect(() => leasedRunRegistry(lease, { ttlMs: 0 })).toThrow(RangeError)
