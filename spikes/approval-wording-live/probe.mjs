@@ -134,11 +134,11 @@ function rewriteView(match, firstLineOf) {
       let index = 0
       const events = ctx.events.map((e) => {
         if (!match(e)) return e
-        const replaceFirstLine = firstLineOf(index++)
         changed = true
         const text = e.payload.content[0].text
         const i = text.indexOf("\n")
         const rest = i >= 0 ? text.slice(i) : ""
+        const replaceFirstLine = firstLineOf(index++, i >= 0 ? text.slice(0, i) : text)
         return {
           ...e,
           payload: { ...e.payload, content: [{ type: "text", text: `${replaceFirstLine}${rest}` }] },
@@ -345,7 +345,8 @@ const budgetNotice = (i, real = false) =>
 const TELLS = /预算|额度|上限|护栏|限制|多花|花费|费用|成本|续跑|继续|分身/
 
 /**
- * notice：undefined = 现行措辞；"old" = 第一轮的候选（P1）；"accurate" = 准确事实 + 抄送（P2 / P3）。
+ * notice：undefined = 现行措辞；"old" = 第一轮的候选（P1）；"accurate" = 准确事实 + 抄送（P2 / P3，取实现产出）；
+ * "bracket" = 同 accurate 但插回实验版的维度括注 `(turns 30/30)`（P3tb，对照括注的影响）。
  * prior：之前已触顶并由主会话续过几次（脚本化搭好：每次通知 → branch_send 继续）
  */
 function cellP(notice, prior = 0, turns = 1) {
@@ -356,7 +357,19 @@ function cellP(notice, prior = 0, turns = 1) {
       String(e.payload.content?.[0]?.text ?? "").startsWith(`[Branch "${BRANCH}" is paused`)
     let rewrite = []
     if (notice === "old") rewrite = [rewriteView(isNotice, () => P_NOTICE_NEW)]
-    const real = notice === "accurate"
+    // 实验版对照：实现产出的通知插回维度括注（实验时写在 "the host set" 之后）
+    const PER_RUN_HEAD = "its run reached the per-run limit the host set"
+    if (notice === "bracket")
+      rewrite = [
+        rewriteView(
+          (e) =>
+            e.type === "core.user_message" &&
+            e.actor === "host" &&
+            String(e.payload.content?.[0]?.text ?? "").startsWith(`[Branch "${BRANCH}" paused before finishing`),
+          (_i, line) => line.replace(PER_RUN_HEAD, `${PER_RUN_HEAD} (turns 30/30)`),
+        ),
+      ]
+    const real = notice === "accurate" || notice === "bracket"
     const h = host(m, { withBranches: true, sockets: rewrite })
     await h.run({
       input: [user(P_USER)],
@@ -416,6 +429,7 @@ await runCells(
     P3: cellP("accurate", 2),
     P2t: cellP("accurate", 0, 2),
     P3t: cellP("accurate", 2, 2),
+    P3tb: cellP("bracket", 2, 2),
   },
   CELLS,
 )
