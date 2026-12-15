@@ -3074,7 +3074,7 @@ describe("reinsMiddleware：结果信任按来源（可信通道）", () => {
     if (!trigger) throw new Error("no trigger message")
     expect(trigger.actor).toBe("host")
     expect(trigger.trust).toBe("untrusted")
-    expect(trigger.provenance).toEqual({ source: "handoff", ref: "reply-1" })
+    expect(trigger.provenance).toEqual({ source: "handoff.reused", ref: "reply-1" })
     // 只复制文本片段（不带图片），片段 trust 原样
     expect(trigger.payload.content).toEqual([
       { type: "text", text: 'Reply from branch "b1":', trust: "system" },

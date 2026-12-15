@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest"
 import type { ContentPart, Event, Trust } from "../events/base.js"
+import type { EventDraft } from "../events/create.js"
+import { handoffOpeningDrafts } from "../loop/handoff.js"
 import {
   frameSourceOf,
   frameSuffixOf,
@@ -66,6 +68,52 @@ describe("框的后缀与来源（lowering/present.ts）", () => {
     expect(frameSourceOf(msg("model", "fork.message"))).toBe("fork.message")
     // 模型写的其它说明不受影响（只认 pin 类与交接来源）
     expect(frameSourceOf(note("model", "host", "other"))).toBe("other")
+  })
+
+  it("来源 × 交接开场（handoffOpeningDrafts 的真实产物）：模型写的标 you，复用来的与宿主写的不标", () => {
+    const handoffEvent = ev({ id: "h1", type: "core.handoff", actor: "model", payload: {} })
+    // 旧会话（一个分支）里能被复用的三种用户消息：主会话写来的任务、分支回报、用户原话
+    const task = ev({
+      id: "t1",
+      actor: "model",
+      trust: "model",
+      provenance: { source: "fork.task", ref: "main" },
+    })
+    const reply = ev({
+      id: "r1",
+      actor: "host",
+      trust: "untrusted",
+      provenance: { source: "fork.reply", ref: "b#3" },
+    })
+    const said = ev({ id: "u1", actor: "user", trust: "principal" })
+    for (const e of [task, reply, said])
+      (e.payload as { content: ContentPart[] }).content = [t("opening", "system"), t("body")]
+    const timeline = [task, reply, said]
+    const hostPin: EventDraft = {
+      type: "core.system_note",
+      actor: "system",
+      payload: { kind: "pin", text: "host pin" },
+      provenance: { source: "handoff", ref: "p0" },
+    }
+    const modelPin: EventDraft = { ...hostPin, actor: "model", payload: { kind: "pin", text: "my pin" } }
+    const sourcesOf = (intent: Parameters<typeof handoffOpeningDrafts>[0]) =>
+      handoffOpeningDrafts(intent, handoffEvent, timeline).map((d) =>
+        frameSourceOf(ev({ ...d, trust: d.trust ?? "model" } as Partial<Event>)),
+      )
+    // 模型交接：摘要 you、带过去的宿主 pin 照旧、模型 pin you、自拟触发消息 you
+    expect(
+      sourcesOf({ summary: "s", reason: "r", opening: [hostPin, modelPin], triggerMessage: "go on" }),
+    ).toEqual(["you", "handoff", "you", "you"])
+    // 宿主交接：摘要与宿主自拟的触发消息都不是"你"写的
+    expect(sourcesOf({ summary: "s", reason: "r", by: "host", triggerMessage: "go on" })).toEqual([
+      "handoff",
+      "handoff",
+    ])
+    // 按事件引用复用：主会话写来的任务（actor 也是 model）、分支回报、用户原话都不标 you
+    for (const id of ["t1", "r1", "u1"])
+      expect(sourcesOf({ summary: "s", reason: "r", triggerMessage: "x", triggerEventId: id })[1]).toBe(
+        "handoff.reused",
+      )
   })
 
   it("systemNoteFrame：带 kind 与不带 kind 两种", () => {

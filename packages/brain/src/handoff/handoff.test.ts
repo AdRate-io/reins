@@ -188,7 +188,7 @@ describe("handoff × runLoop", () => {
     const original = old.find((e) => e.type === "core.user_message") as Event
     expect(fresh.map((e) => [e.actor, e.trust, e.provenance])).toEqual([
       ["model", "model", { source: "handoff", ref: ho.id }],
-      ["user", "principal", { source: "handoff", ref: original.id }],
+      ["user", "principal", { source: "handoff.reused", ref: original.id }],
     ])
     // runLoop 只 yield 本会话的事件：新会话开场只在日志里，经 toSessionId 读（#55）
     expect(events.every((e) => e.sessionId === SESSION)).toBe(true)

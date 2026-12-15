@@ -6,7 +6,9 @@
  * 发起者如实记（宪法二：事件带真实发起者；全库审查 2026-11-25 #52）：
  * - 摘要是交接决定者写的：`intent.by`（缺省 model），不再一律记成宿主说明——模型写的摘要不该拿 system 信任；
  * - 触发消息复用旧会话一条 user_message 时（`intent.triggerEventId`，可信通道 §3.3）**按事件引用**：只复制它的文本片段
- *   （落盘形状原样，含各段 trust）与事件 actor / trust，provenance 指回原事件；不带图片等媒体（新会话不能引用旧会话的 blob）。
+ *   （落盘形状原样，含各段 trust）与事件 actor / trust，provenance 是 `HANDOFF_REUSED_SOURCE` + 原事件 id；不带图片等媒体（新会话不能引用旧会话的 blob）。
+ *   复制品刻意不用 `HANDOFF_PROVENANCE_SOURCE`：框上的 `source="you"` 认的是 actor model + 交接来源，分支里交接缺省复用的是
+ *   主会话写来的 `fork.task` / `fork.message`（actor 也是 model），同一来源会把别人写的任务标成"你写的"；
  *   不按文字反查：同一句话可能出自用户、也可能出自分支回报，按文字认会把分支的话记成用户的；
  * - 没有来源 id（模型自拟，含被工具结果里的注入诱导写的）记在交接决定者名下、单段、trust 按 actor 缺省；
  * - 摘要与自拟触发消息的 provenance 指回旧会话的 `core.handoff` 事件，审计分得清这句话从哪来。
@@ -24,8 +26,11 @@ import type { CoreEventOf } from "../events/core.js"
 import type { EventDraft } from "../events/create.js"
 import type { HandoffIntent } from "./types.js"
 
-/** 交接开场事件 provenance 的来源名（与 brain handoff 模块带过去的 pin 同名） */
+/** 交接开场事件 provenance 的来源名：摘要与自拟触发消息（与 brain handoff 模块带过去的 pin 同名） */
 export const HANDOFF_PROVENANCE_SOURCE = "handoff"
+
+/** 按事件引用复用的触发消息的来源名（ref 是旧会话里原事件的 id）；与 `HANDOFF_PROVENANCE_SOURCE` 分开，见文件头 */
+export const HANDOFF_REUSED_SOURCE = "handoff.reused"
 
 /**
  * @param handoffEvent 旧会话刚写下的 `core.handoff`（摘要与自拟触发消息的出处）
@@ -59,7 +64,7 @@ export function handoffOpeningDrafts(
           actor: source.actor,
           trust: source.trust,
           payload: { content: texts },
-          provenance: { source: HANDOFF_PROVENANCE_SOURCE, ref: source.id },
+          provenance: { source: HANDOFF_REUSED_SOURCE, ref: source.id },
         }
       : {
           type: "core.user_message",

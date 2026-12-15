@@ -97,8 +97,8 @@ export function frameSuffixOf(e: { id: string }): string {
  *
  * 判据只用 core 概念（pin 类说明、`HANDOFF_PROVENANCE_SOURCE`），且必须 actor 是 model：宿主钉的 pin、宿主指定 `by` 的交接摘要
  * 照旧标来源。`fork.task` / `fork.message` 是主会话的模型写给分支的，不是"你"写的，照旧。
- * 已知残余：分支自己做 handoff 且触发消息复用了 `fork.task` / `fork.message` 时，复制品 actor model、来源 handoff，会被标 you；
- * 复制品带着 system 信任的开场白（"Message from your main session…"），模型在同一处看得到真实出处，不为它改落盘形状
+ * 交接按事件引用复用的触发消息来源是 `HANDOFF_REUSED_SOURCE`，不在此列：分支里交接缺省复用的就是 `fork.task` / `fork.message`
+ * （actor 也是 model），算进来会把主会话写的任务标成"你写的"
  */
 function isOwnRelayed(e: Event): boolean {
   return e.actor === "model" && (isPinNote(e) || e.provenance?.source === HANDOFF_PROVENANCE_SOURCE)

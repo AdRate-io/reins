@@ -1663,7 +1663,7 @@ describe("runLoop：错误、中止、上限、交接", () => {
         "core.user_message",
         "user",
         "principal",
-        { source: "handoff", ref: original.id },
+        { source: "handoff.reused", ref: original.id },
       ])
       expect(contentOf(fresh[1])).toEqual([{ type: "text", text: "  做 ABC " }])
     }
@@ -1704,7 +1704,7 @@ describe("runLoop：错误、中止、上限、交接", () => {
         "core.user_message",
         "host",
         "system",
-        { source: "handoff", ref: original.id },
+        { source: "handoff.reused", ref: original.id },
       ])
     }
     // 复用分支回报（框架通知 system + 分支原话 + 图片）：只复制文本片段，各段 trust 原样，事件仍是最低一档；图片不带
