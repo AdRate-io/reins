@@ -3,11 +3,14 @@ import type { AddressInfo } from "node:net"
 import {
   type CoreEvent,
   type CoreEventOf,
+  computeConfigHash,
+  defaultProjectionChain,
   defineTool,
   InMemoryEventLog,
   isContentPart,
   type RunResult,
   RunStateError,
+  resolveSocketContributions,
   runLoop,
   type SerializedRunState,
   type Socket,
@@ -430,6 +433,53 @@ describe("审批暂停与跨请求恢复", () => {
     const frames = parseFrames(await res.text())
     expect(resultOf(frames)?.status).toBe("done")
     expect(typesOf(frames)).toContain("model_text")
+  })
+
+  it("规则随投影链变（无阈值兜底）：预校验与 run 起步算出同一份规则与 configHash，批准后续跑到 done（OPT-261105-1）", async () => {
+    // 仿 compact 的缺省规则：按 SocketSetup.autoTruncates 决定说不说机械裁剪
+    const rules: Socket = {
+      name: "rules",
+      systemPrompt: (s) => (s.autoTruncates ? "规则：框架会机械裁剪" : "规则：没有兜底"),
+    }
+    const strategies = defaultProjectionChain().filter((st) => !st.enforcesTarget)
+    const { handler, agent, lowering } = setup(SCRIPT, [deployTool], {
+      secret: "k",
+      sockets: [rules],
+      projection: { strategies },
+    })
+    const { result } = await pauseFirst(handler)
+    expect(lowering.requests[0]?.systemPrompt).toBe("规则：没有兜底")
+    // server 预校验展开 ...agent 算贡献：必须带上 projection，否则会按缺省链算出另一份规则
+    const contributions = await resolveSocketContributions({ ...agent })
+    expect(contributions.systemPrompt).toBe("规则：没有兜底")
+    expect((result.state as SerializedRunState).configHash).toBe(
+      await computeConfigHash({ model: agent.model, ...contributions }),
+    )
+    const res = await handler(
+      postRequest({
+        sessionId: "s1",
+        lastSeq: result.lastSeq,
+        resume: result.state,
+        decisions: [{ toolCallId: "c1", approved: true, by: "boss" }],
+      }),
+    )
+    expect(res.status).toBe(200)
+    expect(resultOf(parseFrames(await res.text()))?.status).toBe("done")
+
+    // 老状态（没有 modelDigest / pendingToolsDigest）退回整体比 configHash：预校验漏带投影链就会算出另一份规则、回 409
+    const old = setup(SCRIPT, [deployTool], { sockets: [rules], projection: { strategies } })
+    const paused = (await pauseFirst(old.handler)).result
+    const { modelDigest: _m, pendingToolsDigest: _p, ...legacy } = paused.state as SerializedRunState
+    const resumed = await old.handler(
+      postRequest({
+        sessionId: "s1",
+        lastSeq: paused.lastSeq,
+        resume: legacy,
+        decisions: [{ toolCallId: "c1", approved: true, by: "boss" }],
+      }),
+    )
+    expect(resumed.status).toBe(200)
+    expect(resultOf(parseFrames(await resumed.text()))?.status).toBe("done")
   })
 
   it("Socket 按 principal 贡献工具：恢复预校验与 run 起步用同一组输入（带 principal），同一用户批准后续跑到 done 而不是 409", async () => {

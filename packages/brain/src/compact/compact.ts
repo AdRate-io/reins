@@ -7,7 +7,8 @@
  * 2. **规则提示**：静态 systemPrompt 片段（rules.ts），告诉模型什么时候该整理、什么时候别整理。
  * 3. **阈值兜底**：模型没整理、上下文超过裁剪目标时，core 投影链的 budgetTruncate 会机械折叠最旧的轮并记
  *    `compaction(decidedBy=threshold)`；本模块不重复实现，只把它算进连续计数。触发点 = contextLimit − reserveTokens，
- *    宿主经 LoopConfig.projection.reserveTokens 调；perception 会把这个点告诉模型。
+ *    宿主经 LoopConfig.projection.reserveTokens 调；有兜底时 perception 会把这个点告诉模型（自建链没有兜底时，
+ *    感知、到线请求与缺省规则都不提机械裁剪，判定只看 `autoTruncates`，OPT-261105-1）。
  * 4. **连续上限**：连着整理（模型自决 + 阈值兜底合计）达到 maxConsecutive 次仍没有一轮"正常"工作，
  *    说明卡死了（折叠后仍放不下、或模型在反复整理）→ onTurnEnd 返回 pause(budget) 交宿主处理。
  * 6. **到线请整理**（OPT-261030-3 / OPT-261031-1）：过软线（缺省 75%、80% 两级，每段每级一次）→ beforeModel 末尾追加一条
@@ -64,7 +65,7 @@ export interface CompactOptions {
    */
   maxConsecutive?: number
   /**
-   * 规则提示：缺省用内置英文文案；传字符串替换；传 false 则本模块不碰系统提示（宿主自己放，`compactRules({ force, recall })` 给出与开关一致的缺省文案）。
+   * 规则提示：缺省用内置英文文案；传字符串替换；传 false 则本模块不碰系统提示（宿主自己放，`compactRules({ force, recall, autoTruncates })` 给出与开关一致的缺省文案；自定义的规则不随投影链有没有阈值兜底改写，一致性由宿主保证）。
    */
   rules?: string | false
   /**
@@ -223,7 +224,9 @@ export function compact(opts: CompactOptions = {}): Socket {
       if (at === undefined || usage < at || !modelActedSinceLastCompaction(timeline)) return undefined
       const info: CompactRequestInfo = {
         usage: percent(usage),
-        autoFoldAt: percent(ctx.budget.targetTokens / ctx.budget.contextLimit),
+        ...(ctx.budget.autoTruncates
+          ? { autoFoldAt: percent(ctx.budget.targetTokens / ctx.budget.contextLimit) }
+          : {}),
         attempt: used + 1,
       }
       ctx.emit({
@@ -302,8 +305,17 @@ export function compact(opts: CompactOptions = {}): Socket {
     },
   }
   if (opts.rules !== false) {
-    const prompt = opts.rules ?? compactRules({ force: force !== undefined, recall: withRecall })
-    socket.systemPrompt = (setup) => (registers(setup) ? prompt : undefined)
+    const custom = opts.rules
+    // 缺省规则按本 run 的投影链算（有没有阈值兜底），与每轮的感知、到线请求同一真源；自定义 rules 原样不动
+    socket.systemPrompt = (setup) =>
+      registers(setup)
+        ? (custom ??
+          compactRules({
+            force: force !== undefined,
+            recall: withRecall,
+            autoTruncates: setup.autoTruncates,
+          }))
+        : undefined
   }
   return socket
 }

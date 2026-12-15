@@ -40,6 +40,15 @@ export function defaultProjectionChain(opts: DefaultChainOptions = {}): Projecti
   ]
 }
 
+/**
+ * 投影链里是否有策略兑现裁剪线（`ProjectionStrategy.enforcesTarget`）。strategies 缺省即缺省链（含 budgetTruncate），为 true。
+ * 真源：每轮的 `ProjectionStats.autoTruncates`（project）与整个 run 的 `SocketSetup.autoTruncates`（resolveSocketContributions）
+ * 都只经它算——两处分叉就会出现规则说会裁、感知说不会（或反过来）。不按策略名认：宿主包一层、改名都会误判
+ */
+export function chainEnforcesTarget(strategies?: readonly ProjectionStrategy[]): boolean {
+  return (strategies ?? defaultProjectionChain()).some((s) => s.enforcesTarget === true)
+}
+
 export interface ProjectOptions {
   /** 完整时间线快照，按 seq 升序、同一会话 */
   timeline: readonly Event[]
@@ -158,6 +167,7 @@ export function project(opts: ProjectOptions): ProjectionResult {
       estimatedTokens,
       targetTokens,
       overheadTokens,
+      autoTruncates: chainEnforcesTarget(strategies),
       overBudget: estimatedTokens > estimateBudgetOf(budget),
       steps,
     },

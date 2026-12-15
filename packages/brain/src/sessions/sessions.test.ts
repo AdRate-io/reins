@@ -91,7 +91,7 @@ function source(over: Partial<SessionSource> = {}): SessionSource {
 }
 
 function setupOf(log: EventLog, tools: readonly Tool[] = []): SocketSetup {
-  return { log, model: MODEL, hostTools: tools, tools }
+  return { log, model: MODEL, hostTools: tools, tools, autoTruncates: true }
 }
 
 async function toolsOf(

@@ -207,7 +207,7 @@
 
 ---
 
-## reins 主动告知：下一版的四件破坏性改动（2026-12-15，第四件 12-16 补；已实施、待发布）
+## reins 主动告知：下一版的五件破坏性改动（2026-12-15，第四、五件 12-16 补；已实施、待发布）
 
 > 下一版还会再收几项改动，发布时间待定，发布时补上版本号。你们还没接 reins，提前告知是为了接入时直接按新名字、新接法写。
 
@@ -218,6 +218,8 @@
 **3. 可信通道：模型看到的每段话标明是谁说的。** 框架的话、模型转述的话、外部数据三者长相可辨，外部内容逃不出自己的框。与你们接入相关的几处：分支回报拆成"框架通知（system）+ 分支原话（untrusted）"，没有原话的回报整条是 system——宿主要认分支回报请按 `provenance.source === "fork.reply"`，别按 `trust === "untrusted"`；分支收到的任务与 `branch_send` 追加的消息是"开场白（system）+ 模型写的正文"、事件 trust model，分支里看到的是转述框而不是裸的用户消息；`handler.submit` 投进来的草稿可以给文本片段标 `trust`（比如框架说明段标 system、外部原文随事件 untrusted），库只整理不截断，经 HTTP 来的片段则带不进；进程内写的 actor host、trust system 的用户消息在模型眼里是 `<system_note>` 框，要以用户口吻说话请用 actor user 或 trust principal；自己写 handoff 意图时复用别人的消息要传 `triggerEventId`（brain `lastVisibleUserMessage` 给得出），否则那句话按宿主的话呈现；按事件引用复用的触发消息 `provenance.source` 是 `"handoff.reused"`（原来是 `"handoff"`，`ref` 仍指回原事件），按来源认交接开场的代码请一并认它；模型自己写的东西送回给它时（它钉的 pin、它写的交接摘要与自拟触发消息）框上写 `source="you"`，主会话写给分支的任务与追加消息照旧标 `fork.task` / `fork.message`；自定义 `newId` 必须带不可预测的随机熵。`core.user_message` / `core.tool_result` 升到 v3，新旧实例不能混跑同一存储。
 
 **4. 说明的类别标签与整理请求改名（2026-12-16 补）。** 说明（`core.system_note`）以 system / developer 角色发出时（system 信任、不是 directive、上游收中途 system），正文外也套 `<system_note kind="…">` 标签，与走 user 位置时同一写法——`handler.submit` 投进来的 system 信任说明草稿在这类上游上长相会变，事件本身不变。compact 到线请模型整理的说明 kind 从 `budget` 改为 `request`，入口（`input` / `pullInput` / `submit`）不再收 `kind: "budget"`（起步与 `submit` 抛 RangeError，中途落 `core.error(input)`）。若你们写了 `kind: "budget"` 的说明请改 `request`（或 `host`），若按 `payload.kind === "budget"` 识别整理请求请改看 `payload.meta.compactRequest`——我们手上没有你们接 reins 的源码，这一条请自查。
+
+**5. 没有阈值兜底的投影链不再对模型承诺"会机械裁剪"（2026-12-16 补）。** 用缺省投影链（没传 `projection.strategies`）时模型看到的文字逐字不变。类型上：`TurnContext.budget` 与 `SocketSetup` 多一个必填 `autoTruncates`，测试里手搓这两个对象的要补；自己包一层 `budgetTruncate` 的策略要带 `enforcesTarget: true`；perception / compact 的自定义 `render` 拿到的 `autoFoldAt` 变为可选。
 
 ---
 

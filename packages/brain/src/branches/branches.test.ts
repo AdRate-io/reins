@@ -127,7 +127,7 @@ async function drain(gen: AsyncGenerator<Event, RunResult>): Promise<RunResult> 
 }
 
 function setupOf(log: EventLog, tools: readonly Tool[] = []): SocketSetup {
-  return { log, model: MODEL, hostTools: tools, tools }
+  return { log, model: MODEL, hostTools: tools, tools, autoTruncates: true }
 }
 
 async function toolsOf(

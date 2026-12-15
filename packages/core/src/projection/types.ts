@@ -57,6 +57,13 @@ export interface ProjectionStep {
 
 export interface ProjectionStrategy {
   readonly name: string
+  /**
+   * 本策略兑现裁剪线：可见事件的估算 + 固定开销超过裁剪目标（contextLimit − reserveTokens，`estimateBudgetOf`）时，
+   * 按轮裁掉最旧的部分（只剩最后一轮仍超线时照留，见 `ProjectionStats.overBudget`）。
+   * 链里有策略声明它，感知、整理请求与 compact 规则才对模型说"框架会机械裁剪"；自己包一层 `budgetTruncate` 的策略要照抄这一位。
+   * 声明了却不兑现，就是告诉模型的事框架不兑现
+   */
+  readonly enforcesTarget?: boolean
   apply(events: readonly Event[], ctx: ProjectionContext): ProjectionStep
 }
 
@@ -74,6 +81,11 @@ export interface ProjectionStats {
   targetTokens: number
   /** 本次投影用的固定开销（缺省从时间线校准，见 contextOverheadOf） */
   overheadTokens: number
+  /**
+   * 本次投影链是否兑现裁剪线（`chainEnforcesTarget`）。false 时 targetTokens 照给，但没有策略会在那里裁，
+   * 不能对模型承诺自动折叠
+   */
+  autoTruncates: boolean
   /** 裁到不能再裁仍超目标（估算 + 开销）：只剩最后一轮也放不下，需要 spill 或更大的窗口。循环层据此告警 */
   overBudget: boolean
   steps: ProjectionStepStats[]

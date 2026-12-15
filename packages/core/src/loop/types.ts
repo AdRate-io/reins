@@ -207,10 +207,15 @@ export interface TurnContext {
   budget: {
     contextLimit: number
     /**
-     * 投影的裁剪目标 = contextLimit - reserveTokens，真实上下文口径：本轮估算 + 固定开销（contextOverheadOf(timeline)）
-     * 超过它库就按阈值自动折叠最旧的轮次（感知用同一函数校准、据此提醒模型）
+     * 投影的裁剪目标 = contextLimit - reserveTokens，真实上下文口径：本轮估算 + 固定开销（contextOverheadOf(timeline)）。
+     * `autoTruncates` 时，超过它库就按阈值自动折叠最旧的轮次（感知用同一函数校准、据此提醒模型）
      */
     targetTokens: number
+    /**
+     * 本轮投影链兑现裁剪线（`ProjectionStrategy.enforcesTarget`，经 `chainEnforcesTarget` 算）。
+     * false 时 targetTokens 照给，但框架不会在那里裁，别对模型承诺
+     */
+    autoTruncates: boolean
     /**
      * 本轮投影的估算 token（beforeModel 补丁之前）。注意与固定开销口径不同：开销按补丁与注入**之后**送出视图的估算校准
      * （`budget_usage.contextEstimate`）。宿主 Socket 若每轮用 `patch.events` 剔掉同样的内容，
@@ -296,6 +301,11 @@ export interface SocketSetup {
    * 有副作用的要自己看 signal
    */
   signal?: AbortSignal
+  /**
+   * 本 run 的投影链兑现裁剪线（`chainEnforcesTarget(projection.strategies)`），整个 run 不变；
+   * 规则文案据此决定说不说"框架会机械裁剪"（与每轮的 `TurnContext.budget.autoTruncates` 同一真源）
+   */
+  autoTruncates: boolean
 }
 
 /**

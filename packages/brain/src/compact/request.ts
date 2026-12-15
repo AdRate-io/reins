@@ -28,8 +28,11 @@ export const DEFAULT_FORCE_AT: readonly number[] = [0.75, 0.8]
 export interface CompactRequestInfo {
   /** 本轮真实上下文占窗口的比例，如 "78%" */
   usage: string
-  /** 阈值兜底的触发点，如 "85%"（与感知报的 autoFoldAt 同一口径） */
-  autoFoldAt: string
+  /**
+   * 阈值兜底的触发点，如 "85%"（与感知报的 autoFoldAt 同一口径）。
+   * 只在 `ctx.budget.autoTruncates` 时给；自定义 render 要处理缺省，模板里直接插会渲染出 "undefined"
+   */
+  autoFoldAt?: string
   /** 本段第几次请求，从 1 起 */
   attempt: number
 }
@@ -37,7 +40,7 @@ export interface CompactRequestInfo {
 export interface ForceOptions {
   /**
    * 软线：真实上下文 ≥ contextLimit × at 时请模型整理。一个数或严格升序的一组，每个取 (0, 1)，缺省 [0.75, 0.8]：
-   * 每段每级请一次。不低于触发线的级永远不出现（投影先裁了）；相邻两级的间隔小于一步能涨的量（spill 单个结果上限 16k）时，后一级可能被跨过
+   * 每段每级请一次。不低于触发线的级永远不出现（有阈值兜底时投影先裁了）；相邻两级的间隔小于一步能涨的量（spill 单个结果上限 16k）时，后一级可能被跨过
    */
   at?: number | readonly number[]
   /**
@@ -49,17 +52,26 @@ export interface ForceOptions {
   render?: (info: CompactRequestInfo) => string
 }
 
-/** 缺省说明：明确命令，不是建议（onset-pause 证明"建议在收尾前整理"无效，forced-compact 证明命令有效）；第二次起更直接 */
+/**
+ * 缺省说明：明确命令，不是建议（onset-pause 证明"建议在收尾前整理"无效，forced-compact 证明命令有效）；第二次起更直接。
+ * 没有 autoFoldAt（投影链无阈值兜底）时只删"会机械裁剪"那半句，不换成别的理由（OPT-261105-1：新说法要真模型对照才能加）
+ */
 export function renderCompactRequest(info: CompactRequestInfo): string {
   if (info.attempt > 1) {
     return (
       `Context window is now ${info.usage} full and you were already asked to compact. This is the last request: ` +
-      `your next action must be a \`${COMPACT_TOOL_NAME}\` call, before any reply or other tool. ` +
-      `At ${info.autoFoldAt} the harness cuts the oldest turns mechanically and keeps only a rough list instead of your summary.`
+      `your next action must be a \`${COMPACT_TOOL_NAME}\` call, before any reply or other tool.` +
+      (info.autoFoldAt !== undefined
+        ? ` At ${info.autoFoldAt} the harness cuts the oldest turns mechanically and keeps only a rough list instead of your summary.`
+        : "")
     )
   }
+  const lead =
+    info.autoFoldAt !== undefined
+      ? `Context window is ${info.usage} full; the harness cuts the oldest turns mechanically at ${info.autoFoldAt}. `
+      : `Context window is ${info.usage} full. `
   return (
-    `Context window is ${info.usage} full; the harness cuts the oldest turns mechanically at ${info.autoFoldAt}. ` +
+    lead +
     `Before doing anything else, call \`${COMPACT_TOOL_NAME}\` now to fold the conversation so far into your own summary ` +
     "(use keepRecentTurns to keep the turns you are actively working from), then continue the task."
   )

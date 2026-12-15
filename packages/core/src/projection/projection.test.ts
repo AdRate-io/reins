@@ -19,9 +19,9 @@ import {
   renderFoldedUserMedia,
 } from "./manifest.js"
 import { reinjectPins } from "./pins.js"
-import { defaultProjectionChain, project } from "./project.js"
+import { chainEnforcesTarget, defaultProjectionChain, project } from "./project.js"
 import { budgetTruncate, defaultThresholdSummary, splitTurns } from "./truncate.js"
-import type { ProjectionContext } from "./types.js"
+import type { ProjectionContext, ProjectionStrategy } from "./types.js"
 
 const registry = createCoreRegistry()
 const SESSION = "s1"
@@ -994,5 +994,32 @@ describe("supersedes：被后来说明取代的事件不再幸存（B3）", () =
     const c = step.events[0] as CoreEventOf<"core.compaction">
     expect(c.payload.pinsKept).toEqual([idOf(4)])
     expect(seqs(step.events)).toEqual([9, 4, 8])
+  })
+})
+
+describe("chainEnforcesTarget：链里有没有兑现裁剪线的策略（OPT-261105-1）", () => {
+  const tl = [user(1, "hello")]
+
+  it("缺省与缺省链为 true；去掉 budgetTruncate 为 false；自定义策略声明 enforcesTarget 即 true", () => {
+    expect(chainEnforcesTarget()).toBe(true)
+    expect(chainEnforcesTarget(defaultProjectionChain())).toBe(true)
+    const noFallback = [visibilityFilter(), foldCompactions(), reinjectPins()]
+    expect(chainEnforcesTarget(noFallback)).toBe(false)
+    // 包一层 budgetTruncate 的策略照抄这一位才算；只看声明，不看名字
+    const inner = budgetTruncate()
+    const wrapped: ProjectionStrategy = { name: "my-truncate", enforcesTarget: true, apply: inner.apply }
+    expect(chainEnforcesTarget([...noFallback, wrapped])).toBe(true)
+    const renamedOnly: ProjectionStrategy = { name: "budget-truncate", apply: inner.apply }
+    expect(chainEnforcesTarget([...noFallback, renamedOnly])).toBe(false)
+  })
+
+  it("project() 的 stats.autoTruncates 与 chainEnforcesTarget 一致", () => {
+    const budget = { contextLimit: 10_000 }
+    expect(project({ timeline: tl, budget, now: NOW }).stats.autoTruncates).toBe(true)
+    const strategies = [visibilityFilter(), foldCompactions(), reinjectPins()]
+    const r = project({ timeline: tl, budget, strategies, now: NOW })
+    expect(r.stats.autoTruncates).toBe(false)
+    // targetTokens 照给：没有兜底时它仍是"给输出留出余量之后的上下文目标"
+    expect(r.stats.targetTokens).toBe(8500)
   })
 })

@@ -24,6 +24,7 @@ import {
   type CoreEventOf,
   createCoreEvent,
   createCoreRegistry,
+  defaultProjectionChain,
   defineTool,
   type Event,
   frameSuffixOf,
@@ -750,6 +751,41 @@ describe("reinsMiddleware：脑子模块", () => {
     // 批从模型输出收完才开始：流式期间的 budget_usage 与 beforeModel 注入的宿主 pin 都不在 batch.events 里
     expect(seen[0]).toEqual(["system_note", "tool_result"])
     expect(seen[1]).toEqual(["system_note", "tool_result", "tool_result"])
+  })
+})
+
+describe("reinsMiddleware：投影链有没有阈值兜底（OPT-261105-1）", () => {
+  /** 记录 SocketSetup 与每轮 ctx.budget 里的 autoTruncates */
+  function recorder() {
+    const seen = { setup: [] as boolean[], turns: [] as boolean[] }
+    const socket: Socket = {
+      name: "recorder",
+      systemPrompt: (setup) => {
+        seen.setup.push(setup.autoTruncates)
+        return undefined
+      },
+      beforeModel(ctx) {
+        seen.turns.push(ctx.budget.autoTruncates)
+        return undefined
+      },
+    }
+    return { seen, socket }
+  }
+  const script: AdapterScript = [{ blocks: [callTool("c1", "add", { a: 1, b: 1 })] }, { blocks: [say("ok")] }]
+
+  it("缺省链：SocketSetup 与每轮 budget 都是 true", async () => {
+    const { seen, socket } = recorder()
+    await fixture(script, [socket]).run({ messages: [user("go")] })
+    expect(seen.setup).toEqual([true])
+    expect(seen.turns).toEqual([true, true])
+  })
+
+  it("projection.strategies 去掉 budgetTruncate：两处都是 false，规则与每轮投影用同一条链", async () => {
+    const { seen, socket } = recorder()
+    const strategies = defaultProjectionChain().filter((s) => !s.enforcesTarget)
+    await fixture(script, [socket], { projection: { strategies } }).run({ messages: [user("go")] })
+    expect(seen.setup).toEqual([false])
+    expect(seen.turns).toEqual([false, false])
   })
 })
 

@@ -37,7 +37,13 @@ import {
   isCompactRequest,
   renderCompactRequest,
 } from "./request.js"
-import { COMPACT_REQUEST_RULE, COMPACT_RULES, compactRules, RECALL_TOOL_DESCRIPTION } from "./rules.js"
+import {
+  COMPACT_REQUEST_RULE,
+  COMPACT_REQUEST_RULE_NO_FALLBACK,
+  COMPACT_RULES,
+  compactRules,
+  RECALL_TOOL_DESCRIPTION,
+} from "./rules.js"
 
 const registry = createCoreRegistry()
 const MODEL = { provider: "scripted", id: "scripted" }
@@ -1137,7 +1143,11 @@ describe("compact：到线请模型整理（OPT-261030-3 / OPT-261031-1）", () 
     expect(reqs[0]?.actor).toBe("system")
     expect(reqs[0]?.payload).toEqual({
       kind: "request",
-      text: renderCompactRequest({ usage: "70%", autoFoldAt: "85%", attempt: 1 }),
+      // 缺省链下全文逐字锁死（OPT-261105-1：无兜底才去掉机械裁剪的说法）
+      text:
+        "Context window is 70% full; the harness cuts the oldest turns mechanically at 85%. " +
+        "Before doing anything else, call `compact` now to fold the conversation so far into your own summary " +
+        "(use keepRecentTurns to keep the turns you are actively working from), then continue the task.",
       meta: { compactRequest: { usage: "70%", autoFoldAt: "85%", attempt: 1, at: 0.65 } },
       directive: true,
     })
@@ -1157,8 +1167,11 @@ describe("compact：到线请模型整理（OPT-261030-3 / OPT-261031-1）", () 
       { usage: "40%", autoFoldAt: "85%", attempt: 1, at: 0.35 },
       { usage: "80%", autoFoldAt: "85%", attempt: 2, at: 0.75 },
     ])
-    expect(reqs[1]?.payload.text).toBe(renderCompactRequest({ usage: "80%", autoFoldAt: "85%", attempt: 2 }))
-    expect(reqs[1]?.payload.text).toContain("This is the last request")
+    expect(reqs[1]?.payload.text).toBe(
+      "Context window is now 80% full and you were already asked to compact. This is the last request: " +
+        "your next action must be a `compact` call, before any reply or other tool. " +
+        "At 85% the harness cuts the oldest turns mechanically and keeps only a rough list instead of your summary.",
+    )
   })
 
   it("刚整理完、模型还没动过不请：折后仍在软线之上，等它干一轮活再请", async () => {
@@ -1212,6 +1225,47 @@ describe("compact：到线请模型整理（OPT-261030-3 / OPT-261031-1）", () 
     )
     await drain(runLoop(config(lowering2, log2, { ...window, sockets: [compact({ force: { at: 0.35 } })] })))
     expect(compactionsOf(await all(log2)).map((c) => c.payload.decidedBy)).toEqual(["model"])
+  })
+
+  it("投影链没有阈值兜底：请求只删机械裁剪那半句、meta 不带 autoFoldAt，缺省规则去掉两处说法（OPT-261105-1）", async () => {
+    const log = new InMemoryEventLog()
+    const lowering = new ScriptedLowering([...work(3), { drafts: [say("完")] }], caps)
+    const strategies = defaultProjectionChain().filter((s) => !s.enforcesTarget)
+    await drain(
+      runLoop(
+        config(lowering, log, {
+          projection: { ...window.projection, strategies },
+          sockets: [compact({ force: { at: [0.35, 0.75] } })],
+        }),
+      ),
+    )
+    const reqs = requestsIn(await all(log))
+    expect(reqs.map((r) => r.payload.text)).toEqual([
+      "Context window is 40% full. Before doing anything else, call `compact` now to fold the conversation so far into your own summary " +
+        "(use keepRecentTurns to keep the turns you are actively working from), then continue the task.",
+      "Context window is now 80% full and you were already asked to compact. This is the last request: " +
+        "your next action must be a `compact` call, before any reply or other tool.",
+    ])
+    for (const r of reqs) expect(r.payload.meta?.compactRequest).not.toHaveProperty("autoFoldAt")
+    expect(lowering.requests[0]?.systemPrompt).toBe(`你是计算器\n\n${compactRules({ autoTruncates: false })}`)
+    // 四种 force × recall 组合下都不再提机械裁剪
+    for (const force of [true, false]) {
+      for (const recall of [true, false]) {
+        const rules = compactRules({ force, recall, autoTruncates: false })
+        expect(rules).not.toMatch(/mechanical/)
+        if (force) expect(rules).toContain(COMPACT_REQUEST_RULE_NO_FALLBACK)
+      }
+    }
+    // 只删不加：无兜底的规则是缺省规则删掉末行、换掉请求那行
+    expect(compactRules({ autoTruncates: false })).toBe(
+      COMPACT_RULES.split("\n")
+        .slice(0, -1)
+        .map((l) => (l === COMPACT_REQUEST_RULE ? COMPACT_REQUEST_RULE_NO_FALLBACK : l))
+        .join("\n"),
+    )
+    expect(COMPACT_REQUEST_RULE.startsWith(COMPACT_REQUEST_RULE_NO_FALLBACK.slice(0, -1))).toBe(true)
+    // 缺省 render 只看 autoFoldAt 在不在
+    expect(renderCompactRequest({ usage: "40%", attempt: 1 })).toBe(reqs[0]?.payload.text)
   })
 
   it("force: false 不请、规则不提会请你整理；自定义 render；软线非法构造时拒绝", async () => {
@@ -1277,6 +1331,53 @@ describe("compact：到线请模型整理（OPT-261030-3 / OPT-261031-1）", () 
     } as unknown as TurnContext
     // 估算 500（50%）+ 开销 300 → 80%
     expect(contextUsageRatio(ctx)).toBeCloseTo(0.8)
+  })
+})
+
+describe("perception + compact × runLoop：机械裁剪的说法跟着投影链走（OPT-261105-1）", () => {
+  /** 每条可见事件估 100 token、窗口 1000；八轮工作把上下文推过 80% */
+  const caps = { capabilities: { contextWindow: 1000 } }
+  const script = (): ScriptedTurn[] => [
+    ...Array.from({ length: 8 }, (_, i) => ({
+      drafts: [say(`w${i}`), callTool(`w${i}`, "add", { a: i, b: 1 })],
+    })),
+    { drafts: [say("完")] },
+  ]
+  async function runWith(strategies?: ReturnType<typeof defaultProjectionChain>) {
+    const log = new InMemoryEventLog()
+    const lowering = new ScriptedLowering(script(), caps)
+    await drain(
+      runLoop(
+        config(lowering, log, {
+          projection: { estimate: () => 100, ...(strategies ? { strategies } : {}) },
+          sockets: [perception(), compact()],
+          maxTurns: 20,
+        }),
+      ),
+    )
+    const notes = (await all(log)).filter(
+      (e): e is CoreEventOf<"core.system_note"> => e.type === "core.system_note",
+    )
+    const perceptionNotes = notes.filter((n) => n.payload.kind === "perception")
+    const requests = notes.filter(isCompactRequest) as CoreEventOf<"core.system_note">[]
+    expect(perceptionNotes.length).toBeGreaterThan(0)
+    expect(requests.length).toBeGreaterThan(0)
+    return { perceptionNotes, requests, systemPrompt: lowering.requests[0]?.systemPrompt ?? "" }
+  }
+
+  it("自建链去掉兜底：感知说明、整理请求、系统提示里的规则三处都不含 mechanically", async () => {
+    const r = await runWith(defaultProjectionChain().filter((s) => !s.enforcesTarget))
+    for (const n of r.perceptionNotes) expect(n.payload.text).not.toContain("mechanically")
+    for (const q of r.requests) expect(q.payload.text).not.toContain("mechanically")
+    expect(r.systemPrompt).toContain("## Managing your context window")
+    expect(r.systemPrompt).not.toContain("mechanically")
+  })
+
+  it("缺省链同一剧本：三处都含", async () => {
+    const r = await runWith()
+    for (const n of r.perceptionNotes) expect(n.payload.text).toContain("mechanically")
+    for (const q of r.requests) expect(q.payload.text).toContain("mechanically")
+    expect(r.systemPrompt).toContain("mechanically")
   })
 })
 

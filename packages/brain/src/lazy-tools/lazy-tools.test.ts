@@ -79,6 +79,7 @@ const setupOf = (tools: readonly Tool[]) => ({
   model: MODEL,
   hostTools: tools,
   tools,
+  autoTruncates: true,
 })
 
 describe("lazy-tools 纯函数", () => {

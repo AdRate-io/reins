@@ -24,7 +24,10 @@ function foldedNote(compactions: number): string {
 export function renderPerception(r: PerceptionReading): string {
   const lines = [
     "Runtime context status (from the harness, not from the user):",
-    `- Context window used: ${r.contextUsage.label} (the harness cuts the oldest turns mechanically at ${r.autoFoldAt})`,
+    // 没有阈值兜底就不说"会机械裁剪"：告诉模型的事框架必须兑现（OPT-261105-1）
+    r.autoFoldAt !== undefined
+      ? `- Context window used: ${r.contextUsage.label} (the harness cuts the oldest turns mechanically at ${r.autoFoldAt})`
+      : `- Context window used: ${r.contextUsage.label}`,
     `- Compactions so far: ${r.compactions} ${foldedNote(r.compactions)}`,
   ]
   if (r.budgetRemaining) {

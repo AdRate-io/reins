@@ -75,7 +75,7 @@
 | `packages/brain/src/compact/plan.ts` | 纯函数 `planCompaction`：算切点、幸存者、被吸收的旧摘要、被折叠工具结果清单；另有按轮分段与连续整理计数 |
 | `packages/brain/src/compact/request.ts` | 到线请模型整理：`DEFAULT_FORCE_AT`（两级）、`renderCompactRequest`（按 attempt 换措辞）、`isCompactRequest`、`compactRequestedSinceLastCompaction` / `compactRequestsSinceLastCompaction`、`contextUsageRatio`（全从时间线读，无跨轮状态）；`modelActedSinceLastCompaction` / `timelineSoFar` 从 shared/segment.ts 再导出 |
 | `packages/brain/src/compact/recall.ts` | `recall({ seq })` 工具：从本会话日志按 seq 逐字取回一条被折叠的工具结果或用户消息（含媒体）；用户消息的表头经 sessions `authorOf` 写作者与来源（分支回复、分支任务、宿主投递不再一律说成 "user message"）；原片段上的 system 在工具出口被截到 untrusted |
-| `packages/brain/src/compact/rules.ts` | compact / recall 的工具名、工具说明与规则提示：`compactRules({ force, recall })` 按开关拼（与 `handoffRules(carryPins)` 同惯例，公开导出），`COMPACT_RULES` 是缺省组合；分句常量 `COMPACT_REQUEST_RULE` / `COMPACT_RECALL_RULE` / `COMPACT_NO_RECALL_RULE` 与 `compactToolDescription(recall)` |
+| `packages/brain/src/compact/rules.ts` | compact / recall 的工具名、工具说明与规则提示：`compactRules({ force, recall, autoTruncates })` 按开关拼（与 `handoffRules(carryPins)` 同惯例，公开导出；`autoTruncates: false` 即投影链无阈值兜底，去掉末行与请求那行的句尾，2026-12-16），`COMPACT_RULES` 是缺省组合；分句常量 `COMPACT_REQUEST_RULE` / `COMPACT_REQUEST_RULE_NO_FALLBACK` / `COMPACT_RECALL_RULE` / `COMPACT_NO_RECALL_RULE` 与 `compactToolDescription(recall)` |
 | `packages/brain/src/compact/compact.test.ts` | compact 的全部用例（自决整理、阈值兜底与连续上限、recall、纯函数层；同批两次整理的 `decidedBy` 不变、同批先替换 pin 再整理时 `pinsKept` 不含被取代的旧 pin） |
 | `packages/brain/src/pins/index.ts` | pins 子模块聚合导出 |
 | `packages/brain/src/pins/pins.ts` | `pins(opts): Socket`：宿主 `PinSpec` 在 beforeModel 判重追加（常驻快照 `snapshot` 只在段起点取，`refreshSnapshots`），模型 `pin` 工具在 afterTool 落事件（现行 pin = 视图 + 本批已落的 pin，取代关系按截至此刻的时间线 + 本批事件算）；含入参解析与查找辅助、`isSnapshotPin` |
@@ -158,12 +158,12 @@
 2. 上下文使用率先经 `contextOverheadOf(timeline)` 加法校准（真实上下文 − 当时估算；函数在 core，阈值兜底调同一份，brain 转出原名），再落到档位；配了 `limits` 时按单次 run 四维里最紧一维算余量档位（上下文不在其中，已有使用率一行）。
 3. `render(reading)` 渲染成英文说明；与 `lastVisiblePerceptionNote(ctx.events)` 的文字逐字比较，相同则什么都不做。
 4. 不同才 `ctx.emit` 一条 `system_note(kind=perception, meta.reading=读数)`，追加在时间线末尾、本轮即可见。永远返回 `undefined`，不碰 `systemPrompt` / `tools`。
-5. 说明文字里同时给出阈值兜底的触发点（`targetTokens / contextLimit`）与"折叠到底拿走了什么"一句；精确的校准开销只进 `meta.reading`，不进模型看到的文字。
+5. 说明文字里同时给出阈值兜底的触发点（`targetTokens / contextLimit`，只在 `ctx.budget.autoTruncates` 时给，否则读数不带 `autoFoldAt`、上下文行去掉整个括号，2026-12-16 OPT-261105-1）与"折叠到底拿走了什么"一句；精确的校准开销只进 `meta.reading`，不进模型看到的文字。
 
 ### compact
 
-1. run 起步：静态贡献带上 `compact` 工具（`execute` 只返回占位串）、`recall` 工具与 `COMPACT_RULES`。
-2. `beforeModel`（`force` 缺省开）：`timelineSoFar(ctx)` 里最后一次 compaction 之后已有 n 条请求 → 看第 n+1 级软线（缺省 `[0.75, 0.8]`）；`contextUsageRatio(ctx)`（估算 + `contextOverheadOf`，与感知、阈值兜底同一把尺）过线、且整理后模型动过（`modelActedSinceLastCompaction`），就 emit 一条 `system_note(kind=request, directive, meta.compactRequest={usage, autoFoldAt, attempt, at})` 请模型先整理。两级都不理就留给阈值兜底。
+1. run 起步：静态贡献带上 `compact` 工具（`execute` 只返回占位串）、`recall` 工具与缺省规则——在贡献函数里按 `setup.autoTruncates` 算 `compactRules({ force, recall, autoTruncates })`（缺省链即 `COMPACT_RULES`；自定义 `rules` 原样不动）。
+2. `beforeModel`（`force` 缺省开）：`timelineSoFar(ctx)` 里最后一次 compaction 之后已有 n 条请求 → 看第 n+1 级软线（缺省 `[0.75, 0.8]`）；`contextUsageRatio(ctx)`（估算 + `contextOverheadOf`，与感知、阈值兜底同一把尺）过线、且整理后模型动过（`modelActedSinceLastCompaction`），就 emit 一条 `system_note(kind=request, directive, meta.compactRequest={usage, autoFoldAt?, attempt, at})` 请模型先整理（`autoFoldAt` 只在 `ctx.budget.autoTruncates` 时带，否则请求只删"会机械裁剪"那半句，不换理由）。两级都不理就留给阈值兜底（链里没有兜底就没人裁）。
 3. `afterModel`：记下本轮模型有没有发工具调用（`WeakMap<TurnContext>`）。
 4. `afterTool` 见到 `compact` 调用：`parseCompactArgs` 拿规范入参 → `planCompaction(ctx.events, args, { protectCallId, timeline, manifest })` 算切点与幸存者 → `ctx.emit` 一条 `core.compaction(decidedBy=forced 或 model, actor=model, parentId=tool_call)`（本段请过即 forced） → 把占位结果换成 `receipt()` 回执。日志顺序是 tool_call → compaction → tool_result。
 5. `recall({ seq })` 的 `execute` 走 `recallResult`：在本会话日志里 `locate` 到那条 `tool_result` 或 `user_message`，原样返回内容并加说明头（用户消息的表头经 `authorOf` 写明作者与来源；原片段上的 system 在工具出口被截到 untrusted，recall 结果整条按 untrusted 呈现）；工具结果原件已外溢则指向 blob 让模型用 `fetch_blob`——这是指路不是失败，回非 isError（否则 `haltOnFailure` 会拦下同批后面的调用）；recall 看不到本 run 的工具表，文案如实附"在表里时"（2026-11-25 全库审查 #66）。

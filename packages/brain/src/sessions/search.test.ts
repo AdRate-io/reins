@@ -84,6 +84,7 @@ const setupOf = (log: EventLog, tools: readonly Tool[] = []): SocketSetup => ({
   model: MODEL,
   hostTools: tools,
   tools,
+  autoTruncates: true,
 })
 
 function ctxOf(log: EventLog, over: Partial<ToolContext> = {}): ToolContext {

@@ -5,7 +5,7 @@ import { createCoreEvent } from "../events/create.js"
 import { createCoreRegistry } from "../events/registry.js"
 import { LoweringError } from "../lowering/errors.js"
 import { estimateTotal, roughTokenEstimate } from "../projection/estimate.js"
-import { project } from "../projection/project.js"
+import { defaultProjectionChain, project } from "../projection/project.js"
 import { InMemoryEventLog, InMemoryMemoryStore } from "../store/in-memory.js"
 import type { ReadOptions } from "../store/types.js"
 import { callTool, ScriptedLowering, type ScriptedTurn, say, think } from "../testing/scripted-lowering.js"
@@ -2589,5 +2589,50 @@ describe("run 起步少读全历史（OPT-261212-1）", () => {
     )
     expect(second.result.status).toBe("done")
     expect(readsAtExecute).toBe(2)
+  })
+})
+
+describe("投影链有没有阈值兜底同时传给每轮与静态贡献（OPT-261105-1）", () => {
+  /** 记录 SocketSetup 与每轮 ctx.budget 里的 autoTruncates */
+  function recorder() {
+    const seen = { setup: [] as boolean[], turns: [] as boolean[] }
+    const socket: Socket = {
+      name: "recorder",
+      systemPrompt: (setup) => {
+        seen.setup.push(setup.autoTruncates)
+        return undefined
+      },
+      beforeModel(ctx) {
+        seen.turns.push(ctx.budget.autoTruncates)
+        return undefined
+      },
+    }
+    return { seen, socket }
+  }
+
+  it("缺省链：SocketSetup 与每轮 budget 都是 true", async () => {
+    const { seen, socket } = recorder()
+    const lowering = new ScriptedLowering(THREE_TURNS)
+    await drain(runLoop(baseConfig(lowering, new InMemoryEventLog(), { input: "算", sockets: [socket] })))
+    expect(seen.setup).toEqual([true])
+    expect(seen.turns).toEqual([true, true, true])
+  })
+
+  it("自建链去掉 budgetTruncate：两处都是 false", async () => {
+    const { seen, socket } = recorder()
+    const lowering = new ScriptedLowering(THREE_TURNS)
+    const strategies = defaultProjectionChain().filter((s) => !s.enforcesTarget)
+    expect(strategies).toHaveLength(3)
+    await drain(
+      runLoop(
+        baseConfig(lowering, new InMemoryEventLog(), {
+          input: "算",
+          sockets: [socket],
+          projection: { strategies },
+        }),
+      ),
+    )
+    expect(seen.setup).toEqual([false])
+    expect(seen.turns).toEqual([false, false, false])
   })
 })

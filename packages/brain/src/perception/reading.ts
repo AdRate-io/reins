@@ -23,8 +23,11 @@ export interface PerceptionReading {
    * 没有可对照的请求时为 0。精确值，只进 meta 不进文字
    */
   contextOverhead: number
-  /** 阈值兜底的触发点（裁剪目标 / contextLimit），如 "85%"。配置不变它就不变 */
-  autoFoldAt: string
+  /**
+   * 阈值兜底的触发点（裁剪目标 / contextLimit），如 "85%"。配置不变它就不变。
+   * 只在 `ctx.budget.autoTruncates` 时给：投影链没有兑现裁剪线的策略，就没有这个点可报（OPT-261105-1）
+   */
+  autoFoldAt?: string
   /** 当前可见、未被折叠的模型轮数档位（一轮 = 连续的 thinking / text / tool_call） */
   unfoldedTurns: Tier
   /** 本会话至今的整理次数（模型自决 + 阈值兜底）。只在整理时变，而整理本身已经改了前缀 */
@@ -131,7 +134,7 @@ export function readPerception(
   const reading: PerceptionReading = {
     contextUsage: rangeTier(contextTokens / budget.contextLimit, thresholds.usage, percent),
     contextOverhead,
-    autoFoldAt: percent(budget.targetTokens / budget.contextLimit),
+    ...(budget.autoTruncates ? { autoFoldAt: percent(budget.targetTokens / budget.contextLimit) } : {}),
     unfoldedTurns: countTier(countModelTurns(ctx.events), thresholds.turns),
     compactions: soFar.filter((e) => e.type === "core.compaction").length,
     sessionTokens: rangeTier(sumSessionTokens(soFar), thresholds.tokens, compactNumber),

@@ -841,6 +841,7 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
       budget: {
         contextLimit: capabilities.contextWindow,
         targetTokens: projected.stats.targetTokens,
+        autoTruncates: projected.stats.autoTruncates,
         used: projected.stats.estimatedTokens,
         tokensSpent,
         turns,

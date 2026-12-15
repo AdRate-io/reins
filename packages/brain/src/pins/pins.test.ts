@@ -540,6 +540,7 @@ describe("pins：构造与纯函数", () => {
       budget: {
         contextLimit: 1000,
         targetTokens: 850,
+        autoTruncates: true,
         used: 0,
         tokensSpent: 0,
         turns: 0,

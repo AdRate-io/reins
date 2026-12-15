@@ -101,8 +101,10 @@ describe("perception × runLoop：注入位置与 prompt cache 约束", () => {
     const note = logged[2] as Note
     expect(note.actor).toBe("system")
     expect(note.payload.kind).toBe("perception")
-    expect(note.payload.text).toContain("Context window used: <50%")
-    expect(note.payload.text).toContain("cuts the oldest turns mechanically at 85%")
+    // 缺省链（带阈值兜底）的上下文行整行锁死：OPT-261105-1 只在无兜底时去掉括号，这里必须逐字不变
+    expect(note.payload.text.split("\n")[1]).toBe(
+      "- Context window used: <50% (the harness cuts the oldest turns mechanically at 85%)",
+    )
     expect(note.payload.text).toContain(
       "Compactions so far: 0 (nothing has been folded; everything above is verbatim)",
     )
@@ -211,6 +213,7 @@ function fakeCtx(over: {
     budget: {
       contextLimit: 1000,
       targetTokens: 850,
+      autoTruncates: true,
       used: 0,
       tokensSpent: 0,
       turns: 0,
@@ -317,6 +320,22 @@ describe("readPerception：读数来源与口径", () => {
     expect(r.spilledResults).toEqual({ level: 0, label: "0" })
     expect(r.budgetRemaining).toEqual({ level: 0, label: "<5%", tightest: "toolCalls" })
     expect(renderPerception(r)).toContain("Run budget remaining: <5% (tightest: toolCalls)")
+  })
+})
+
+describe("perception：投影链没有阈值兜底时不承诺机械裁剪（OPT-261105-1）", () => {
+  it("读数不带 autoFoldAt，上下文行去掉整个括号；meta.reading 也没有这个键", () => {
+    const r = readPerception(fakeCtx({ budget: { used: 700, autoTruncates: false } }), thresholds)
+    expect(r).not.toHaveProperty("autoFoldAt")
+    const text = renderPerception(r)
+    expect(text.split("\n")[1]).toBe("- Context window used: 70%–85%")
+    expect(text).not.toContain("cuts the oldest")
+
+    const emitted: EventDraft[] = []
+    perception().beforeModel?.(fakeCtx({ emitted, budget: { used: 700, autoTruncates: false } }))
+    const note = emitted[0] as { payload: { text: string; meta: { reading: PerceptionReading } } }
+    expect(note.payload.meta.reading).not.toHaveProperty("autoFoldAt")
+    expect(note.payload.text).not.toContain("mechanically")
   })
 })
 

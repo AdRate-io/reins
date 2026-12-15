@@ -42,7 +42,14 @@ function fourMethods(inner: MemoryStore): MemoryStore {
 }
 
 function setupOf(store: MemoryStore): SocketSetup {
-  return { log: new InMemoryEventLog(), model: MODEL, hostTools: [], tools: [], memory: store }
+  return {
+    log: new InMemoryEventLog(),
+    model: MODEL,
+    hostTools: [],
+    tools: [],
+    memory: store,
+    autoTruncates: true,
+  }
 }
 
 async function contributions(socket: Socket, store: MemoryStore) {

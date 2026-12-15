@@ -91,6 +91,7 @@ function pausedBudget(result: RunResult): string {
 const fakeBudget = (over: Partial<TurnContext["budget"]> = {}): TurnContext["budget"] => ({
   contextLimit: 200_000,
   targetTokens: 170_000,
+  autoTruncates: true,
   used: 1000,
   tokensSpent: 0,
   turns: 0,

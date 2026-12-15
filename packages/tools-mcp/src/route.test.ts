@@ -217,7 +217,13 @@ function cfg(lowering: ScriptedLowering, log: InMemoryEventLog, extra: Partial<L
 async function toolsOf(socket: McpToolsSocket): Promise<Map<string, Tool>> {
   const contributed =
     typeof socket.tools === "function"
-      ? await socket.tools({ log: new InMemoryEventLog(), model: MODEL, hostTools: [], tools: [] })
+      ? await socket.tools({
+          log: new InMemoryEventLog(),
+          model: MODEL,
+          hostTools: [],
+          tools: [],
+          autoTruncates: true,
+        })
       : socket.tools
   return new Map((contributed ?? []).map((t) => [t.name, t]))
 }

@@ -7,6 +7,7 @@
  * 贡献可以是常量，也可以是按运行环境算一次的函数（`StaticContribution`，可异步）：函数只在这里被调用一次，
  * 所以 Socket 不能靠它做每轮的事 —— 每轮的改动走 beforeModel 补丁（代价是缓存前缀重算）。
  */
+import { chainEnforcesTarget } from "../projection/project.js"
 import type { LoopConfig, Socket, SocketSetup, StaticContribution, Tool } from "./types.js"
 
 export interface ResolvedContributions {
@@ -20,7 +21,16 @@ export interface ResolvedContributions {
  */
 export type ContributionConfig = Pick<
   LoopConfig,
-  "log" | "blobs" | "memory" | "model" | "principal" | "tools" | "sockets" | "systemPrompt" | "signal"
+  | "log"
+  | "blobs"
+  | "memory"
+  | "model"
+  | "principal"
+  | "tools"
+  | "sockets"
+  | "systemPrompt"
+  | "signal"
+  | "projection"
 >
 
 async function resolve<T>(
@@ -51,6 +61,7 @@ export async function resolveSocketContributions(cfg: ContributionConfig): Promi
     log: cfg.log,
     model: cfg.model,
     hostTools,
+    autoTruncates: chainEnforcesTarget(cfg.projection?.strategies),
     ...(cfg.blobs ? { blobs: cfg.blobs } : {}),
     ...(cfg.memory ? { memory: cfg.memory } : {}),
     ...(cfg.principal ? { principal: cfg.principal } : {}),

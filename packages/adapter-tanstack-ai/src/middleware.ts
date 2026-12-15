@@ -593,6 +593,10 @@ export function reinsMiddleware(options: ReinsMiddlewareOptions): ReinsChatMiddl
       ...(options.blobs ? { blobs: options.blobs } : {}),
       ...(options.memory ? { memory: options.memory } : {}),
       ...(options.principal ? { principal: options.principal } : {}),
+      // 投影链决定 SocketSetup.autoTruncates（compact 规则说不说机械裁剪），必须与每轮投影用同一条链
+      ...(options.projection?.strategies
+        ? { projection: { strategies: options.projection.strategies } }
+        : {}),
     }
     // 宿主系统提示保持 TanStack 原来的条目（可能带 cache_control 之类元数据）不动，脑子的规则片段追加成最后一条；
     // 所以这里不把宿主提示交给 resolveSocketContributions，只取它算出的工具表与脑子片段
@@ -731,6 +735,7 @@ export function reinsMiddleware(options: ReinsMiddlewareOptions): ReinsChatMiddl
       budget: {
         contextLimit: s.capabilities.contextWindow,
         targetTokens: projected.stats.targetTokens,
+        autoTruncates: projected.stats.autoTruncates,
         used: projected.stats.estimatedTokens,
         tokensSpent: s.tokensSpent,
         turns: s.turns,

@@ -163,6 +163,7 @@ export function budgetTruncate(opts: BudgetTruncateOptions = {}): ProjectionStra
   }
   return {
     name: "budget-truncate",
+    enforcesTarget: true,
     apply(events, ctx) {
       // 按真实上下文判：估算 + 固定开销 ≤ 裁剪目标。只比估算会比感知报给模型的用量晚触发（2026-10-30 onset-pause）
       const target = estimateBudgetOf(ctx.budget)
