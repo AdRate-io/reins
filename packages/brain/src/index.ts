@@ -11,7 +11,7 @@
  * - handoff/：会话交接（B5）。handoff 工具把摘要、下一步、轮末仍生效的 pin（视图里的 + 本批写下的）带进新会话；机械部分在 core 循环
  * - memory/：记忆（B6）。memory 工具（形状对齐 memory_20250818）读写宿主的 MemoryStore，路径限定 /memories，每次读写留 memory_op
  * - approval/：审批与权限（B7）。deny → ask → allow 策略管线在 beforeTool 里跑：deny 留 approval_decision 再拦，ask 转审批暂停，allow 放行；fail-closed
- * - budget/：预算（B8）。五维上限（contextTokens / totalTokens / turns / toolCalls / wallMs），触顶且模型还要继续 → pause(budget)
+ * - budget/：预算（B8）。单次 run 四维上限（totalTokens / turns / toolCalls / wallMs），触顶且模型还要继续 → pause(budget)
  * - skills/：技能（S1）。SKILL.md 菜单进系统提示，skill_read 工具翻书，正文以 tool_result 进时间线；载体是任何 MemoryStore 的只读子集
  * - halt-on-failure/：同批前一个调用失败或挂起时拦下后面的（OnSet 建议 9）。只读 ctx.batch，opt-in
  * - stop-after/：调成功名单里的工具，本轮结束即以 done 收尾（OnSet 建议 10）。只读 ctx.batch，opt-in

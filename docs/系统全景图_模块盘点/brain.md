@@ -65,7 +65,7 @@
 | `packages/brain/src/shared/segment.ts` | 段判据（compact、pins、perception 共用）：`atSegmentStart`、`modelActedSinceLastCompaction`、`currentSegment`、`timelineSoFar`，全从时间线读 |
 | `packages/brain/src/shared/view.ts` | 共用的带行号文件视图 `formatFileView`（范围、按字符上限逐行截断并提示续读；`enforceLimit` 硬上限模式给 skills：带范围也截、超长单行切开）与 `byteLength` / `humanSize` / `splitLines` / `numbered` |
 | `packages/brain/src/perception/index.ts` | perception 子模块聚合导出 |
-| `packages/brain/src/perception/perception.ts` | `perception(opts): Socket`：beforeModel 算读数、渲染、与可见的上一条说明按文字判重，不同才 emit `system_note(kind=perception)` |
+| `packages/brain/src/perception/perception.ts` | `perception(opts): Socket`：构造期调 `assertLimits(…, "perception.limits")`（与 budget 同一校验）；beforeModel 算读数、渲染、与可见的上一条说明按文字判重，不同才 emit `system_note(kind=perception)` |
 | `packages/brain/src/perception/reading.ts` | 纯函数算读数：模型轮数、会话累计 token、整理次数（按 `timelineSoFar`，含本轮投影新造的阈值 compaction）、外溢条数、预算最紧一维余量；上下文开销调 core `contextOverheadOf` 并原名转出 |
 | `packages/brain/src/perception/render.ts` | 读数 → 给模型看的英文说明文字；含"折叠到底拿走了什么"那句（E3 实测补的） |
 | `packages/brain/src/perception/tiers.ts` | 档位离散化：`rangeTier` / `countTier` / `percent` / `compactNumber`，以及边界严格升序的构造期校验 |
@@ -105,8 +105,8 @@
 | `packages/brain/src/approval/rules.ts` | 规则提示 `APPROVAL_RULES`：要等人批不是出错、被拒别换写法再试（2026-12-15 删"等待期间别重复调用"与过期常驻句 `APPROVAL_EXPIRY_RULE`：过期背景只在过期那一刻的结果里给） |
 | `packages/brain/src/approval/approval.test.ts` | approval 的全部用例（简写与摘要、管线、与 runLoop 集成、R1 的 validate 前移、D3 有效期：期内执行 / 过期拒绝留痕 / 纯函数边界 / 文案与构造校验） |
 | `packages/brain/src/budget/index.ts` | budget 子模块聚合导出 |
-| `packages/brain/src/budget/budget.ts` | `budget({ limits, note?, code? }): Socket`：五维上限定义、`checkBudget` 纯函数、onTurnEnd 触顶即 `pause(budget)`（`batch.resumed` 的批只查 run 级四维，`perRunLimitsOf`）；缺省原因码 `BUDGET_PAUSE_CODE`（只有单次运行四维）/ `BUDGET_CONTEXT_PAUSE_CODE`（含 contextTokens），经内部 `defaultCodeOf` 选 |
-| `packages/brain/src/budget/budget.test.ts` | budget 的全部用例（纯函数、五维各自触顶、收尾轮不拦、续跑再批一份；补跑批 `toolCalls: 1` 即停、补跑后作答不停、只设 contextTokens 时补跑批不空停、`ctx.batch` 缺失不抛） |
+| `packages/brain/src/budget/budget.ts` | `budget({ limits, note?, code? }): Socket`：单次 run 四维上限定义、`assertLimits(limits, label)`（只认四维、已删的 contextTokens 与未知键构造期拒绝，perception 共用）、`checkBudget` 纯函数、onTurnEnd 触顶即 `pause(budget)`（`batch.resumed` 的批查同一份上限）；缺省原因码 `BUDGET_PAUSE_CODE` |
+| `packages/brain/src/budget/budget.test.ts` | budget 的全部用例（纯函数、只认四维与 contextTokens 已删的构造期报错、四维各自触顶、收尾轮不拦、续跑再批一份、缺省说明逐字；补跑批 `toolCalls: 1` 即停、补跑后作答不停、resumed 批四维都查、`ctx.batch` 缺失不抛） |
 | `packages/brain/src/halt-on-failure/index.ts` | halt-on-failure 子模块聚合导出 |
 | `packages/brain/src/halt-on-failure/halt-on-failure.ts` | `haltOnFailure({ counts?, applies?, warn? }): Socket`：beforeTool 按 toolCallId 在 `ctx.batch.calls` 定位，前面有算数的失败结果或挂起的调用即 block；`haltedText` 文案点名最初那个；无状态 |
 | `packages/brain/src/halt-on-failure/halt-on-failure.test.ts` | 用例：[F, A, B] 拦下与点名、抛错算失败、counts / applies、等审批被拦且批准后不补执行、中止后补跑仍拦、rewrite 后定位与排在 approval 前、batch 缺失报错 |
@@ -154,7 +154,7 @@
 ### perception
 
 1. `beforeModel`：`readPerception(ctx, thresholds, limits)` 从 `ctx.events`（本轮视图）算未折叠模型轮数与可见外溢结果数，从 `ctx.timeline`（完整日志）算整理次数与会话累计 token（`sumSessionTokens` 累加 `budget_usage`，含缓存读写）。缺省 `renderPerception` 只报上下文使用率、整理次数（带"折叠了什么"说明）、预算余量、外溢条数；**累计 token 与未折叠轮数只进读数不进文字**（2026-10-30：两项开头连跨档、每跨一档多一条说明，对决策无用）。
-2. 上下文使用率先经 `contextOverheadOf(timeline)` 加法校准（真实上下文 − 当时估算；函数在 core，阈值兜底调同一份，brain 转出原名），再落到档位；配了 `limits` 时按最紧一维算余量档位；`contextTokens` 上限 ≥ 窗口（`contextLimit`）时不参与——单次请求越不过窗口，余量只是使用率换个说法（2026-11-05 OnSet 建议 11）；不以兜底触发点为界：兜底按请求前估算判，真实上下文仍可越过触发点，budget 按真实用量暂停。
+2. 上下文使用率先经 `contextOverheadOf(timeline)` 加法校准（真实上下文 − 当时估算；函数在 core，阈值兜底调同一份，brain 转出原名），再落到档位；配了 `limits` 时按单次 run 四维里最紧一维算余量档位（上下文不在其中，已有使用率一行）。
 3. `render(reading)` 渲染成英文说明；与 `lastVisiblePerceptionNote(ctx.events)` 的文字逐字比较，相同则什么都不做。
 4. 不同才 `ctx.emit` 一条 `system_note(kind=perception, meta.reading=读数)`，追加在时间线末尾、本轮即可见。永远返回 `undefined`，不碰 `systemPrompt` / `tools`。
 5. 说明文字里同时给出阈值兜底的触发点（`targetTokens / contextLimit`）与"折叠到底拿走了什么"一句；精确的校准开销只进 `meta.reading`，不进模型看到的文字。
@@ -254,9 +254,9 @@
 ### budget
 
 1. `afterModel`：记下本轮模型有没有发工具调用（`WeakMap<TurnContext>`）。
-2. `onTurnEnd`：本轮模型已收尾作答就不拦（循环本来就要停）；`ctx.batch.resumed` 的批（补跑批、回填收尾批，没有 afterModel、之后还要问模型）也查，但去掉 contextTokens（`perRunLimitsOf`：它读的是从日志继承的上一次请求，本 run 还没问过模型）；读 `ctx.batch` 容忍缺失。TanStack 路径补跑批不调 onTurnEnd，这里拦不到。
-3. 要查时跑 `checkBudget(ctx.budget, limits)`：`contextTokens` 取 `contextTokensOf(lastUsage)`（input + cacheRead + cacheWrite），其余四维直接读 `tokensSpent` / `turns` / `toolCalls` / `wallMs`（循环进 onTurnEnd 前刷新，含本轮工具耗时）；**用量 ≥ 上限**即触顶。
-4. 有触顶维度就返回 `{ pause: { reason: "budget", code, note } }`，code 缺省按"续跑能不能解开"分两个：触顶维度含 contextTokens 为 `BUDGET_CONTEXT_PAUSE_CODE`（`reins.budget_context`，多维同时触顶也归这里），只有单次运行四维为 `BUDGET_PAUSE_CODE`（`reins.budget`）——分支通知据此只对后者说"续一次即新额度"；不再细分维度（`code` 选项拿 hits 自己算），note（缺省 `defaultBudgetNote`）列出全部触顶维度与用量/上限，进 `Interruption` 给宿主看。四个 run 级维度按每次 run 计，宿主续跑即再批一份；`contextTokens` 是最近一次请求的读数，续跑的新 run 从日志继承、不重置，缺省说明对它改说"续跑不重置，续跑后至少还会再停一次（当轮查的是整理前那次请求），之后请求变小才解开"（全库审查 2026-11-25 #23 与第二波返修）。
+2. `onTurnEnd`：本轮模型已收尾作答就不拦（循环本来就要停）；`ctx.batch.resumed` 的批（补跑批、回填收尾批，没有 afterModel、之后还要问模型）也查，与模型轮查同一份上限（四维都是 run 级）；读 `ctx.batch` 容忍缺失。TanStack 路径补跑批不调 onTurnEnd，这里拦不到。
+3. 要查时跑 `checkBudget(ctx.budget, limits)`：四维直接读 `tokensSpent` / `turns` / `toolCalls` / `wallMs`（循环进 onTurnEnd 前刷新，含本轮工具耗时）；**用量 ≥ 上限**即触顶。
+4. 有触顶维度就返回 `{ pause: { reason: "budget", code, note } }`，code 缺省 `BUDGET_PAUSE_CODE`（`reins.budget`，分支通知据此说"续一次即新额度"）；不细分维度（`code` 选项拿 hits 自己算），note（缺省 `defaultBudgetNote`）列出全部触顶维度与用量/上限，进 `Interruption` 给宿主看。四维按每次 run 计，宿主续跑即再批一份。上下文大小不归 budget 管：要压低单次请求的上下文就设模型的 `contextWindow`（2026-12-15 删 `contextTokens` 一维，见全景图核心设计决策「上下文上限只认窗口」）。
 
 ### halt-on-failure
 
@@ -354,7 +354,7 @@
 
 **fsSkillSource 不列符号链接、read 走 realpath，ENAMETOOLONG 等当不存在**（S1 + 审查）— 技能目录里一个指向外面的链接不能把 `/etc/passwd` 变成"附件"；载体可能被宿主直接拿去用，不能依赖 skills 模块一定过滤过路径，所以 read 自己再拒一次 `..` / 隐藏段 / root 之外 / 单段超 255。指向根内的合法链接是"不在菜单、猜到名字能读"（保守方向，用例锁住语义）。审查复现：300 字符单段让 realpath 抛 ENAMETOOLONG，错误 message 带着宿主技能目录的绝对路径进了模型上下文——所以这类错误码在载体里当 null，skills 的 execute 再兜一层把任何载体异常只给宿主告警、模型只看"读不到"。
 
-**预算按每次 run 计，且只拦模型还要继续的轮**（B8）— 收尾作答的轮循环本来就要停，把一次正常结束改成 `paused` 只会让宿主续跑一个没事可做的会话。补跑批与回填收尾批之后循环还要问模型，也拦（2026-12-12，BUG-261212-4：否则审批续跑能越过上限多跑一批），但只查 run 级四维——contextTokens 查的是继承来的上一次请求，查了会让超限会话每次审批续跑都先空停一次。per-run 让"暂停 = 找宿主要更多预算"最直白；会话级配额由宿主聚合 `budget_usage` 自己做（要"整个会话不超过 X"就把 X 减去已用量再传进来）。
+**预算按每次 run 计，且只拦模型还要继续的轮**（B8）— 收尾作答的轮循环本来就要停，把一次正常结束改成 `paused` 只会让宿主续跑一个没事可做的会话。补跑批与回填收尾批之后循环还要问模型，也拦（2026-12-12，BUG-261212-4：否则审批续跑能越过上限多跑一批）。per-run 让"暂停 = 找宿主要更多预算"最直白；会话级配额由宿主聚合 `budget_usage` 自己做（要"整个会话不超过 X"就把 X 减去已用量再传进来）。
 
 **工具菜单进系统提示、schema 走 `tool_find` 结果、已取回集合从时间线重建**（D1）— 加载哪几件工具是模型的判断（宪法一）：菜单只给 name + 一行摘要，取不取、取哪几件由模型定；"哪些已取回"不加事件、不留内存状态，从 `tool_find` 的 tool_call / tool_result 配对重建（宪法二），审批暂停后换进程续跑、同一会话下一次 run、compact 折叠掉那段历史都对得上；handoff 到新会话即重置。绑定表 `tools_bound` 与 configHash 仍含全部工具（§9.1 约束 3 约束的是绑定表），变的只是每轮请求暴露的子集。边界：过滤路径下 Anthropic 工具表一变 tools / system / messages 三段缓存全失效，取回后第一个请求整段重写一次，规则文案因此要求一次取全（实测见 `spikes/d1-lazy-tools-cache/`）。
 
@@ -397,9 +397,8 @@
 - **lazy-tools 的"已取回"集合从时间线重建（`tool_find` 的 tool_call 与非 isError 的 tool_result 配对 ∩ 当前菜单），菜单按 Tool 对象同一性记** — 没取回就直接调菜单工具会被 `beforeTool` block 并指向 `tool_find`，不是"未知工具"；lazy 工具来自注册在它之后的 Socket 则不藏、告警指出顺序。
 - **`stopAfter` 排在 handoff 之后、compact / budget 之前；`haltOnFailure` 排最前** — onTurnEnd 第一个给意见的定，`[handoff, end_run]` 时排在 handoff 前会吞掉已回执的交接；`ctx.batch` 是随落随更的同一对象，别存引用当快照。
 - **`ctx.events` / `ctx.timeline` 是轮初快照，同批前面刚写的 pin 只在 `ctx.batch.events` 里** — pins 判现行与取代、compact 的 `pinsKept` 取代判定、handoff 轮末算带走的 pin 都拼上它（`shared/batch.ts` `mergeEvents` 按 seq 去重，踩坑 62）；`timelineSoFar` 本身不并它（compact 的 `decidedBy` 也用它，并了同批两次整理会从 forced 变 model）。handoff 的意图到 onTurnEnd 才算，回执不报 pin 条数；`carryPins: false` 时回执、工具说明与规则（`handoffToolDescription` / `handoffRules`）都不提 pin。批从模型输出收完才开始，beforeModel 注入的宿主 pin 不在内（在的话 handoff 会带两份）。
-- **budget 在 `batch.resumed` 的批（补跑批、回填收尾批）末尾也查，但只查 run 级四维、不查 contextTokens** — 本 run 还没问过模型，contextTokens 读的是继承来的上一次请求，查了会让超限的会话每次审批续跑都先空停一次。
 - **lazy-tools 原生路径两条反直觉** — `beforeTool` 只看本轮被藏名单、不能以"表里找到工具"放行（全表下发时工具就在表里）；取回那轮被 compact 折出本轮视图的工具**不延迟**、定义进 tools 块（厂商只从历史里的 `tool_reference` 展开）。过滤路径下取回后约 7 个请求才回本，规则要求一次取全。
-- **分支单次运行触顶的通知措辞是真模型定的，改字前用 `spikes/approval-wording-live --cells P2t,P3t` 复跑**（2026-12-15）— 只写 `paused (budget)` 时两族 0/10 续分支（读成"钱花完了"）；把单次护栏说成"接着做会超出上限"同样 0/10。现行句的要素缺一不可：单次运行的护栏（不是总额度）、不是故障、`branch_send` 续一次即新额度、第几次（实现版复跑第 3 次触顶：两族都没无限续，续的多收窄成"读完最后一份就交"，Sonnet 10/10 告诉了用户）、续的话抄送用户且是知会不是请示（20 次无一请示）。只对 `reins.budget` 说"可续"：`reins.budget_context` 续跑不重置，`reins.compact_stalled` 与宿主自定义码未经实验，都保持只报原因。`budgetPauses` 从分支日志结构化数（不解析 note 文本），从主会话复制来的历史不计。**别加回维度括注 `(turns 30/30)`**：剩余量拉齐的对照（`--cells T0,T1,T2,G0,G1,G2`）里它与"这一程的活动摘要"都不改变决定，模型靠分身自报的进度加"第几次"自己算效率；早先括注 10/10 收尾的现场只剩 1 份材料，是混杂（踩坑 64、OPT-261215-4）。
+- **分支单次运行触顶的通知措辞是真模型定的，改字前用 `spikes/approval-wording-live --cells P2t,P3t` 复跑**（2026-12-15）— 只写 `paused (budget)` 时两族 0/10 续分支（读成"钱花完了"）；把单次护栏说成"接着做会超出上限"同样 0/10。现行句的要素缺一不可：单次运行的护栏（不是总额度）、不是故障、`branch_send` 续一次即新额度、第几次（实现版复跑第 3 次触顶：两族都没无限续，续的多收窄成"读完最后一份就交"，Sonnet 10/10 告诉了用户）、续的话抄送用户且是知会不是请示（20 次无一请示）。只对 `reins.budget` 说"可续"：`reins.compact_stalled` 与宿主自定义码未经实验、续跑不一定解得开，都保持只报原因。`budgetPauses` 从分支日志结构化数（不解析 note 文本），从主会话复制来的历史不计。**别加回维度括注 `(turns 30/30)`**：剩余量拉齐的对照（`--cells T0,T1,T2,G0,G1,G2`）里它与"这一程的活动摘要"都不改变决定，模型靠分身自报的进度加"第几次"自己算效率；早先括注 10/10 收尾的现场只剩 1 份材料，是混杂（踩坑 64、OPT-261215-4）。
 - **分支被用户停下的通知措辞是真模型定的，"不是故障、是用户选择停的"与"用户意图可能变了"都不能删**（2026-12-14，`spikes/forks-live` S1 格；2026-12-15，`spikes/delegation-live` R1 / R1i 格）— 12-15：工具多了、用户目标还在的现场里只有前两句时 DeepSeek 33/50（失败都是自己把分支的活做一遍），补上意图那句后 20/20、Sonnet 5.5 10/10，且多数先问用户是不是改主意了；写成"先问用户"的指令或常驻规则通过率一样，但多只问用哪种方式接着做，故取讲背景的那句。12-14：只写"被停了"时主会话 0/10 先问用户、多半自己把活接着做完；只写"被用户停了"5～8/10 且两批不稳；加上那半句后两族各 10/10。停止通知也不要再配一条"出错"类结局一起投（E1 只有 3/10）：故障字样会盖过用户的决定。框架不拦 `branch_send`（原 `fork_send`）叫醒被停的分支，靠的就是这些感知；改字前先复跑 S1d 与 R1。
 - **停止通知按 `stoppedBy` 四句，"可唤醒"只在连带停与主会话自停里出现**（2026-12-15，`spikes/delegation-live`）— 用户停的那句与 user 相关的 `branch_stop` 结果绝不提可唤醒（加了会冲掉 12-14 的先问用户）；连带停那句必须写"随主会话一起停、不是故障、`branch_send` 可接着做"（DeepSeek 读到"用户选择停的"时"继续吧"只 1/10 接原分支）。常驻的工具说明与规则（`BRANCH_STOP_RULE`、`branch_send` 说明）都不写可唤醒：只写进说明只有 5～7/10，写进去还会让用户停的分支也被当成可以直接唤醒。
 - **branch_stop 是否停稳只由本模块判，宿主的 `stop` 必须立即返回句柄**（2026-12-15）— 计时器从调宿主之前开始，宿主 `stop` 本身与 `settled` 都和它赛跑：两边各自计时会出现"模型被告知已停稳、宿主却又补投一条"或补投丢失。settled 先到不调 `afterLate`（结果已在调用里，配方的 `deliverBranchReply` 对 parent 停止不投）；等不到才在 settled 之后调一次。已知残余：等不到停稳、进程在 afterLate 之前死掉，那条补投丢失（模型已从结果知道自己要停它）；主 run 因非停止原因中止时 branch_stop 重放，可能补投两份同样的信息。

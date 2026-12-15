@@ -15,6 +15,7 @@
  * 因为宿主自定义 render 后，只要模型看到的东西没变就没必要多一条。
  */
 import type { CoreEventOf, Event, Socket, TurnContext } from "@reinsjs/core"
+import { assertLimits } from "../budget/budget.js"
 import {
   type PerceptionLimits,
   type PerceptionReading,
@@ -73,6 +74,8 @@ export function perception(opts: PerceptionOptions = {}): Socket {
     remaining: opts.remainingTiers ?? DEFAULT_PERCEPTION_THRESHOLDS.remaining,
   }
   for (const [name, bounds] of Object.entries(thresholds)) assertAscending(`perception.${name}`, bounds)
+  // 与 budget 同一个校验：宿主把同一份 limits 传给两边，得到同样的裁决
+  if (opts.limits) assertLimits(opts.limits, "perception.limits")
   const render = opts.render ?? renderPerception
 
   return {

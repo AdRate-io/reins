@@ -55,6 +55,12 @@ export interface PiAiLoweringOptions {
    * `<untrusted source="tool:<name>">…</untrusted>`，事件本身不动。缺省 true；传 false 关掉是宿主自担提示注入风险
    */
   trustMarkers?: boolean
+  /**
+   * 覆盖 reins 认的上下文窗口（按模型返回；undefined = 用内置表 / ModelDefinition 的值）。
+   * 只改 capabilities().contextWindow——整理请求、阈值兜底、感知都按它算；不改发给 pi-ai 的请求。
+   * 想把单次请求的上下文压在某个大小，就在这里设小
+   */
+  contextWindow?: (model: ModelRef) => number | undefined
 }
 
 /** 对外暴露的请求体：pi-ai Context 的结构描述，不引用 pi-ai 类型 */
@@ -91,7 +97,14 @@ export class PiAiLowering implements Lowering<PiLoweredPayload> {
   }
 
   private capabilitiesFor(ref: ModelRef, model: PiModel): LoweringCapabilities {
-    return capabilitiesOf(model, this.requestOptionsFor(ref), this.overrides.get(`${ref.provider}/${ref.id}`))
+    const capabilities = capabilitiesOf(
+      model,
+      this.requestOptionsFor(ref),
+      this.overrides.get(`${ref.provider}/${ref.id}`),
+    )
+    // 宿主覆盖的窗口优先于内置表 / ModelDefinition。这里不校验：非法值在 run 起步由 core 拒绝（写日志之前）
+    const contextWindow = this.opts.contextWindow?.(ref)
+    return contextWindow === undefined ? capabilities : { ...capabilities, contextWindow }
   }
 
   private requestOptionsFor(ref: ModelRef): Record<string, unknown> {

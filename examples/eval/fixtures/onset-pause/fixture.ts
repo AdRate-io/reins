@@ -31,7 +31,7 @@ import { type EvalFixture, type PlantedFact, parseEventsJsonl, type RecordedTool
 
 const DATA = new URL("./data/", import.meta.url)
 
-/** OnSet 线上的窗口（assembly.ts CONTEXT_WINDOW_TOKENS），budget 的 contextTokens 用同一个值 */
+/** OnSet 线上的窗口（assembly.ts CONTEXT_WINDOW_TOKENS） */
 export const ONSET_CONTEXT_WINDOW = 400_000
 
 // ---- 规则文案 ----

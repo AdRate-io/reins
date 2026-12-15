@@ -4,7 +4,7 @@
  *
  * 臂：规则组（old = 改写前的规则 + 当时的感知 / 请求措辞，逐字冻结在 fixture.ts；new = 候选规则 COMPACT_RULES_CANDIDATE_261202 + 统一成 cut 的感知 / 请求措辞，即 2026-12-03 跑数时的代码）×
  * 有无整理请求（request = 走库里真实的 compact({ force }) 路径、指令形态；none = 只有感知读数，看模型会不会自己判断空间不够）。
- * 装配同 wording.ts：compact、spill、perception、budget，maxTurns 1 只走一步。
+ * 装配同 wording.ts：compact、spill、perception，maxTurns 1 只走一步。
  *
  * 现场取自 force 臂录像（examples/eval/out/onset-force/cells/，只在本地）：
  * - new / mid / wrapup：同 wording.ts（75%～78%）
@@ -15,7 +15,7 @@
  * 密钥：仓库根 `.env.local` 的 DEEPSEEK_API_KEY（官方直连）。结果写 examples/eval/out/onset-rules-ab/results.jsonl。
  */
 import { appendFileSync, mkdirSync, readFileSync } from "node:fs"
-import { budget, COMPACT_TOOL_NAME, compact, perception, spill } from "@reinsjs/brain"
+import { COMPACT_TOOL_NAME, compact, perception, spill } from "@reinsjs/brain"
 import { type Event, InMemoryEventLog, runLoop, type Socket } from "@reinsjs/core"
 import { parseEventsJsonl } from "@reinsjs/eval"
 import { deepseek } from "@reinsjs/lowering-fetch"
@@ -57,7 +57,6 @@ const SCENES: readonly Scene[] = [
 ]
 
 // ---- 臂 ----
-const limits = { contextTokens: ONSET_CONTEXT_WINDOW }
 /** 请求线压到 0.5：高用量现场一定触发（录像里本来就在这里请过），只看措辞与规则，不看线 */
 const REQUEST_AT = 0.5
 function socketsFor(rules: "old" | "new", ask: "request" | "none"): Socket[] {
@@ -66,8 +65,7 @@ function socketsFor(rules: "old" | "new", ask: "request" | "none"): Socket[] {
   return [
     compact({ rules: old ? COMPACT_RULES_2026_11 : COMPACT_RULES_CANDIDATE_261202, force }),
     spill(),
-    perception({ limits, ...(old ? { render: renderPerception2026_11 } : {}) }),
-    budget({ limits }),
+    perception(old ? { render: renderPerception2026_11 } : {}),
   ]
 }
 

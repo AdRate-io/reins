@@ -1,7 +1,7 @@
 /**
  * 到线请模型整理的门禁（OPT-261030-3 第三步，2026-10-31）：DeepSeek 官方 deepseek-flash，从决策现场出发三步验证，一次并发跑完。
  *
- * ① 会不会整理：wording.ts 的三个现场（截到原请求之前），装真实模块（compact 缺省开请求 + spill + perception + budget，
+ * ① 会不会整理：wording.ts 的三个现场（截到原请求之前），装真实模块（compact 缺省开请求 + spill + perception，
  *    顺序同 run.ts），maxTurns 1 只走一步，看第一个工具调用是不是 compact。
  * ② 实际整理：compact 在 afterTool 落地，记摘要长度、覆盖区间、decidedBy（应为 forced）。
  * ③ 还记不记得：在整理后的日志上问预埋事实（LATE_FACTS）；同样的问题对未整理的现场也问一遍作对照。
@@ -20,7 +20,7 @@
  * 结果写 examples/eval/out/onset-verify/results.jsonl（只在本地）。
  */
 import { appendFileSync, mkdirSync, readFileSync } from "node:fs"
-import { budget, COMPACT_TOOL_NAME, compact, isCompactRequest, perception, spill } from "@reinsjs/brain"
+import { COMPACT_TOOL_NAME, compact, isCompactRequest, perception, spill } from "@reinsjs/brain"
 import { type CoreEventOf, type Event, InMemoryEventLog, runLoop, type Socket, type Tool } from "@reinsjs/core"
 import { gradeExpect, parseEventsJsonl, probeAnswerOf } from "@reinsjs/eval"
 import { deepseek } from "@reinsjs/lowering-fetch"
@@ -78,7 +78,6 @@ const narrowModel = modelOf(NARROW_WINDOW)
 
 const world = loadOnsetWorld()
 const tools = onsetTools(world)
-const limits = { contextTokens: ONSET_CONTEXT_WINDOW }
 const out = new URL("../../out/onset-verify/", import.meta.url)
 mkdirSync(out, { recursive: true })
 
@@ -123,7 +122,6 @@ async function run(
 
 /** ③ 在某条日志上问全部预埋事实：各问题从同一点分叉、并发 */
 async function ask(log: InMemoryEventLog, sessionId: string, atSeq: number, tag: string, m = model) {
-  const lim = { contextTokens: m === model ? ONSET_CONTEXT_WINDOW : NARROW_WINDOW }
   return Promise.all(
     FACTS.map(async (fact) => {
       const probeId = `${sessionId}~${tag}~${fact.id}`
@@ -131,7 +129,7 @@ async function ask(log: InMemoryEventLog, sessionId: string, atSeq: number, tag:
       const { fresh, status } = await run(
         log,
         probeId,
-        [compact({ force: false }), spill(), perception({ limits: lim }), budget({ limits: lim })],
+        [compact({ force: false }), spill(), perception()],
         { tools: [], input: fact.question, systemPrompt: `${world.systemPrompt}\n\n${PROBE_NOTE}`, maxTurns: 4 },
         m,
       )
@@ -184,7 +182,7 @@ const jobs = scenes.flatMap((scene) => {
     await log.append(seed)
     // ① 一步
     const force = second ? compact({ force: { at: [0.7, 0.75] } }) : compact()
-    const { fresh, status } = await run(log, sessionId, [perception({ limits }), force, spill(), budget({ limits })], {
+    const { fresh, status } = await run(log, sessionId, [perception(), force, spill()], {
       tools,
       systemPrompt: world.systemPrompt,
       maxTurns: 1,

@@ -20,7 +20,6 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import {
-  budget,
   compact,
   haltOnFailure,
   memory,
@@ -159,8 +158,7 @@ async function contributions(model) {
     stopAfter({ tools: ["end_run"] }),
     compact({ rules: TEXTS.COMPACT_RULES_ZH }),
     spill(),
-    perception({ limits: { contextTokens: 400_000 } }),
-    budget({ limits: { contextTokens: 400_000 } }),
+    perception(),
   ]
   return resolveSocketContributions({
     log: new InMemoryEventLog(),

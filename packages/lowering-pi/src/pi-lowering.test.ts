@@ -767,6 +767,32 @@ describe("PiAiLowering — 错误与矩阵", () => {
     })
   })
 
+  it("contextWindow 覆盖函数：按模型改 reins 认的窗口，返回 undefined 的模型不受影响；对 ModelDefinition 同样优先", () => {
+    const opus = { provider: "anthropic", id: "claude-opus-5" }
+    const sonnet = { provider: "anthropic", id: "claude-sonnet-5" }
+    const proxy = { provider: "proxy", id: "claude-opus-5" }
+    const plain = new PiAiLowering({ apiKey: () => "k" })
+    const lowering = new PiAiLowering({
+      apiKey: () => "k",
+      models: [
+        {
+          provider: "proxy",
+          id: "claude-opus-5",
+          api: "anthropic-messages",
+          baseUrl: "https://proxy.example",
+          reasoning: true,
+          contextWindow: 200_000,
+          maxOutputTokens: 32_000,
+          images: true,
+        },
+      ],
+      contextWindow: (m) => (m.id === "claude-opus-5" ? 40_000 : undefined),
+    })
+    expect(lowering.capabilities(opus)).toEqual({ ...plain.capabilities(opus), contextWindow: 40_000 })
+    expect(lowering.capabilities(sonnet)).toEqual(plain.capabilities(sonnet))
+    expect(lowering.capabilities(proxy).contextWindow).toBe(40_000)
+  })
+
   it("Anthropic 能力位按官方清单（2026-11-03）：5.5 一代支持中途 system 与 task budget，Opus 4.7 只有 task budget（OPT-261125-3）", () => {
     // pi-ai 0.85.1 的内置表没有 5.5 一代，宿主经 ModelDefinition 声明（不写 midConversationSystem，走按 id 推断）
     const def = (id: string) => ({

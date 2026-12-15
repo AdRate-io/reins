@@ -418,7 +418,7 @@ describe("perception：用上一请求的真实用量校准上下文使用率（
     expect(contextOverheadOf([over])).toBe(0)
   })
 
-  it("读数用校准值：估算 21% 加上 2500 开销后跨到 50%–70% 档；calibrate:false 回到纯估算；余量的 contextTokens 维也用校准值", () => {
+  it("读数用校准值：估算 21% 加上 2500 开销后跨到 50%–70% 档；calibrate:false 回到纯估算", () => {
     const usage = ev(
       "core.budget_usage",
       {
@@ -436,28 +436,25 @@ describe("perception：用上一请求的真实用量校准上下文使用率（
     const raw = readPerception(ctx, thresholds, undefined, { calibrate: false })
     expect(raw.contextOverhead).toBe(0)
     expect(raw.contextUsage).toEqual({ level: 0, label: "<50%" })
-    // 4200 / 5000 已用 → 余 16%
-    const withLimits = readPerception(ctx, thresholds, { contextTokens: 5000 })
-    expect(withLimits.budgetRemaining).toEqual({ level: 1, label: "5%–20%", tightest: "contextTokens" })
   })
 
-  it("contextTokens 上限不小于窗口时不进余量：只设它就不出余量行，与其它维并设时取其它维；触发点与窗口之间照报（OnSet 建议 11）", () => {
-    const ctx = fakeCtx({ budget: { used: 4000, contextLimit: 8000, targetTokens: 6800, toolCalls: 3 } })
-    const onlyContext = readPerception(ctx, thresholds, { contextTokens: 8000 })
-    expect(onlyContext.budgetRemaining).toBeUndefined()
-    expect(renderPerception(onlyContext)).not.toContain("Run budget remaining")
-    expect(readPerception(ctx, thresholds, { contextTokens: 9000 }).budgetRemaining).toBeUndefined()
-    const mixed = readPerception(ctx, thresholds, { contextTokens: 8000, toolCalls: 10 })
-    expect(mixed.budgetRemaining).toEqual({ level: 3, label: "≥50%", tightest: "toolCalls" })
-    // 触发点（6800）到窗口之间：兜底按估算判，真实请求仍可能越过触发点撞上这条线，照报（4000 / 7000 → 余 43%）
-    expect(readPerception(ctx, thresholds, { contextTokens: 7000 }).budgetRemaining).toEqual({
-      level: 2,
-      label: "20%–50%",
-      tightest: "contextTokens",
-    })
-    expect(readPerception(ctx, thresholds, { contextTokens: 6800 }).budgetRemaining?.tightest).toBe(
-      "contextTokens",
+  it("余量只看单次 run 四维、取最紧一维；上下文使用率另有 contextUsage 一行，不进余量", () => {
+    const ctx = fakeCtx({ budget: { used: 7900, contextLimit: 8000, targetTokens: 6800, toolCalls: 3 } })
+    const r = readPerception(ctx, thresholds, { toolCalls: 10 })
+    expect(r.contextUsage).toEqual({ level: 3, label: "≥85%" })
+    expect(r.budgetRemaining).toEqual({ level: 3, label: "≥50%", tightest: "toolCalls" })
+    // 直接调用纯函数不经构造期校验：非正上限跳过，不出余量行
+    expect(readPerception(ctx, thresholds, { toolCalls: 0 }).budgetRemaining).toBeUndefined()
+  })
+
+  it("limits 与 budget 同一个校验：已删除的 contextTokens、非正上限都在构造期拒绝", () => {
+    expect(() => perception({ limits: { contextTokens: 1 } as never })).toThrow(
+      /^perception\.limits\.contextTokens was removed; /,
     )
+    expect(() => perception({ limits: { turns: 0 } })).toThrow(
+      /^perception\.limits\.turns must be a positive finite number/,
+    )
+    expect(() => perception({ limits: { turns: 5 } })).not.toThrow()
   })
 
   it("循环里：第二轮读数吃到第一轮的真实用量，档位随之上跳并追加新说明", async () => {

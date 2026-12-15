@@ -105,25 +105,25 @@ describe("branchReplyOf：结局映射", () => {
     })
   })
 
-  it("budgetPauses：数分支任务之后的单次运行触顶（含这一次）；上下文触顶、整理卡住、停止都不给，主会话复制来的历史不计", () => {
+  it("budgetPauses：数分支任务之后的单次运行触顶（含这一次）；宿主自定义码、整理卡住、停止都不给，主会话复制来的历史不计", () => {
     const perRun: Row = ["core.run_paused", { reason: "budget", code: "reins.budget", note: "turns 30/30" }]
     // 任务之前（从主会话复制来的历史）也有一次单次运行触顶：不计
     const base: Row[] = [BOUND, perRun, BOUND, TASK, BOUND, TEXT("a")]
     expect(branchReplyOf(build([...base, perRun]))).toMatchObject({ code: "reins.budget", budgetPauses: 1 })
     const third: Row[] = [...base, perRun, BOUND, TEXT("b"), perRun, BOUND, TEXT("c"), perRun]
     expect(branchReplyOf(build(third))).toMatchObject({ budgetPauses: 3 })
-    // 中间夹一次上下文触顶：不计入，但这一次是单次运行触顶照数
+    // 中间夹一次宿主自定义码的预算暂停：不计入，但这一次是单次运行触顶照数
     const mixed: Row[] = [
       ...base,
       perRun,
       BOUND,
-      ["core.run_paused", { reason: "budget", code: "reins.budget_context" }],
+      ["core.run_paused", { reason: "budget", code: "acme.context_full" }],
       BOUND,
       perRun,
     ]
     expect(branchReplyOf(build(mixed))).toMatchObject({ budgetPauses: 2 })
     for (const payload of [
-      { reason: "budget", code: "reins.budget_context" },
+      { reason: "budget", code: "acme.context_full" },
       { reason: "budget", code: "reins.compact_stalled" },
       { reason: "budget", code: "reins.budget", stopped: true },
       { reason: "budget" },
@@ -339,7 +339,7 @@ describe("branchReplyDraft", () => {
     expect(perRun(2)).toBe(`${head} This is the 2nd time it has reached the limit on this task.${tail}`)
     expect(perRun(3)).toBe(`${head} This is the 3rd time it has reached the limit on this task.${tail}`)
     expect(perRun(11)).toBe(`${head} This is the 11th time it has reached the limit on this task.${tail}`)
-    for (const code of ["reins.budget_context", "reins.compact_stalled", "acme.credits"])
+    for (const code of ["acme.context_full", "reins.compact_stalled", "acme.credits"])
       expect(body({ status: "paused", seq: 9, reason: "budget", stopped: false, code, text: "" }), code).toBe(
         `[Branch "${id}" is paused (budget).]`,
       )

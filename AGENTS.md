@@ -307,7 +307,6 @@ pnpm changeset    # 改公开行为就加一条；发布前 pnpm changeset versi
 - **memory 写命令 `replayable: false`，编辑经 `writeIf` 以读到的内容为前提写回**，落空回冲突、不自动重试。
 - **`fetch_blob` 按本会话引用授权**；pin 字数两成容差；`skill_read` 40k 字符硬上限（踩坑 22 / 23）。
 - **sessions 的回调按发起会话推出主人再判，`principal` 只作参考**；`session_search` 正文由库读出并复核 `canRead`。
-- **budget 在 `batch.resumed` 的批末只查 run 级四维、不查 contextTokens**。
 - **AdRate `skills install` 落盘的 SKILL.md 是存根**，接技能目录前先看正文（踩坑 21）。
 
 ### 降级层（lowering-pi / lowering-fetch）

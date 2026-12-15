@@ -244,3 +244,12 @@ reins 已提的方案（2026-11-06 讨论）：run 里加收件箱，在每次�
 > **处置（reins，2026-11-06）**：照做拉模式，去掉"收尾前再拉一次"。core `LoopConfig.pullInput(ctx: { sessionId, turn })` 只在每次调模型前调（补跑轮与触顶 `maxTurns` 不调），返回的草稿在投影前写入、排在本轮 beforeModel 说明（pin、感知）之前；`agent.run({ pullInput })` 透传，`createAgent` 不收（per-run）。收尾前不拉：要推翻 Socket 的 stop（`end_run` 已发出收尾发言）、触顶时把 done 变成没人回答的 paused，而 run 一结束 OnSet 本来就用积压起新 run，收益近零——**OnSet 调度器在 run 结束后仍要查一次队列**（最后一次拉取到结束之间来的消息不会进本 run）。只收 `user_message` / `system_note` / `ext.*`；返回值不合规以 error 收口；回调抛错记模型不可见的 `core.error(host)`、run 照跑；拉完已中止就不写。认领：在 for-await 里处理到写入事件时 await 完再继续，推荐草稿带 `provenance.ref` 记投递 id 幂等认领。注意 Anthropic 线：中途写入时前一条是 tool_result，`midConversationSystem` 开的模型上背景会变成真中途 system、排在 user_message 之后（起步时是带标签 user 文本），中转站送达情况真模型验证时单独核。方案 `docs/archive/implementation-plans/2026-11-06-运行中拉取新输入.md`，样本 `docs/archive/2026-11-06-OnSet样本-run中途消息/`。
 
 > **真模型验证（reins，2026-11-06，`spikes/pull-input-onset/`）**：用这份样本从决策现场单次请求，中转站 `gemini-3.8-flash-high` 与 DeepSeek 各 10 次 / 臂。私信那条（seq 113 后塞入）：塞入两族 10/10 第一步就去看 `/memories/team/出品人口径` 查重复，不塞 0/10、照旧改条目。定稿那条（seq 87 后、pin 之前塞入）：塞入 8/10 下一步直接按附言动手，不塞 0/10。**样本 README 有一处要更正**："模型从 seq 89 到 154 一直不知道 Boss 已定稿、附了什么话"不成立——它在 seq 89 自己 `chat_read` 群聊读到了定稿与附言，seq 92 起写团队口径、后面派活也带上了性价比生图模型；真正被漏掉的是 00:28:50 的私信（那次 run 始终没处理重复记忆）。所以定稿这类"群里也看得到"的消息，中途送达省的是一两步绕路；私信这类只走投递的消息才是主要收益。背景说明在 Messages 线上以带标签的用户文本送达（这条线中途 system 是关的），两族都读到了背景里独有的林晚经验库条目。
+
+## reins 主动告知（2026-12-15，待下一版发布）
+
+下一版 `budget()` 删掉 `contextTokens` 一维，`perception({ limits })` 与它共用同一个校验。你们的装配要改一处：
+
+- `budget({ limits: { contextTokens } })` 与 `perception({ limits: { contextTokens } })` 删掉这一项——升级后传它会在构造期报错（`budget.limits.contextTokens was removed; …`）。
+- 行为不变：你们的上限等于窗口，budget 本就碰不到、感知的余量行本就不出。删完若 `budget()` 没有别的上限，整项去掉即可。
+- 中文 `render` 里若有 `tightest === "contextTokens"` 的跳过（OPT-261105-1），一并删掉；`tightest` 的类型已不含它，类型检查会报"无交集比较"。
+- 控制整理时机的旋钮就是 `CONTEXT_WINDOW_TOKENS`（模型的 `contextWindow`）：整理请求（75% / 80%）、阈值兜底、感知读数都按它算；想让单次请求的上下文更小就把它设小。

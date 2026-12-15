@@ -3,7 +3,8 @@
  * 返回 BoundModel，直接给 `createAgent({ model })`；要更多控制（多模型共享一个降级层、自定义 fetch）就自己 new PiAiLowering。
  *
  * 本包不读环境变量（T7 决策），apiKey 必填、由宿主决定来源。
- * 带 baseUrl 即走代理 / 网关：此时按 ModelDefinition 登记，能力字段给了缺省值，可用 contextWindow 等覆盖。
+ * 带 baseUrl 即走代理 / 网关：此时按 ModelDefinition 登记，能力字段给了缺省值，可用 maxOutputTokens 等覆盖。
+ * contextWindow 带不带 baseUrl 都能设：它是 reins 控制上下文大小的唯一旋钮（整理请求、阈值兜底、感知都按它算）。
  */
 import type { BoundModel } from "@reinsjs/core"
 import type { ModelDefinition } from "./models.js"
@@ -15,8 +16,12 @@ export interface BoundModelOptions {
   baseUrl?: string
   /** 透传给 pi-ai 的请求选项（thinkingEnabled、reasoningEffort、maxTokens…） */
   requestOptions?: Record<string, unknown>
-  /** 仅 baseUrl 模式：模型能力。缺省 200k 窗口、16k 输出、支持推理与图片；没给 baseUrl 却传了这几项（含 midConversationSystem）构造期抛 RangeError */
+  /**
+   * reins 认的上下文窗口，任何模式都可用：整理请求、阈值兜底、感知都按它算，想压低单次请求的上下文就设小。
+   * 带 baseUrl 时缺省 200k；不带时缺省取 pi-ai 内置表（只覆盖 reins 的口径，不改发给 pi-ai 的请求）。须是正的有限数，否则构造期抛 RangeError
+   */
   contextWindow?: number
+  /** 仅 baseUrl 模式：模型能力。缺省 16k 输出、支持推理与图片；没给 baseUrl 却传了这几项（含 midConversationSystem）构造期抛 RangeError */
   maxOutputTokens?: number
   reasoning?: boolean
   images?: boolean
@@ -28,14 +33,8 @@ export interface BoundModelOptions {
   trustMarkers?: boolean
 }
 
-/** 只在 baseUrl 模式下登记进 ModelDefinition 的能力字段 */
-const BASE_URL_ONLY = [
-  "contextWindow",
-  "maxOutputTokens",
-  "reasoning",
-  "images",
-  "midConversationSystem",
-] as const
+/** 只在 baseUrl 模式下登记进 ModelDefinition 的能力字段（contextWindow 两种模式都可用，不在此列） */
+const BASE_URL_ONLY = ["maxOutputTokens", "reasoning", "images", "midConversationSystem"] as const
 
 function bound(
   provider: "anthropic" | "openai",
@@ -43,7 +42,7 @@ function bound(
   id: string,
   opts: BoundModelOptions,
 ): BoundModel {
-  // 没给 baseUrl 时这些字段无处登记、能力全按 pi-ai 内置表算：静默忽略会让宿主以为窗口 / 能力已改（全库审查 2026-11-25 #96），
+  // 没给 baseUrl 时这些字段无处登记、能力全按 pi-ai 内置表算：静默忽略会让宿主以为能力已改（全库审查 2026-11-25 #96），
   // 所以构造期就拒绝（fail-closed）
   if (!opts.baseUrl) {
     const ignored = BASE_URL_ONLY.filter((k) => opts[k] !== undefined)
@@ -52,6 +51,11 @@ function bound(
         `${ignored.join(", ")} must be used with baseUrl, got no baseUrl (without baseUrl the capabilities come from pi-ai's built-in model table)`,
       )
     }
+  }
+  // 一行配置、早报错：带不带 baseUrl 都在构造期校验（PiAiLowering 的低层函数仍交给 core 起步校验）
+  const contextWindow = opts.contextWindow
+  if (contextWindow !== undefined && !(Number.isFinite(contextWindow) && contextWindow > 0)) {
+    throw new RangeError(`contextWindow must be a positive finite number, got ${String(contextWindow)}`)
   }
   const models: ModelDefinition[] = opts.baseUrl
     ? [
@@ -77,6 +81,13 @@ function bound(
     ...(opts.fetch ? { fetch: opts.fetch } : {}),
     ...(opts.headers ? { headers: opts.headers } : {}),
     ...(opts.trustMarkers !== undefined ? { trustMarkers: opts.trustMarkers } : {}),
+    // 不带 baseUrl：窗口无处登记进 ModelDefinition，经低层覆盖函数只改本模型的口径
+    ...(!opts.baseUrl && contextWindow !== undefined
+      ? {
+          contextWindow: (ref: { provider: string; id: string }) =>
+            ref.provider === provider && ref.id === id ? contextWindow : undefined,
+        }
+      : {}),
   }
   return { model: { provider, id }, lowering: new PiAiLowering(loweringOpts) }
 }

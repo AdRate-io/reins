@@ -49,10 +49,10 @@
 | 路径 | 职责 |
 | --- | --- |
 | `src/index.ts` | 公共出口：工厂、`PiAiLowering`、矩阵、模型解析、system_note 工具函数与 replay 类型 |
-| `src/pi-lowering.ts` | `PiAiLowering` 类本体：实现 `capabilities` / `toRequest` / `stream`，装配 apiKey、fetch、headers、requestOptions 与 `onPayload` 钩子；导出 `rewritePayload` 按 api 分派 |
+| `src/pi-lowering.ts` | `PiAiLowering` 类本体：实现 `capabilities` / `toRequest` / `stream`，装配 apiKey、fetch、headers、requestOptions、`contextWindow` 覆盖函数（按模型改 `capabilities().contextWindow`，优先于内置表与 ModelDefinition）与 `onPayload` 钩子；导出 `rewritePayload` 按 api 分派 |
 | `src/models.ts` | `ModelRef` → pi-ai `Model`：内置只挂 `anthropic.models` / `openai.models` 两张静态表，宿主模型经 `ModelDefinition` → `definitionToModel` 补齐；不支持的 provider / api 在这里抛 `LoweringError` |
 | `src/capabilities.ts` | 按模型 id 正则与 requestOptions 推断 `LoweringCapabilities`（`midConversationSystem` / `taskBudget` / `thinkingReplay` …），宿主声明的 `CapabilityOverrides` 覆盖推断结果 |
-| `src/factories.ts` | 一行拿到"模型 + 降级层"的 `anthropic(id, opts)` / `openai(id, opts)`，返回 core 的 `BoundModel`；带 `baseUrl` 即按 `ModelDefinition` 登记走代理/网关 |
+| `src/factories.ts` | 一行拿到"模型 + 降级层"的 `anthropic(id, opts)` / `openai(id, opts)`，返回 core 的 `BoundModel`；带 `baseUrl` 即按 `ModelDefinition` 登记走代理/网关；不带 baseUrl 也可设 contextWindow（经 `PiAiLowering` 的 `contextWindow` 函数），两种模式都在构造期校验 |
 | `src/to-request.ts` | 核心翻译：`eventsToContext` 把事件流分组成三角色消息，同时逐条记 `LandingRecord`；后移队列（`deferred` / `awaiting`）在这里；L1：`tool_reference` 段展开成文本（pi-ai 请求整形改不了，无 `defer_loading` 落点）、`deferLoading` 的工具不发，能力位 `deferredTools` 恒假；视频 / 音频片段 pi-ai 无落点，一律换占位记 lossy（`MEDIA_PLACEHOLDER_NOTE`），能力位 `video` / `audio` 不设；未换回的图片引用落 `[image unavailable]`、记 lossy（2026-11-24）；白名单外的旧图片（`isSupportedImageMime` 判否）落 core `unsupportedImageText`、记 lossy（`IMAGE_UNSUPPORTED_NOTE`，2026-11-25） |
 | `src/system-note.ts` | system_note 的第二跳：内部标记（静态 `SYSTEM_NOTE_MARK` 与每请求随机的 `newSystemNoteMark()`）与包裹函数、Anthropic 归位纯函数 `midSystemSlotOf` / `midSystemSlotFollowsUser`（第一跳的落点预判与第二跳的改写共用）、Anthropic 请求体改写（含缓存断点三种处置）、OpenAI Responses 改写 |
 | `src/from-stream.ts` | 回程：`draftsOf` 把 pi-ai `AssistantMessage` 的内容块变成事件草稿（toolCall 入参交 core `unwrapToolArguments`：pi-ai 对二次编码只解一层），`consumeStream` 消费事件流、分发增量、收尾产出 `LoweringOutcome`（流在 done / error 之前结束、或 pi-ai 报的流提前结束时带 `retryable: true`） |

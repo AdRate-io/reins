@@ -14,7 +14,6 @@ import { describe, expect, it } from "vitest"
 import { handoff } from "../handoff/index.js"
 import {
   assertLimits,
-  BUDGET_CONTEXT_PAUSE_CODE,
   BUDGET_PAUSE_CODE,
   type BudgetHit,
   budget,
@@ -108,10 +107,34 @@ describe("budget：纯函数", () => {
     expect(() => assertLimits({ turns: -1 })).toThrow(RangeError)
     expect(() => assertLimits({ wallMs: Number.POSITIVE_INFINITY })).toThrow(RangeError)
     expect(() => budget({ limits: { toolCalls: Number.NaN } })).toThrow(RangeError)
+    expect(() => assertLimits({ totalTokens: 0 })).toThrow(
+      /^budget\.limits\.totalTokens must be a positive finite number, got 0$/,
+    )
+    // 值为 undefined 的键：宿主没打算设上限，跳过
+    expect(() => assertLimits({ turns: undefined } as never)).not.toThrow()
   })
 
-  it("用量：contextTokens 取最近一次请求的 input + 缓存读写，没请求过就没有", () => {
-    expect(budgetUsedOf(fakeBudget()).contextTokens).toBeUndefined()
+  it("只认四维：已删除的 contextTokens 与拼错的维度名在构造期拒绝（宿主以为有上限其实没有是 fail-open）", () => {
+    expect(() => budget({ limits: { contextTokens: 1 } as never })).toThrow(
+      /^budget\.limits\.contextTokens was removed; /,
+    )
+    expect(() => budget({ limits: { turn: 3 } as never })).toThrow(
+      /^budget\.limits has unknown dimension turn; /,
+    )
+    // 先查键再查值：contextTokens 给了非法值也报"已删除"
+    expect(() => assertLimits({ contextTokens: 0 } as never)).toThrow(/contextTokens was removed/)
+    // 多键时先查完全部键：排在前面的非法值不抢先报
+    expect(() => assertLimits({ turns: 0, contextTokens: 1 } as never)).toThrow(/contextTokens was removed/)
+    expect(() => assertLimits({ turns: 0, turn: 3 } as never)).toThrow(/has unknown dimension turn/)
+    // 值为 undefined 的已删除键同样跳过
+    expect(() => assertLimits({ contextTokens: undefined } as never)).not.toThrow()
+    // 报错前缀可换（perception 共用）
+    expect(() => assertLimits({ turn: 3 } as never, "perception.limits")).toThrow(
+      /^perception\.limits has unknown dimension turn; /,
+    )
+  })
+
+  it("用量：四维都是本次 run 的计数，不看请求级读数", () => {
     const used = budgetUsedOf(
       fakeBudget({
         lastUsage: { input: 1000, output: 50, cacheRead: 8000, cacheWrite: 500 },
@@ -121,7 +144,7 @@ describe("budget：纯函数", () => {
         wallMs: 5000,
       }),
     )
-    expect(used).toEqual({ contextTokens: 9500, totalTokens: 2000, turns: 3, toolCalls: 4, wallMs: 5000 })
+    expect(used).toEqual({ totalTokens: 2000, turns: 3, toolCalls: 4, wallMs: 5000 })
   })
 
   it("触顶 = 用量 ≥ 上限；只查给了的维度；按字段顺序列出全部触顶项", () => {
@@ -137,67 +160,25 @@ describe("budget：纯函数", () => {
     expect(checkBudget(b, { totalTokens: 200 })).toEqual([
       { dimension: "totalTokens", used: 200, limit: 200 },
     ])
-    expect(checkBudget(b, { contextTokens: 50, toolCalls: 3, wallMs: 1000 })).toEqual([
-      { dimension: "contextTokens", used: 100, limit: 50 },
+    expect(checkBudget(b, { wallMs: 50, toolCalls: 3, turns: 1000 })).toEqual([
       { dimension: "toolCalls", used: 9, limit: 3 },
+      { dimension: "wallMs", used: 60, limit: 50 },
     ])
-    // 还没请求过：contextTokens 上限再小也不算触顶
-    expect(checkBudget(fakeBudget(), { contextTokens: 1 })).toEqual([])
   })
 
-  it("缺省说明列出触顶维度与用量/上限", () => {
+  it("缺省说明只有一种口径：列出触顶维度与用量/上限，续跑即新额度", () => {
     const note = defaultBudgetNote([
       { dimension: "totalTokens", used: 213_000, limit: 200_000 },
       { dimension: "toolCalls", used: 51, limit: 50 },
     ])
-    expect(note).toContain("totalTokens 213000/200000, toolCalls 51/50")
-    expect(note).toContain("fresh run budget")
-  })
-
-  it("contextTokens 是请求级读数、续跑不重置：缺省说明不对它承诺新预算，如实说续跑后至少再停一次（全库审查 2026-11-25 #23）", () => {
-    const only = defaultBudgetNote([{ dimension: "contextTokens", used: 120_000, limit: 100_000 }])
-    expect(only).toContain("contextTokens 120000/100000")
-    expect(only).not.toContain("fresh run budget")
-    expect(only).toContain("resuming does not reset it")
-    // 续跑那一轮查的是该轮整理之前那次请求：就算模型当轮整理，也至少再停一次（第二波返修）
-    expect(only).toContain("the resumed run pauses at least once more")
-    expect(only).not.toContain("unless the context shrinks first")
-    const mixed = defaultBudgetNote([
-      { dimension: "contextTokens", used: 120_000, limit: 100_000 },
-      { dimension: "turns", used: 5, limit: 5 },
-    ])
-    expect(mixed).toContain("fresh run budget for the per-run limits")
-    expect(mixed).toContain("resuming does not reset it")
+    // 与删 contextTokens 之前"只有 run 级维度触顶"那一支逐字相同
+    expect(note).toBe(
+      "Run budget reached: totalTokens 213000/200000, toolCalls 51/50. Paused for the host to decide whether to grant more; resuming the session starts a fresh run budget.",
+    )
   })
 })
 
 describe("budget × runLoop", () => {
-  it("contextTokens 触顶后续跑：新 run 继承上一请求的上下文读数，当轮整理也至少再停一次，之后请求变小才解开（全库审查 2026-11-25 #23）", async () => {
-    const log = new InMemoryEventLog()
-    const big = { input: 1200, output: 5 }
-    const sockets = [budget({ limits: { contextTokens: 1000 } })]
-    const first = new ScriptedLowering([
-      { drafts: [callTool("c1", "add", { a: 1, b: 1 })], outcome: { usage: big } },
-    ])
-    const r1 = await drain(runLoop(config(first, log, { sockets })))
-    expect(pausedBudget(r1.result)).toContain("resuming does not reset it")
-    const second = new ScriptedLowering([
-      { drafts: [callTool("c2", "add", { a: 1, b: 1 })], outcome: { usage: big } },
-    ])
-    const { input: _ignored, ...rest } = config(second, log, { sockets })
-    const r2 = await drain(runLoop(rest))
-    // 续跑这一轮模型就算整理了（这里以工具调用代表），onTurnEnd 看的仍是本轮整理前那次请求：再停一次
-    expect(pausedBudget(r2.result)).toContain("contextTokens 1200/1000")
-    // 之后的请求上下文变小，才解开
-    const third = new ScriptedLowering([
-      { drafts: [callTool("c3", "add", { a: 1, b: 1 })], outcome: { usage: { input: 400, output: 5 } } },
-      { drafts: [say("好")], outcome: { usage: { input: 420, output: 5 } } },
-    ])
-    const { input: _ignored3, ...rest3 } = config(third, log, { sockets })
-    const r3 = await drain(runLoop(rest3))
-    expect(r3.result.status).toBe("done")
-  })
-
   it("totalTokens 触顶且模型还要继续 → paused(budget)，note 说明维度；本轮工具结果已入日志", async () => {
     const log = new InMemoryEventLog()
     const lowering = new ScriptedLowering(THREE_TURNS)
@@ -274,23 +255,6 @@ describe("budget × runLoop", () => {
     expect(used).toBeGreaterThanOrEqual(120_000)
   })
 
-  it("contextTokens 按最近一次请求的真实上下文（input + 缓存读写）", async () => {
-    const log = new InMemoryEventLog()
-    const lowering = new ScriptedLowering([
-      { drafts: [callTool("c1", "add", { a: 1, b: 1 })], outcome: { usage: { input: 100, output: 5 } } },
-      {
-        drafts: [callTool("c2", "add", { a: 1, b: 1 })],
-        outcome: { usage: { input: 100, output: 5, cacheRead: 900, cacheWrite: 50 } },
-      },
-      { drafts: [say("好")] },
-    ])
-    const { result } = await drain(
-      runLoop(config(lowering, log, { sockets: [budget({ limits: { contextTokens: 1000 } })] })),
-    )
-    expect(pausedBudget(result)).toContain("contextTokens 1050/1000")
-    expect(lowering.requests).toHaveLength(2)
-  })
-
   it("多维同时触顶一起列出；自定义 note", async () => {
     const log = new InMemoryEventLog()
     const lowering = new ScriptedLowering(THREE_TURNS)
@@ -357,34 +321,6 @@ describe("budget × runLoop", () => {
     expect(invalid.result).toMatchObject({ status: "paused", reason: "budget" })
     expect(invalid.tail?.type).toBe("core.run_paused")
     expect(invalid.tail?.payload).not.toHaveProperty("code")
-  })
-
-  it("缺省原因码按续跑能不能解开分两个：单维 contextTokens、context 与 turns 同时触顶都是 reins.budget_context；宿主给了 code 以宿主为准", async () => {
-    const turns = (limits: Parameters<typeof budget>[0]["limits"], code?: () => string) =>
-      drain(
-        runLoop(
-          config(
-            new ScriptedLowering([
-              {
-                drafts: [callTool("c1", "add", { a: 1, b: 1 })],
-                outcome: { usage: { input: 100, output: 5, cacheRead: 900, cacheWrite: 50 } },
-              },
-              { drafts: [say("好")] },
-            ]),
-            new InMemoryEventLog(),
-            { sockets: [budget({ limits, ...(code ? { code } : {}) })] },
-          ),
-        ),
-      )
-    const codeOf = (result: RunResult) =>
-      result.status === "paused" && result.interruptions[0]?.kind === "budget"
-        ? result.interruptions[0].code
-        : undefined
-    expect(BUDGET_CONTEXT_PAUSE_CODE).toBe("reins.budget_context")
-    expect(codeOf((await turns({ contextTokens: 1000 })).result)).toBe(BUDGET_CONTEXT_PAUSE_CODE)
-    expect(codeOf((await turns({ contextTokens: 1000, turns: 1 })).result)).toBe(BUDGET_CONTEXT_PAUSE_CODE)
-    expect(codeOf((await turns({ turns: 1 })).result)).toBe(BUDGET_PAUSE_CODE)
-    expect(codeOf((await turns({ contextTokens: 1000 }, () => "acme.ctx")).result)).toBe("acme.ctx")
   })
 
   it("续跑即再批一份预算：同一会话再起 runLoop，从零计，跑到 done", async () => {
@@ -478,38 +414,36 @@ describe("budget × 补跑批（BUG-261212-4）", () => {
     expect(second.requests).toHaveLength(1)
   })
 
-  it("只设 contextTokens、日志里上次请求已超限：补跑批不空停（只查 run 级四维），下一轮模型请求后才按原口径停", async () => {
-    const log = new InMemoryEventLog()
-    const { counts, tools } = gatedSetup()
-    const big = { input: 1200, output: 5 }
-    const sockets = [budget({ limits: { contextTokens: 1000 } })]
-    const first = new ScriptedLowering([{ drafts: [callTool("c1", "gated", {})], outcome: { usage: big } }])
-    const r1 = await drain(runLoop(config(first, log, { tools, sockets })))
-    expect(r1.result).toMatchObject({ status: "paused", reason: "approval" })
-
-    const second = new ScriptedLowering([
-      { drafts: [callTool("c2", "second", {})], outcome: { usage: big } },
-      { drafts: [say("不该到这")] },
-    ])
-    const { input: _input, ...rest } = config(second, log, { tools, sockets, decisions: approve })
-    const r2 = await drain(runLoop(rest))
-    expect(pausedBudget(r2.result)).toContain("contextTokens 1200/1000")
-    // 补跑批没停：模型被问了一次，那一轮之后才停
-    expect(second.requests).toHaveLength(1)
-    expect(counts).toEqual({ gated: 1, second: 1 })
-  })
-
   it("onTurnEnd 读 ctx.batch 容忍缺失（自己复制的旧循环）：没有 afterModel 记录就不拦、不抛", () => {
     const socket = budget({ limits: { toolCalls: 1 } })
     const ctx = { budget: fakeBudget({ toolCalls: 5 }) } as unknown as TurnContext
     expect(socket.onTurnEnd?.(ctx)).toBeUndefined()
-    // 带 resumed 批：只查 run 级四维
+    // 带 resumed 批：照查
     const resumed = {
-      budget: fakeBudget({ toolCalls: 5, lastUsage: { input: 9_999, output: 0 } }),
+      budget: fakeBudget({ toolCalls: 5 }),
       batch: { calls: [], results: [], held: [], resumed: true, events: [] },
     } as unknown as TurnContext
     expect(socket.onTurnEnd?.(resumed)).toMatchObject({ pause: { reason: "budget" } })
-    const contextOnly = budget({ limits: { contextTokens: 1 } })
-    expect(contextOnly.onTurnEnd?.(resumed)).toBeUndefined()
+  })
+
+  it("resumed 批与模型轮查同一份上限：四维任一在补跑批末触顶即暂停，码恒为 reins.budget", () => {
+    const resumedWith = (over: Partial<TurnContext["budget"]>) =>
+      ({
+        budget: fakeBudget(over),
+        batch: { calls: [], results: [], held: [], resumed: true, events: [] },
+      }) as unknown as TurnContext
+    const limits = { totalTokens: 100, turns: 3, toolCalls: 4, wallMs: 1000 }
+    const socket = budget({ limits })
+    expect(socket.onTurnEnd?.(resumedWith({}))).toBeUndefined()
+    for (const [over, dimension] of [
+      [{ tokensSpent: 100 }, "totalTokens"],
+      [{ turns: 3 }, "turns"],
+      [{ toolCalls: 4 }, "toolCalls"],
+      [{ wallMs: 1000 }, "wallMs"],
+    ] as const) {
+      expect(socket.onTurnEnd?.(resumedWith(over))).toMatchObject({
+        pause: { reason: "budget", code: BUDGET_PAUSE_CODE, note: expect.stringContaining(dimension) },
+      })
+    }
   })
 })

@@ -129,7 +129,7 @@ export function branchReplyOf(
   }
 }
 
-/** budget 单次运行上限的暂停（续一次即新额度）：上下文超限、整理卡住、宿主自定义码都不算 */
+/** budget 单次运行上限的暂停（续一次即新额度）：整理卡住、宿主自定义码都不算 */
 function isPerRunBudgetPause(status: RunStatus): boolean {
   return (
     status.state === "paused" &&
@@ -243,7 +243,7 @@ export function branchReplyDraft(
 }
 
 /**
- * 未停止的暂停通知：只有 budget 单次运行触顶（续一次即新额度）讲明可续与第几次；其余原因码（上下文超限、整理卡住、
+ * 未停止的暂停通知：只有 budget 单次运行触顶（续一次即新额度）讲明可续与第几次；其余原因码（整理卡住、
  * 宿主自定义码、host 暂停）保持只报原因——未经真模型验证，且续跑不一定解得开
  */
 function pausedNoticeOf(id: string, reply: Extract<BranchReply, { status: "paused" }>): string {

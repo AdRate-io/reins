@@ -231,18 +231,16 @@ const discoveryArms: Record<string, EvalArm> = {
   lazy: { name: "lazy", sockets: [lazyTools()] },
 }
 /**
- * OnSet 线上同款的四个脑子模块（顺序同 assembly.ts），只换 compact 的规则文案；memory / skills 的规则已在 fixture 的系统提示里。
+ * OnSet 线上同款的三个脑子模块（顺序同 assembly.ts），只换 compact 的规则文案；memory / skills 的规则已在 fixture 的系统提示里。
  * 前三臂是 OPT-261030-3 之前的口径，显式 force: false 保持原义；`force` 臂用 compact() 缺省（到 75% 请模型整理）
  */
 function onsetArm(name: string, rules: string | undefined, render?: typeof nudgeRender): EvalArm {
-  const limits = { contextTokens: ONSET_CONTEXT_WINDOW }
   return {
     name,
     sockets: [
       rules === undefined ? compact() : compact({ rules, force: false }),
       spill(),
-      perception({ limits, ...(render ? { render } : {}) }),
-      budget({ limits }),
+      perception(render ? { render } : {}),
     ],
   }
 }

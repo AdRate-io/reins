@@ -1694,5 +1694,7 @@ reins 全家升到 v0.28.0（core 0.21.0 / brain 0.15.0 / store-pg 0.7.0 / agent
 
 ## 不影响你们的（备查）
 
-`forks()` 改名 `branches()`、移除同步子代理 `asTool`、`budget()` 缺省暂停码区分 `reins.budget_context`、`routeBySession`、TanStack 适配器的改动。
+`forks()` 改名 `branches()`、移除同步子代理 `asTool`、`routeBySession`、TanStack 适配器的改动。
+
+- `budget()` 删掉 `contextTokens` 一维（你们没装 budget）；你们把模型窗口设成 40 万正是推荐做法——整理请求在 30 万 / 32 万、阈值兜底在 34 万，都按这个窗口算。
 

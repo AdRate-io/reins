@@ -6,14 +6,14 @@
  * 一律放在最后一条（感知说明之后）。
  *
  * 现场取自 force 臂的录像（examples/eval/out/onset-force/cells/，只在本地）：截到模型收到请求之前，去掉原请求与其后的一切，
- * 装配同 run.ts 的 force 臂（缺省规则、spill、perception、budget，compact 不自己发请求），maxTurns 1 只走一步。
+ * 装配同 run.ts 的 force 臂（缺省规则、spill、perception，compact 不自己发请求），maxTurns 1 只走一步。
  *
  * 运行：node examples/eval/fixtures/onset-pause/wording.ts [--scenes new,mid,wrapup] [--variants A,B,C,D,E,F] [--repeats 3]
  * 密钥同 run.ts 的 onset-relay：仓库根 `.env.local` 的 RELAY_CLAUDE_API_KEY + RELAY_BASE_URL（经 scripts/local-env.mjs）；
  * `--direct` 用 DEEPSEEK_API_KEY。结果写 examples/eval/out/onset-wording/results.jsonl。
  */
 import { appendFileSync, mkdirSync, readFileSync } from "node:fs"
-import { budget, COMPACT_RULES, COMPACT_TOOL_NAME, compact, perception, renderCompactRequest, spill } from "@reinsjs/brain"
+import { COMPACT_RULES, COMPACT_TOOL_NAME, compact, perception, renderCompactRequest, spill } from "@reinsjs/brain"
 import { contextOverheadOf, type Event, InMemoryEventLog, runLoop, type Socket } from "@reinsjs/core"
 import { parseEventsJsonl } from "@reinsjs/eval"
 import { deepseek } from "@reinsjs/lowering-fetch"
@@ -92,7 +92,6 @@ const model = direct
 
 const world = loadOnsetWorld()
 const tools = onsetTools(world)
-const limits = { contextTokens: ONSET_CONTEXT_WINDOW }
 
 /**
  * 换型号名测同一段录像时（如中转站的 deepseek-v4.1-flash:1017），把历史思考的回放标记改成当前型号：
@@ -206,7 +205,7 @@ for (const scene of SCENES.filter((s) => sceneIds.includes(s.id))) {
           model: model.model,
           tools,
           systemPrompt: world.systemPrompt,
-          sockets: [compact({ rules: COMPACT_RULES, force: false }), spill(), perception({ limits }), budget({ limits }), requestSocket(render)],
+          sockets: [compact({ rules: COMPACT_RULES, force: false }), spill(), perception(), requestSocket(render)],
           maxTurns: 1,
         })
         while (true) {
