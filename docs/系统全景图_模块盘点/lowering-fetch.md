@@ -1,6 +1,6 @@
 # @reinsjs/lowering-fetch 模块盘点
 
-> 以 `packages/lowering-fetch/src/` 代码为准；术语对照 `docs/archive/implementation-plans/2026-09-08-技术方案v1.0.md` §11、决策出处标 `docs/archive/2026-10-30-决策日志DECISIONS-0.1至0.4.md`（2026-09-14「lowering-fetch 立项」「F1 定形」，2026-09-15「F2 定形」「F3 定形」）。
+> 以 `packages/lowering-fetch/src/` 代码为准；术语对照 `docs/archive/implementation-plans/2026-09-08-技术方案v1.0.md` §11、决策出处标 `docs/archive/2026-10-30-决策日志DECISIONS-0.1至0.4.md`（2026-09-14「lowering-fetch 立项」「F1 定形」，2026-09-15「F2 定形」「F3 定形」）；2026-12-15 可信通道实施后同步（方案 `docs/implementation-plans/2026-12-15-可信通道.md`）。
 
 ## 1 架构概览
 
@@ -14,8 +14,8 @@
 
 翻译分两层，这是理解本包的关键：
 
-- **共用层**（`ir.ts`）：事件 → 中间表示 IR。只做协议无关的三件事——连续 model 事件合成一轮 assistant、"同批 tool_result 必须紧跟 tool_use"的后移、trust 标注。IR 的顺序就是线上顺序。
-- **协议层**（`chat/`、`anthropic/`、`responses/`）：IR → 请求体 + 每条事件的落点；SSE → 事件草稿 + `LoweringOutcome`。三个目录互不依赖，共用层从 F1 起没动过。
+- **共用层**（`ir.ts`）：事件 → 中间表示 IR。只做协议无关的三件事——连续 model 事件合成一轮 assistant、"同批 tool_result 必须紧跟 tool_use"的后移、按信任呈现（只调 core `presentParts` / `presentNote` / `presentCompaction`，本包不判 trust；用户消息、说明内层、摘要在这里呈现，tool_result 保留原始片段交 encoder 按最终落点呈现）。IR 的顺序就是线上顺序。
+- **协议层**（`chat/`、`anthropic/`、`responses/`）：IR → 请求体 + 每条事件的落点；SSE → 事件草稿 + `LoweringOutcome`。三个目录互不依赖；共用层自 F1 起只在可信通道（2026-12-15）改过呈现那一步。
 
 与 pi 版最大的差别：**没有第二跳改写**。`LoweredRequest.payload.body` 就是要 POST 的 JSON（鉴权头与 URL 在 `stream` 时才拼，不进 payload，日志不落凭证）。Anthropic 的中途 system 归位、缓存断点这些 pi 版只能在 `onPayload` 外挂补的事，这里直接在 encoder 里做。
 
@@ -25,7 +25,7 @@
                      ▼
    FetchLowering.toRequest ── resolveModel（宿主 models 优先于内置最小表）── capabilitiesOf
                      │
-                     ├─► eventsToIr（ir.ts）：分组 / 后移 / trust 标注 ──► IrItem[]
+                     ├─► eventsToIr（ir.ts）：分组 / 后移 / 按信任呈现 ──► IrItem[]
                      │
                      ├─► openai-chat        → encodeChatRequest（chat/to-request.ts）
                      ├─► anthropic-messages → encodeAnthropicRequest（anthropic/to-request.ts）
@@ -56,26 +56,28 @@
 | `src/models.ts` | `FetchModel` 描述（协议、baseUrl、窗口、能力位、价目、`auth`、`chat` / `anthropic` / `responses` 方言）、`AnthropicDialect`（`betas` / `cacheBreakpoints` / `cacheTtl` / `midSystemCacheBreakpoint` / `deferredTools`）、`ResponsesDialect`（`systemRole` / `encryptedReasoning`）、内置最小表 `BUILTIN_MODELS`（Anthropic 九款：Fable 5.2 / Opus 5.5 / Sonnet 5.5 / Haiku 5.5 当前一代 + Fable 5.1 / Opus 5 / Opus 4.8 / Sonnet 5 / Haiku 4.5，另有别名；OpenAI Responses 十三款、DeepSeek 两款 + 别名（Chat 与官方 Anthropic 端口各一份，H1 2026-11-30；Anthropic 端口条目由 `deepseekAnthropicOf(chat 条目, { images })` 从 Chat 那份派生窗口 / 输出上限 / 价目，去掉 `chat` 方言、`midConversationSystem: true`）、OpenAI Chat 四款；同 id 两协议各一份，OpenAI 的 Responses 条目、DeepSeek 的 Chat 条目在前）、`DEEPSEEK_ANTHROPIC_BASE`（包内用，不进公开导出）、`findBuiltin(provider, id, api?)` / `resolveModel` / `endpointOf` |
 | `src/capabilities.ts` | `FetchModel` → `LoweringCapabilities`：Chat 线 `midConversationSystem` 缺省 true、`thinkingReplay` 只在 DeepSeek 方言下为真；Anthropic 线 `midConversationSystem` 按官方支持清单（2026-11-03）的型号正则（Fable 5.x / Mythos 5.x / Opus 5.x / Opus 4.8 / Sonnet 5.5 / Haiku 5.5；Sonnet 5 不在内；与 lowering-pi 同名正则由结构守门锁同口径）或条目声明（DeepSeek 官方端口条目写 true）、`thinkingReplay = reasoning`、`taskBudget` 同一组再加 Opus 4.7、`deferredTools` 缺省对 `provider === "anthropic"` 与地址为 `api.deepseek.com` 的 `provider === "deepseek"` 为真（`nativeDeferredByDefault`；其余两线恒假）；Responses 线 `midConversationSystem` 缺省 true、`thinkingReplay = reasoning && encryptedReasoning !== false` |
 | `src/factories.ts` | `deepseek()` / `deepseekAnthropic()` / `openaiChat()` / `chatCompletions()` / `anthropic()` / `anthropicMessages()` / `openai()` / `openaiResponses()` → `BoundModel`；`deepseekAnthropic()` 固定 provider `"deepseek"` 与官方端口、传 `baseUrl` 抛 RangeError，表外型号按推理 / 收图 / 中途 system 起；`definitionOf(provider, id, api, opts)` 按协议精确取内置定义打底、选项覆盖（方言对象按键合并），表外模型从保守缺省起（`openai()` 对表外新型号按推理 / 收图起）；`ModelOptions` / `ProviderModelOptions`（旧名 `ChatModelOptions` / `ChatCompletionsOptions` 保留为别名） |
-| `src/ir.ts` | 共用遍历器 `eventsToIr`：assistant 分组、`awaiting` / `deferred` 后移、`markUntrusted` 标注、来源判定 `foreignOrigin`；`orderLandings` 把落点排回输入顺序 |
+| `src/ir.ts` | 共用遍历器 `eventsToIr`：assistant 分组、`awaiting` / `deferred` 后移、按信任呈现（user_message 调 core `presentParts(…, "user")`；system_note 调 `presentNote` 只出内层并带 `systemTrusted`（事件 trust 是 system）；compaction 调 `presentCompaction`；tool_result **保留原始片段**（含片段 trust）与 `markers`，不提前呈现）、来源判定 `foreignOrigin`；`orderLandings` 把落点排回输入顺序；`DEFERRED_NOTE` / `NOT_SENT_NOTE`（转义说明改用 core `FRAME_ESCAPED_NOTE`，本包不再有 `ESCAPED_NOTE`） |
 | `src/media.ts` | 媒体（image / video / audio）三线共用：`acceptsMedia`（能力位判定，视频音频缺省不收）、`mediaOmitted`（占位文案，图片文案与旧版逐字节一致）、`omittedNote` / `mediaNouns`（落点 note）、`RELAY_DIALECT_NOTE`（视频音频走图片槽是中转站方言）；注释写明绝不用 `input_audio`；`IMAGE_UNAVAILABLE` / `IMAGE_UNAVAILABLE_NOTE`：未换回的图片引用（blob 不在了）在模型收图时落的占位与落点 note（2026-11-24）；`unsupportedImagePlaceholder` / `IMAGE_UNSUPPORTED_NOTE`：白名单外的旧图片（调 core `isSupportedImageMime`）落 core `unsupportedImageText`、记 lossy，Chat 线工具结果里的不上浮（2026-11-25） |
 | `src/media-refs.test.ts` | 图片引用：真 runLoop × 三条线 × 能力位开关，引用与内联发出的请求体逐字节相等；未换回的引用落占位、记 lossy，不收图时仍是"不收图"那句 |
 | `src/unsupported-image.test.ts` | 白名单外的旧图片 × 三条线：user_message 与 tool_result 里的落 core `unsupportedImageText`、记 lossy、带 `IMAGE_UNSUPPORTED_NOTE`，合规图片照发，Chat 工具结果不上浮；不收图时仍是"不收图"那句（2026-11-25 全库审查追加项） |
-| `src/notes.ts` | `framedSystemNote` / `framedSummary`：说明与摘要落成 user 文本时的框（文案与 pi 版一致） |
+| `src/notes.ts` | 三条线共用的说明规则：`noteTakesSystemRole(item, capabilities)`（上游收中途 system、不是 directive、事件 trust 是 system 才走 system / developer 角色）、`userRoleNoteOf(item, capabilities, unsupported)`（改走 user 位置时落点说明只写一条，按 directive → 上游不收中途 system → 信任不够的优先级）、`DIRECTIVE_NOTE`、`framedSummary`（摘要的 `[Summary of earlier conversation]` 前缀）。`<system_note kind>` 外框只用 core `systemNoteFrame`，本包不另写 |
 | `src/retryable.ts` | 三线共用的失败可否重试判定（2026-12-15）：`anthropicErrorRetryable(type)` / `openaiErrorRetryable(code)`（按协议错误类型查暂时 / 永久两张表，表外 undefined）、`withRetryable`（undefined 不写字段）、`failedOutcome`（读流抛错的收尾：改写结局并重定 `retryable`） |
 | `src/http.ts` | `postJson`（非 2xx 抛 `HttpError`，格式与两家 SDK 同款让 core 的瞬断判据直接可用；2xx 但 content-type 是 JSON 时偷看正文开头，像 SSE 就接回流交还、否则读完抛 `HttpError(200)`）、`requestSignals`（宿主 signal 与本地空档计时器合成：管到响应头与流里两帧之间的空档、不限总时长，`touch()` 续命、`dispose()` 清计时器，`timedOut()` 区分谁中止的）、`touchChunks`（每块字节 touch 一次，SSE 注释保活也续命）、`touchEach`（生成器 finally 里 dispose） |
 | `src/sse.ts` | `parseSse`：WHATWG SSE 字段子集，兼容 CRLF / 裸 CR / 块切半行 / 末尾无空行 |
 | `src/usage.ts` | `ModelCost`（美元 / 百万 token；可选 `cacheWrite1h`，缺省输入价 × 2）、`CacheWriteSplit`（缓存写里 1 小时那部分的 token 数）、`cacheWrite1hPrice`、`costOf(usage, cost, split?)`（1h 部分按 1h 价、其余按 `cacheWrite`） |
 | `src/tool-call-id.ts` | 别的降级层写下的工具调用 id 发出前按线规整（纯函数，call 与 result 两处调同一个）：`anthropicToolCallId`（厂商字符集、截 64 位，与 pi-ai 同规则）、`splitResponsesToolCallId`（pi 复合 id `call_x|fc_y` 拆回 call_id 与 fc_ 项 id）、`chatToolCallId`（含 `|` 或超 40 位时与 pi-ai 同规则：换字符、拼接、仍超长取前缀 + 8 位 `shortHash`）；映射有损可能撞号，落点仍记 exact |
-| `src/chat/to-request.ts` | `encodeChatRequest`：IR → Chat 四角色消息 + tools + `stream_options`；每条事件记落点；`reasoning_content` 方言的写侧；宿主 `requestOptions.tools` 剥掉；`tool_calls[].id` / `tool_call_id` 过 `chatToolCallId` |
+| `src/chat/to-request.ts` | `encodeChatRequest`：IR → Chat 四角色消息 + tools + `stream_options`；每条事件记落点；`reasoning_content` 方言的写侧；宿主 `requestOptions.tools` 剥掉；`tool_calls[].id` / `tool_call_id` 过 `chatToolCallId`；可信通道：用户消息全是文本时经 core `textOfParts` 拼成一个字符串、呈现后为空（非 principal 的空文本）不发记 dropped（`EMPTY_USER_NOTE`）；tool 消息正文在工具结果位置调 `presentParts`，上浮附件 `liftedAttachment` 的媒体段另按用户位置呈现（说明行在框外） |
 | `src/chat/from-stream.ts` | `consumeChatStream`：chunk 拼块（`tool_calls` 缺 index 时按 id 分槽，不带新 id 的增量续到当前槽）、入参交 core `decodeToolArgumentsText`（二次编码多解一层，没解成对象存原文）、流内 `error` 帧收尾记 `"<code>: <message>"`、`finish_reason` → `stopReason`（先判错误 / 没收尾 / 截断过滤，最后才判 toolUse）、`usageOf` 换算、中断 / 超时 / 网络错的收尾 |
-| `src/chat/loss-matrix.ts` | `CHAT_LOSS_MATRIX` 与两线共用的 `NOT_SENT` |
-| `src/anthropic/to-request.ts` | `encodeAnthropicRequest`：IR → `{ system[], messages[], tools[], max_tokens, stream }`；中途 system 归位（攒到下一条 assistant 之前 / 收尾，否则退 user 文本）；连续 user 侧内容并进同一条 user；thinking 签名回放 / redacted / dropped；tool_use 非对象入参包 `{ value }`；`placeCacheBreakpoints` 打三处断点（tools 那处落在最后一个非延迟工具上）+ 说明殿后处置 + 余位时第 4 个打在上一请求的断点位置 + 封顶 4；宿主 `requestOptions.system/tools` 剥掉；`MAX_ANTHROPIC_BREAKPOINTS` / `countBlockBreakpoints` / `uniformCacheTtl`（真发出的断点是否同一 ttl，供无分档时定 1h 价）；tool_use / tool_result id 过 `anthropicToolCallId`；**L1**：`encodeTools`（deferLoading → `defer_loading`，全表延迟时不延迟；无能力位则不发），tool_result 分支——system 信任 + 引用全在表里 → `tool_reference` 块、文本段攒进 `asides` 在 `closeUser` 时插到这批 tool_result 之后（lossy `tool-reference`），否则 `blocksOf` 把引用展开成文本（未绑定 lossy / untrusted exact 带备注） |
+| `src/chat/loss-matrix.ts` | `CHAT_LOSS_MATRIX` 与两线共用的 `NOT_SENT`（可信通道：user_message 多一格 dropped——呈现后为空；system_note 同另两线） |
+| `src/anthropic/to-request.ts` | `encodeAnthropicRequest`：IR → `{ system[], messages[], tools[], max_tokens, stream }`；中途 system 归位（攒到下一条 assistant 之前 / 收尾，否则退 user 文本）；连续 user 侧内容并进同一条 user；thinking 签名回放 / redacted / dropped；tool_use 非对象入参包 `{ value }`；`placeCacheBreakpoints` 打三处断点（tools 那处落在最后一个非延迟工具上）+ 说明殿后处置 + 余位时第 4 个打在上一请求的断点位置 + 封顶 4；宿主 `requestOptions.system/tools` 剥掉；`MAX_ANTHROPIC_BREAKPOINTS` / `countBlockBreakpoints` / `uniformCacheTtl`（真发出的断点是否同一 ttl，供无分档时定 1h 价）；tool_use / tool_result id 过 `anthropicToolCallId`；**L1**：`encodeTools`（deferLoading → `defer_loading`，全表延迟时不延迟；无能力位则不发），tool_result 分支——system 信任 + 引用全在表里 → `tool_reference` 块、文本段攒进 `asides` 在 `closeUser` 时插到这批 tool_result 之后（lossy `tool-reference`），否则 `blocksOf` 把引用展开成文本（未绑定 lossy / 非 system 信任 exact 带备注）；可信通道：原生落点时挪到 user 旁注的文本段按用户位置调 `presentParts`（因而进 `<system_note>`），其余 tool_result 按工具结果位置呈现；原生落点闸只看事件 trust |
 | `src/anthropic/from-stream.ts` | `consumeAnthropicStream`：按 `data.type` 分派 message_start / content_block_start / delta（text / thinking / signature / input_json）/ message_delta / message_stop / error；收尾按 index 出草稿（tool_use 入参：有 delta 文本过 `decodeToolArgumentsText`，只有 start 的 input 时字符串过 `unwrapToolArguments`、对象原样；空正文带签名的 thinking 也出，`redacted_thinking` 出 pi 同款草稿）；`stop_reason` 映射（先判 error / 截断 / 拒答 / 没收尾，最后才判 toolUse；refusal → error 带 stop_details）；`usageOf`（input 即未命中、cache_read / creation → cacheRead / cacheWrite）；`costUsd` 的 1h 缓存写取 `usage.cache_creation` 分档，没有分档且断点全是 1h 才整体按 1h |
-| `src/anthropic/loss-matrix.ts` | `ANTHROPIC_LOSS_MATRIX`：Anthropic 线的有损合同，与 pi 版同名表逐格对照；L1 多两格 `tool-reference`（exact 纯引用 / lossy 引用 + 文本） |
-| `src/responses/to-request.ts` | `encodeResponsesRequest`：IR → `{ input[], tools?, stream, store: false, include? }`；系统提示与说明是任意位置的 developer / system 消息；assistant 一轮拆成多个项（`type:message` 带 id / phase、整个 reasoning 项原样、`function_call` 带 call_id 与可选 fc_ 项 id；pi 复合 id 经 `splitResponsesToolCallId` 拆开）；`function_call_output` 三形态（字符串 / `[tool error]` 前缀 / 带图片的内容块数组）；宿主 `input` / `tools` / `previous_response_id` 剥掉；`reasoningItemOf` 判可回放 |
+| `src/anthropic/loss-matrix.ts` | `ANTHROPIC_LOSS_MATRIX`：Anthropic 线的有损合同，与 pi 版同名表逐格对照；L1 多两格 `tool-reference`（exact 纯引用 / lossy 引用 + 文本，旁注按 user 位置进 `<system_note>`）；system_note 的 exact system 只给 system 信任且非 directive 的，另有 `NOT_SYSTEM_TRUSTED_NOTE` 那格 lossy user-role（原"untrusted 说明以 system 落地且转义"一格随之删掉） |
+| `src/responses/to-request.ts` | `encodeResponsesRequest`：IR → `{ input[], tools?, stream, store: false, include? }`；系统提示与说明是任意位置的 developer / system 消息；assistant 一轮拆成多个项（`type:message` 带 id / phase、整个 reasoning 项原样、`function_call` 带 call_id 与可选 fc_ 项 id；pi 复合 id 经 `splitResponsesToolCallId` 拆开）；`function_call_output` 三形态（字符串 / `[tool error]` 前缀 / 带图片的内容块数组；文本集中在图片前，原来排在图片后的文字——含信任框的闭合标签——被挪到前面时记 lossy，`TEXT_BEFORE_IMAGES_NOTE`）；宿主 `input` / `tools` / `previous_response_id` 剥掉；`reasoningItemOf` 判可回放 |
 | `src/responses/from-stream.ts` | `consumeResponsesStream`：按 `type` 分派 `response.output_item.added/done`、`reasoning_summary_part.added` / `reasoning_summary_text.delta` / `reasoning_text.delta`、`output_text.delta` / `refusal.delta`、`function_call_arguments.delta/done`、`response.completed/incomplete/failed`、`error`；按 output_index 存槽、项收尾以厂商最终形状为准（function_call 入参过 `decodeToolArgumentsText`）、`completed.output` 回填加密项；`usageOf`（input 减 cached 与 cache_write） |
-| `src/responses/loss-matrix.ts` | `RESPONSES_LOSS_MATRIX`：Responses 线的有损合同，与 pi 版同名表逐格对照 |
-| 测试（16 个 `*.test.ts`、707 例，2026-11-25；含上面单列的 `media-refs` / `unsupported-image`） | `sse` / `http` / `ir` / `chat/*`（四个目标 × 28 变体 + 死条目；只有图片的上浮快照取自改动前实现；读写往返七种入参原文：写侧送回的与工具拿到的同一份）/ `anthropic/to-request`（S1 五种摆放、断点三档、签名四种来源）/ `anthropic/from-stream` / `anthropic/loss-matrix`（三个目标 × 30 变体 + 死条目）/ `responses/to-request`（骨架、角色、requestOptions 剥盖、reasoning 五种来源、正文 id 四种来源、两个 id、输出三形态、说明任意位置、后移）/ `responses/from-stream` / `responses/loss-matrix`（三个目标 × 34 变体 + 死条目 + 与 pi 版对照）/ `factories` / `lowering`（假 fetch 全链、三条线各一条真跑 core `runLoop` 的多轮集成） |
+| `src/responses/loss-matrix.ts` | `RESPONSES_LOSS_MATRIX`：Responses 线的有损合同，与 pi 版同名表逐格对照（system_note 同 Anthropic：exact developer / system 只给 system 信任的说明，另有 `NOT_SYSTEM_TRUSTED_NOTE` 一格） |
+| `src/trust-channel.test.ts` | 可信通道跨线用例（2026-12-15）：同一组事件（分支回复三段、分支任务两段、模型 pin、untrusted 索引、循环停止结果、两种 compaction）三条线文本长相与按长相表手推的期望逐字一致、摊平后三线相同；Chat 跨档多段拼一个字符串；Anthropic 停止结果正文不加框、分支回复按档拆块；trust model 的 compaction 逐字节不变；缓存前缀稳定（同一视图两次、fork 后、新增一轮后）；说明角色只给 system 信任（model 信任落 user + `NOT_SYSTEM_TRUSTED_NOTE`）；`trustMarkers: false`；Chat 上浮附件按用户位置进同一后缀的框；Responses 图文重排记 lossy |
+| `src/actor-invariance.test.ts` | 三条线：同为 principal 时 actor user 与 actor host 的请求体逐字相同（长相只由信任决定）；trust model 的任务进带来源的 relayed 框；`payload.meta` 不进模型上下文 |
+| 测试（2026-11-25 时 16 个 `*.test.ts`、707 例；含上面单列的几份） | `sse` / `http` / `ir` / `chat/*`（四个目标 × 28 变体 + 死条目；只有图片的上浮快照取自改动前实现；读写往返七种入参原文：写侧送回的与工具拿到的同一份）/ `anthropic/to-request`（S1 五种摆放、断点三档、签名四种来源）/ `anthropic/from-stream` / `anthropic/loss-matrix`（三个目标 × 30 变体 + 死条目）/ `responses/to-request`（骨架、角色、requestOptions 剥盖、reasoning 五种来源、正文 id 四种来源、两个 id、输出三形态、说明任意位置、后移）/ `responses/from-stream` / `responses/loss-matrix`（三个目标 × 34 变体 + 死条目 + 与 pi 版对照）/ `factories` / `lowering`（假 fetch 全链、三条线各一条真跑 core `runLoop` 的多轮集成） |
 
 ## 3 核心流程
 
@@ -83,21 +85,21 @@
 
 1. 顺序遍历事件。连续的 model 事件（`model_thinking` / `model_text` / `tool_call`）攒进同一个 group；遇到 user / tool_result / system_note / compaction 或来源（replay 的 provider / api / model）变了就 `flush()` 成一条 `assistant` item，并把其中 tool_call 的 id 记进 `awaiting`。运维事件（`dropped`）**不打断分组**。
 2. `awaiting` 非空时到来的 user / system_note / compaction 进 `deferred`，item 标 `deferred: true`；每条 tool_result 从 `awaiting` 删一个，清空即按原顺序放出。新的模型输出到来与收尾也放出。
-3. trust 标注调 core 的 `markUntrusted` / `markUntrustedText`（与 pi 版、TanStack 适配器同一份纯函数），转义过的标 `escaped`。
-4. IR 只提供事实（deferred / escaped / 来源；tool_result 标过 untrusted 时带 `untrustedSource`），exact 还是 lossy 由协议层判。
+3. 按信任呈现只调 core（与 pi 版、TanStack 适配器同一份）：user_message 在这里按用户位置 `presentParts`（三条线上用户消息都在用户位置）；system_note 用 `presentNote` 出内层（model 进 relayed 框、untrusted 进 untrusted 框、system / principal 原样）并带 `systemTrusted`，外层 `<system_note kind>` 与角色由 encoder 定；compaction 用 `presentCompaction`；tool_result **不在这里呈现**——Anthropic 原生引用的旁注、Chat 上浮的附件会挪到用户位置，只有 encoder 知道最终落点（呈现两次会重复包框）。转义过本框闭合的标 `escaped`。
+4. IR 只提供事实（deferred / escaped / `systemTrusted` / 来源；tool_result 带原始片段与 `markers`），exact 还是 lossy 由协议层判。
 
 ### 3.2 `encodeChatRequest`：IR → Chat 请求体
 
-- `systemPrompt` → 首条 `system`。`system_note` → 中途 `system`（缺省 exact），否则 `<system_note kind=…>` 框住走 user（lossy user-role）。三条线同一规则：`directive: true` 的说明（IR 带 `directive`）不看 `midConversationSystem`，一律走框住的 user，落点 note 为 `DIRECTIVE_NOTE`（OPT-261031-1）。`compaction` → `[Summary of earlier conversation]` user 文本（lossy user-text）。
-- user：单段文本用字符串，否则 content parts；模型收的图片 / 视频 / 音频都走 `image_url` 的 `data:` URL（视频音频是中转站方言，落点 exact 并带 `RELAY_DIALECT_NOTE`），不收的换占位文本并记 lossy。
+- `systemPrompt` → 首条 `system`。`system_note` → `noteTakesSystemRole` 为真（上游收中途 system、不是 directive、system 信任）走中途 `system`（exact），否则 `systemNoteFrame(kind, 内层)` 走 user（lossy user-role）。三条线同一规则：`directive: true` 的说明（IR 带 `directive`）不看 `midConversationSystem`，一律走框住的 user，落点 note 为 `DIRECTIVE_NOTE`（OPT-261031-1）；非 system 信任的说明（模型写的 pin、handoff 摘要、缺省 untrusted 的记忆索引）即使上游收中途 system 也走 user，note 为 core `NOT_SYSTEM_TRUSTED_NOTE`。`compaction` → `[Summary of earlier conversation]` user 文本（lossy user-text）。
+- user：全是文本时经 `textOfParts` 拼成一个字符串（跨信任档呈现后常是多段，多段发数组会撞兼容性差的网关），否则 content parts；呈现后没有内容（非 principal 的空文本）不发、记 dropped；模型收的图片 / 视频 / 音频都走 `image_url` 的 `data:` URL（视频音频是中转站方言，落点 exact 并带 `RELAY_DIALECT_NOTE`），不收的换占位文本并记 lossy。
 - assistant：正文多段合并成一个字符串（lossy merged-text）；`tool_calls[].function.arguments` 是 JSON 字符串；**方言开着时 `reasoning_content` 字段必在**。空正文段 dropped、不算 content；既无正文也无工具调用（停止或断流停在思考阶段的一轮）→ 整条不发、思考记 dropped，也不触发上浮附件放出——assistant 须有 `content` 或 `tool_calls`，DeepSeek / OpenAI 都 400，照发则会话此后每个请求都失败（AdRate 建议 13，与 Anthropic 线"全部块都发不出就整条不发"同一取向）。截断的入参原文照常送回，两家实测接受。
-- tool：只收文本；`isError` 以 `[tool error]\n` 前缀表达（lossy）。媒体两种处置：模型收该类型且 `chat.liftToolImages` 未关（缺省）→ 原位留 `[<类型> n attached in the next user message]`（一条结果内各类型连续编号），本体攒进 `lifted`，遇到第一个会下发的非 tool_result 条目（`dropped` 不算——它们原位夹在同批结果之间）或收尾时放成一条 user 消息（每条结果一行说明——只有图片写 "N image(s)"，混有视频音频写 "N attachment(s)"——+ 逐件 `<类型> n:`；只有图片时输出与 2026-11-05 前逐字节一致，快照用例锁住；untrusted 结果的图片段用 core `markUntrusted` 包），落点 lossy `tool+lifted-images`；否则换占位（lossy tool-text-only）：模型收但关了上浮写 tool 专用占位，模型不收的视频音频写 `mediaOmitted`，note 按原因分开写。IR 已把后移的用户消息排在整批结果之后，所以附件天然在它们之前。
+- tool：只收文本（正文先在工具结果位置 `presentParts`，段间 `"\n"`）；`isError` 以 `[tool error]\n` 前缀表达（lossy）。媒体两种处置：模型收该类型且 `chat.liftToolImages` 未关（缺省）→ 原位留 `[<类型> n attached in the next user message]`（一条结果内各类型连续编号），本体攒进 `lifted`，遇到第一个会下发的非 tool_result 条目（`dropped` 不算——它们原位夹在同批结果之间）或收尾时放成一条 user 消息（每条结果一行说明——只有图片写 "N image(s)"，混有视频音频写 "N attachment(s)"——+ 逐件 `<类型> n:`；只有图片时输出与 2026-11-05 前逐字节一致，快照用例锁住；媒体段按来源 tool_result 在**用户位置**调 `presentParts`——后缀与有效信任随来源事件，untrusted / model 进对应的框、system 进 `<system_note>`，说明行在框外），落点 lossy `tool+lifted-images`；否则换占位（lossy tool-text-only）：模型收但关了上浮写 tool 专用占位，模型不收的视频音频写 `mediaOmitted`，note 按原因分开写。IR 已把后移的用户消息排在整批结果之后，所以附件天然在它们之前。
 - 请求体：宿主 `requestOptions` 先铺（`tools` 剥掉），`model` / `messages` / `tools` / `stream` / `stream_options` 后盖。
 
 ### 3.3 `encodeAnthropicRequest`：IR → Anthropic 请求体（F2）
 
-1. **user 侧合并**（模型收的图片 / 视频 / 音频一律 `image` 块、`media_type` 原样，断点照常打在末块上）：user / tool_result / compaction / 不支持中途 system 时的说明，都追加到"正在攒的 user 消息"（`userRun`）；遇到 assistant 或放出说明时收口成一条 `{ role: "user", content: [...] }`。这样同批 tool_result 与被 IR 后移的用户消息天然并在同一条 user 里（F0 A5b 实测可达）。空文本段跳过；整条没有任何块就不发并记 dropped。
-2. **说明归位**：支持中途 system 时，`system_note` 进 `pendingNotes`，等到下一条 assistant 之前（或收尾）才放出。放出时看 `messages` 末条：是 user / system → 逐条 `{ role: "system", content: [text] }`，exact（转义过 lossy；被 IR 后移或位置晚了一条 user 的加备注）；是 assistant 或什么都没有 → 全部框成一条 user 文本，lossy(user-role) 并写明原因。有说明在等而又来了 user 侧内容 → 标 `moved`。
+1. **user 侧合并**（模型收的图片 / 视频 / 音频一律 `image` 块、`media_type` 原样，断点照常打在末块上）：user / tool_result / compaction / 不走 system 角色的说明（`noteTakesSystemRole` 为假：不支持中途 system、directive、非 system 信任），都追加到"正在攒的 user 消息"（`userRun`）；遇到 assistant 或放出说明时收口成一条 `{ role: "user", content: [...] }`。这样同批 tool_result 与被 IR 后移的用户消息天然并在同一条 user 里（F0 A5b 实测可达）。空文本段跳过；整条没有任何块就不发并记 dropped。
+2. **说明归位**：支持中途 system 时，`system_note` 进 `pendingNotes`，等到下一条 assistant 之前（或收尾）才放出。放出时看 `messages` 末条：是 user / system → 逐条 `{ role: "system", content: [text] }`，exact（只有 system 信任的说明进 `pendingNotes`，内层不加框，不会有转义；被 IR 后移或位置晚了一条 user 的加备注）；是 assistant 或什么都没有 → 全部框成一条 user 文本，lossy(user-role) 并写明原因。有说明在等而又来了 user 侧内容 → 标 `moved`。
 3. **assistant**：先算内容块，全部块都发不出（如只有无签名 thinking）就整条不发、也不切开 user 侧合并；否则先放出说明再 push。块：text 原样（空段 dropped）；thinking 看 `replay.thinkingSignature`——别家 dropped、无签名 dropped、`redacted` → `redacted_thinking(data)`、否则 `thinking(thinking, signature)`（同家不同型号加备注）；tool_call → `tool_use`，非对象入参包 `{ value }`（lossy wrapped-args）。
 4. **请求体**：宿主 `requestOptions` 先铺（`system` / `tools` 剥掉），`model` / `max_tokens`（宿主没给取 `maxOutputTokens`）/ `messages` / `stream: true` 后盖；`systemPrompt` → `system: [{ type: "text", text }]`；`tools[].input_schema` 直接透传 JSON Schema。
 5. **缓存断点**（`anthropic.cacheBreakpoints !== false`）：`{ type: "ephemeral" }`（`cacheTtl: "1h"` 时带 ttl）打在 system 末块、tools 末项、最后一条 user 的末块；末条是 system（说明殿后）时按 `midSystemCacheBreakpoint`：`automatic`（缺省）→ 顶层 `cache_control`（宿主已给则不动）、`previous-user` → 最后一条 user 末块、`drop` → 不打。前三处打完仍有余位时，第 4 个打在"最后一条 assistant 之前那条 user 的末块"（上一请求的断点位置，一轮新增块超过厂商约 20 块回看窗口时历史段不整段 miss；真模型实证待 OPT-261125-4）。每一步都查 `budget()`：块级 + 顶层不超过 4。
@@ -105,8 +107,8 @@
 
 ### 3.4 `encodeResponsesRequest`：IR → Responses 请求体（F3）
 
-1. **角色**：`systemRole = responses.systemRole ?? (reasoning ? "developer" : "system")`；`systemPrompt` 是 `input` 首项，`system_note` 在它出现的位置直接放出（Responses 对 developer / system 的位置没有规则，不用归位）；宿主声明 `midConversationSystem: false` 才框成 `<system_note>` user 文本记 lossy(user-role)。
-2. **user 侧**：user → `{ role: "user", content: [input_text | input_image] }`（空内容 dropped；视频音频收时也进 `input_image`、绝不用 `input_audio`；不收的换占位记 lossy）；compaction → `[Summary of earlier conversation]` user 文本（lossy user-text）；tool_result → `{ type: "function_call_output", call_id, output }`，只有文本时 `output` 是字符串、`isError` 加 `[tool error]\n` 前缀（lossy），带模型收的媒体时是 `input_text` + `input_image` 数组。
+1. **角色**：`systemRole = responses.systemRole ?? (reasoning ? "developer" : "system")`；`systemPrompt` 是 `input` 首项，`system_note` 在它出现的位置直接放出（Responses 对 developer / system 的位置没有规则，不用归位）；宿主声明 `midConversationSystem: false`、directive 或非 system 信任时框成 `<system_note kind>` user 文本记 lossy(user-role)。
+2. **user 侧**：user → `{ role: "user", content: [input_text | input_image] }`（空内容 dropped；视频音频收时也进 `input_image`、绝不用 `input_audio`；不收的换占位记 lossy）；compaction → `[Summary of earlier conversation]` user 文本（lossy user-text）；tool_result → `{ type: "function_call_output", call_id, output }`，只有文本时 `output` 是字符串、`isError` 加 `[tool error]\n` 前缀（lossy），带模型收的媒体时是 `input_text` + `input_image` 数组（文本集中在前，混排顺序变了——信任框的闭合挪到图片前、图片落在框外——记 lossy）。
 3. **assistant**：一轮拆成多个项。text → `{ type: "message", role: "assistant", id, status: "completed", content: [output_text] }`，id 取 `replay.textSignature`（裸 msg_ id 或 pi 版 `{"v":1,"id","phase"}` JSON），别家或没有就补 `msg_reins_<n>`（空正文 dropped）；thinking → `reasoningItemOf(replay)` 解出带非空 `encrypted_content` 的整项就原样 push（同家别的型号照发并备注），别家 / 无加密项 dropped 并说明原因；tool_call → `{ type: "function_call", id?, call_id: toolCallId, name, arguments: JSON 字符串 }`，`id` 只在 `replay.itemId` 存在且同一模型时带。
 4. **请求体**：宿主 `requestOptions` 先铺（`input` / `tools` / `previous_response_id` 剥掉），`model` / `input` / `stream: true` / `store: false` 后盖；`tools[]` 是 `{ type: "function", name, description, parameters, strict: false }`；`reasoning && encryptedReasoning !== false` 时 `include` 合并进 `reasoning.encrypted_content`（去重）。`reasoning` / `max_output_tokens` 不缺省设置。
 5. 落点最后 `orderLandings` 排回输入顺序。
@@ -159,6 +161,8 @@
 
 **有损如实进矩阵** — Chat 四处（thinking dropped、merged-text、tool 只收文本——图片上浮 `tool+lifted-images` 或占位 `tool-text-only` / `[tool error]` 前缀、无断点）；Anthropic 与 pi 版逐格对照只差三格（无签名 thinking dropped 而非 text-or-drop、redacted 单列、tool_result 图片按能力处置）；Responses 与 pi 版只差三格（无加密项 dropped 而非 text-or-drop、非对象入参 exact 而非 wrapped-args——`arguments` 本就是 JSON 字符串、tool_result 多一格 lossy 表达 isError 前缀 / 图片）。宁可声明有损，不静默丢。
 
+**长相只由 core 呈现函数定，system 角色只给 system 信任的说明**（可信通道，2026-12-15）— 三条线与 pi 版、TanStack 适配器看到同一份长相，靠的是都只调 core `presentParts` / `presentNote` / `presentCompaction` / `systemNoteFrame`，本包不再判 trust、不再留 `framedSystemNote` 与 `ESCAPED_NOTE` 副本。说明进 system / developer 角色的条件从"上游收中途 system 且不是 directive"收紧为再加"事件 trust 是 system"：模型写的 pin、handoff 摘要、缺省 untrusted 的记忆索引进了 system 角色，模型就分不出那是谁说的。代价：凡收中途 system 的型号（OpenAI、DeepSeek、收中途 system 的 Anthropic 型号，含 Sonnet 5.5），这三类说明从 system 角色挪到 user 位置，记 lossy。边界：位置按最终落点算，所以 tool_result 的呈现推迟到 encoder。
+
 **`auth: "none"`** — CF 网关这类自带凭证头的上游不该被 `missing_api_key` 挡住，也不该被塞 `Authorization: Bearer`（F0 实测带了会失败）。
 
 **与 pi 版并存、新宿主推荐本包、总包不带任何降级层**（DECISIONS 2026-09-15「F4 收口」）— 推荐的依据是数据：协议超集、矩阵更严（无签名 / 无加密项 dropped 而非降正文）、真模型三线全通、最严档 workerd 15/15、零依赖、`payload.body` 即线上体。不删 pi 版：已发布宿主在用、pi-ai 上游替我们跟模型表与新特性、两包 `replay` 同形随时可换。`examples/` 暂留 pi 版，等 AdRate 真实接入时切换并复跑 eval 门禁。
@@ -174,7 +178,11 @@
 
 - **`payload.body` 就是发出去的请求体，没有第二跳** — 鉴权头与 URL 在 `stream` 时才拼，不进 payload。
 - ⚠️ **DeepSeek 带 `tools` 时每条历史 assistant 都必须带 `reasoning_content`，缺了 400、空串可过** — DeepSeek 缺省就是 thinking 模式，宿主不配 `thinking` 也会撞（踩坑 29）。
-- **共用层 `eventsToIr` 只记事实（分组 / deferred / escaped / 来源），exact 还是 lossy 由协议 encoder 判；落点记完要 `orderLandings` 排回输入顺序** — 矩阵测试断言 `landings[i].eventId === events[i].id`。运维事件 dropped 不打断 assistant 分组。
+- **共用层 `eventsToIr` 只记事实（分组 / deferred / escaped / `systemTrusted` / 来源），exact 还是 lossy 由协议 encoder 判；落点记完要 `orderLandings` 排回输入顺序** — 矩阵测试断言 `landings[i].eventId === events[i].id`。运维事件 dropped 不打断 assistant 分组。tool_result 在 IR 里**保留原始片段**（含片段 trust）、由 encoder 按最终落点调 `presentParts`：在 IR 提前呈现再交 encoder，挪到 user 位置的文字会被包两层框。
+- **长相只经 core 呈现函数定（`presentParts` / `presentNote` / `presentCompaction` / `systemNoteFrame`），本包任何地方都不判 trust、不拼框** — 长相表、带后缀的框、转义规则、`newId` 安全契约全文在 core 盘点「信任与呈现」。按最终落点算位置：Anthropic 原生 `tool_reference` 落点时挪到同条 user 旁注的文本段、Chat 上浮附件的媒体段都按**用户位置**呈现（system 信任进 `<system_note>`，untrusted / model 进带来源事件后缀的框；附件说明行是本包的话，在框外）；其余 tool_result 按工具结果位置。原生落点闸只看事件 trust（落盘下限）：有一段不是 system 就不走原生。
+- **说明走 system / developer 角色只在 `noteTakesSystemRole`：上游收中途 system && 不是 directive && 事件 trust 是 system** — 否则走 user 位置，文本是 `systemNoteFrame(kind, 内层)`：model 信任的内层是 relayed 框、untrusted 的是 untrusted 框、system 的（directive 或上游不收中途 system）是裸文本。落 user-role 时落点理由只写一条，优先级 directive（`DIRECTIVE_NOTE`）→ 上游不收中途 system（各线自己的措辞）→ 信任不够（core `NOT_SYSTEM_TRUSTED_NOTE`，三条线与 pi 版同一句），见 `userRoleNoteOf`；Anthropic 线 system 信任的说明还可能因摆放规则（前一条是 assistant 或会成为首条）退到 user，那是第四种理由、只发生在 system 信任的说明上。走 system 角色的说明内层不加框、不会有转义，所以"说明以 system 落地且转义"的矩阵格已删。`trustMarkers: false` 关不掉外层 `<system_note kind>`（那是角色降级的框）。
+- **有损矩阵里与信任有关的落点**（三张表各自的 `loss-matrix.test.ts` 断言实际落点必在声明内、无死条目）— 各档信任的长相本身不算有损；relayed / untrusted 框里转义过本框闭合的记 lossy，note 统一 core `FRAME_ESCAPED_NOTE`（user / tool / tool_result / function_call_output / user-role / user-text 各落点都可能带）；非 system 信任的说明改走 user 位置记 lossy(user-role) + `NOT_SYSTEM_TRUSTED_NOTE`；呈现后为空的用户消息不发记 dropped（Chat 新增；Anthropic、Responses 原本就有"空内容不发"那格）——principal 的空文本在 Chat 线仍发 `""`（改动前行为）；Responses 线 `function_call_output` 文本集中在图片前，原来排在图片后的文字（含信任框的闭合标签）被挪到前面、图片落到框外时记 lossy（`TEXT_BEFORE_IMAGES_NOTE`）；Chat 上浮附件按 user 位置进框写进 `tool+lifted-images` 的 note；Anthropic `tool-reference` lossy 格写明旁注进 `<system_note>`。
+- **Chat 线全文本的用户消息用 `textOfParts` 拼成一个字符串发** — 跨信任档呈现后一条用户消息常是多段文字（分支回复是"通知 / 原话 / 截断说明"三段），多段发数组会撞兼容性差的网关；含媒体才发 content parts。工具结果文本三条线照旧各自的拼法，段间统一 `"\n"`。
 - **`tool_call.args` 是字符串 ⟺ 它就是线上原文；整个入参被二次编码时读侧多解一层、标 `payload.meta.argumentsUnwrapped: true`** — Chat / Responses 写侧把字符串入参原样当 JSON 文本送回，所以没解成对象的（解析失败、解一次得 `"[1,2]"` / `"hello"`）一律存原文，绝不存"解过一层的字符串"，否则历史与工具拿到的说法不一；多解那层容忍字符串里的裸换行。规则在 core `decodeToolArgumentsText` / `unwrapToolArguments`，往返用例锁住（OnSet 建议 8）。
 - **流里的失败可否重试由本包结构化给出（`LoweringOutcome.retryable`），判定只在 `src/retryable.ts`** — 流提前结束、空档超时 → true；厂商错误帧按协议错误类型查表（Anthropic `error.type`、OpenAI 系 `code` / `type`），表里没有的不给；内容过滤 / 拒答 → false；流读取途中抛出的其它错误不给（错误对象已丢，交 core 按文案兜底）。读流抛错的收尾必须经 `failedOutcome` 重定 `retryable`——按已收内容算的 outcome 会带着"流没收尾 → true"。改报错措辞不影响重试（core 不再认自家措辞）；新增出口要么给 `retryable`、要么明确不给。
 - **`HttpError` 文案是 SDK 同款 `"<status> <body>"`、对象带 `status` / `headers`** — 别在本包里再判重试（HTTP 层的失败是抛出的错误，由 core 按 `status` / `x-should-retry` 判）；`timeoutMs` 管到响应头与流里两块字节之间的空档、不限总时长（每块字节含 SSE 注释保活都续命），超时以 TimeoutError 中止（可重试），宿主中止 AbortError 不重试，两者都发生算宿主中止。
@@ -188,13 +196,15 @@
 - ⚠️ **thinking / 加密推理项 / `fc_` 项 id 的回放判据是 provider + api + model 三者一致** — 判据是签名不是正文：Fable 5.1 缺省 display omitted（正文空、签名在）照发；无签名、别家的、同家别的型号一律 dropped，不降成正文（踩坑 37）。`redacted_thinking` 存 `replay.thinkingSignature` + `redacted: true`。
 - **宿主 `requestOptions` 里的 `system` / `tools` 会被剥掉，`max_tokens` 没给取模型声明的 `maxOutputTokens`，`thinking` 不缺省设置** — Fable 5.1 对 `type:"disabled"` 400、Haiku 4.5 仍要 `budget_tokens`，代次差异由宿主定；`anthropic-beta` 只在 `anthropic.betas` 声明时带。
 - **Responses 线 `store: false` 强制、`previous_response_id` 剥掉；`call_id` 是 toolCallId，`fc_` 项 id 存 `replay.itemId`** — 正文项 id 没有就补 `msg_reins_<n>`（厂商接受）；伪造加密项厂商 400，回放的必须是原件。
-- **Anthropic 线延迟加载（L1）的厂商规矩都在 encoder 里，且 `tool_reference` 块只给 system 信任的结果** — tool_result 内引用不能与文本混放、同条 user 里 tool_result 排最前（踩坑 31）；引用指向本次 tools 里没有的名字 400 且整段历史都校验（未绑定的引用一律展开成文本）；`defer_loading` 工具不能带 `cache_control`；全表延迟 400（encoder 此时不延迟）；untrusted 结果里的引用展开成文本——不可信工具输出不能替模型点亮工具；展开前由 core `markUntrusted` 对引用的名字 / 描述 / schema 做与文本同一道转义。
+- **Anthropic 线延迟加载（L1）的厂商规矩都在 encoder 里，且 `tool_reference` 块只给 system 信任的结果** — tool_result 内引用不能与文本混放、同条 user 里 tool_result 排最前（踩坑 31）；引用指向本次 tools 里没有的名字 400 且整段历史都校验（未绑定的引用一律展开成文本）；`defer_loading` 工具不能带 `cache_control`；全表延迟 400（encoder 此时不延迟）；非 system 信任结果里的引用展开成文本——工具输出不能替模型点亮工具；展开前由 core `presentParts` 在框内对引用的名字 / 描述 / schema（含键）做与文本同一道转义。
 
 ### 刻意不对称（本包相关行）
 
 | 对子 | 刻意差异 |
 | --- | --- |
 | 用户消息后移 vs 说明后移 | 用户消息后移记 `lossy(user)`（改变了对话顺序）；脑子说明后移仍算 `exact`（只换位置） |
+| system 信任：用户位置 vs 工具结果位置 | 用户位置（含 Anthropic 旁注、Chat 上浮附件）加 `<system_note>`；工具结果位置不加框——core 长相表的刻意不对称，全文见 core 盘点 |
+| compaction vs 其余内容 | compaction 只经 `presentCompaction`（只有 untrusted 包框），model 的 compact 摘要长相逐字节不变（eval 定的）；其余按片段信任走长相表 |
 | Responses reasoning：pi 版 vs fetch 版 | pi 版只在请求 effort 时带 `include: ["reasoning.encrypted_content"]`；fetch 版推理模型永远带（gpt-5 缺省开推理，不带就产出无法回放的项） |
 | `deferredTools` 能力位：实测过的官方端口 vs 其余 Anthropic 协议上游 | 只对 Anthropic 官方与 DeepSeek 官方兼容端口（deepseek 须 provider 名且地址是官方，不只看名字）缺省开；中转站等没测过的缺省关、宿主声明；Chat / Responses / pi 版把 `deferLoading` 的工具直接不发——DeepSeek 用 lazy-tools 走 Anthropic 端口取回不打缓存，走 Chat 线会掉一截；接官方端口用 `deepseekAnthropic()`，provider 与地址两样判据都固定 |
 | DeepSeek `reasoning_content`：`deepseek()` vs `openaiChat()` | 前者缺省开方言、每条历史 assistant 字段必在；后者不带 |
@@ -203,5 +213,5 @@
 
 | 场景 | 放行语义 | 理由 |
 | --- | --- | --- |
-| `trustMarkers: false` | 不给 untrusted 内容包标记 | 宿主自担风险（例如已在别处处理注入） |
+| `trustMarkers: false` | 不给任何片段加信任框（untrusted / relayed 框、用户位置的 `<system_note>`）；说明因信任不够改走 user 位置时外层 `<system_note kind>` 照加，system 角色仍只给 system 信任的说明 | 宿主自担风险（例如已在别处处理注入） |
 | lowering-fetch 内置价目表过期 | 照常使用，`costUsd` 按表计（DeepSeek 存峰值价，是上限；Haiku 5.5、gpt-5.4 / 5.5 存低档价，长提示是下限） | 价目只用于报告，不影响请求正确性 |

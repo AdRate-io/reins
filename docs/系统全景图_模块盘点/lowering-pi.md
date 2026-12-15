@@ -1,6 +1,6 @@
 # @reinsjs/lowering-pi 模块盘点
 
-> 以 `packages/lowering-pi/src/` 代码为准；术语对照 `docs/archive/implementation-plans/2026-09-08-技术方案v1.0.md` §11、决策出处标 `docs/archive/2026-10-30-决策日志DECISIONS-0.1至0.4.md`。
+> 以 `packages/lowering-pi/src/` 代码为准；术语对照 `docs/archive/implementation-plans/2026-09-08-技术方案v1.0.md` §11、决策出处标 `docs/archive/2026-10-30-决策日志DECISIONS-0.1至0.4.md`。2026-12-15 可信通道实施后同步（方案 `docs/implementation-plans/2026-12-15-可信通道.md`）。
 
 ## 1 架构概览
 
@@ -48,16 +48,16 @@
 
 | 路径 | 职责 |
 | --- | --- |
-| `src/index.ts` | 公共出口：工厂、`PiAiLowering`、矩阵、模型解析、system_note 工具函数与 replay 类型 |
+| `src/index.ts` | 公共出口：工厂、`PiAiLowering`、矩阵、模型解析、system_note 工具函数（`framedSystemNote` 是 core `systemNoteFrame` 的再导出）与 replay 类型 |
 | `src/pi-lowering.ts` | `PiAiLowering` 类本体：实现 `capabilities` / `toRequest` / `stream`，装配 apiKey、fetch、headers、requestOptions、`contextWindow` 覆盖函数（按模型改 `capabilities().contextWindow`，优先于内置表与 ModelDefinition）与 `onPayload` 钩子；导出 `rewritePayload` 按 api 分派 |
 | `src/models.ts` | `ModelRef` → pi-ai `Model`：内置只挂 `anthropic.models` / `openai.models` 两张静态表，宿主模型经 `ModelDefinition` → `definitionToModel` 补齐；不支持的 provider / api 在这里抛 `LoweringError` |
 | `src/capabilities.ts` | 按模型 id 正则与 requestOptions 推断 `LoweringCapabilities`（`midConversationSystem` / `taskBudget` / `thinkingReplay` …），宿主声明的 `CapabilityOverrides` 覆盖推断结果 |
 | `src/factories.ts` | 一行拿到"模型 + 降级层"的 `anthropic(id, opts)` / `openai(id, opts)`，返回 core 的 `BoundModel`；带 `baseUrl` 即按 `ModelDefinition` 登记走代理/网关；不带 baseUrl 也可设 contextWindow（经 `PiAiLowering` 的 `contextWindow` 函数），两种模式都在构造期校验 |
-| `src/to-request.ts` | 核心翻译：`eventsToContext` 把事件流分组成三角色消息，同时逐条记 `LandingRecord`；后移队列（`deferred` / `awaiting`）在这里；L1：`tool_reference` 段展开成文本（pi-ai 请求整形改不了，无 `defer_loading` 落点）、`deferLoading` 的工具不发，能力位 `deferredTools` 恒假；视频 / 音频片段 pi-ai 无落点，一律换占位记 lossy（`MEDIA_PLACEHOLDER_NOTE`），能力位 `video` / `audio` 不设；未换回的图片引用落 `[image unavailable]`、记 lossy（2026-11-24）；白名单外的旧图片（`isSupportedImageMime` 判否）落 core `unsupportedImageText`、记 lossy（`IMAGE_UNSUPPORTED_NOTE`，2026-11-25） |
-| `src/system-note.ts` | system_note 的第二跳：内部标记（静态 `SYSTEM_NOTE_MARK` 与每请求随机的 `newSystemNoteMark()`）与包裹函数、Anthropic 归位纯函数 `midSystemSlotOf` / `midSystemSlotFollowsUser`（第一跳的落点预判与第二跳的改写共用）、Anthropic 请求体改写（含缓存断点三种处置）、OpenAI Responses 改写 |
+| `src/to-request.ts` | 核心翻译：`eventsToContext` 把事件流分组成三角色消息，同时逐条记 `LandingRecord`；后移队列（`deferred` / `awaiting`）在这里；L1：`tool_reference` 段展开成文本（pi-ai 请求整形改不了，无 `defer_loading` 落点）、`deferLoading` 的工具不发，能力位 `deferredTools` 恒假；视频 / 音频片段 pi-ai 无落点，一律换占位记 lossy（`MEDIA_PLACEHOLDER_NOTE`），能力位 `video` / `audio` 不设；未换回的图片引用落 `[image unavailable]`、记 lossy（2026-11-24）；白名单外的旧图片（`isSupportedImageMime` 判否）落 core `unsupportedImageText`、记 lossy（`IMAGE_UNSUPPORTED_NOTE`，2026-11-25）；可信通道（2026-12-15）：长相只调 core——user_message 按用户位置、tool_result 按工具结果位置 `presentParts`，system_note 内层 `presentNote`、外框 `systemNoteFrame`，compaction `presentCompaction`；`trustMarkers` 映射成 `{ markers }`；呈现后没有非空内容的用户消息不发、记 dropped（`EMPTY_USER_NOTE`）；只有 system 信任的说明带本请求标记 |
+| `src/system-note.ts` | system_note 的第二跳：内部标记（静态 `SYSTEM_NOTE_MARK` 与每请求随机的 `newSystemNoteMark()`）与 `markSystemNote`、公开名 `framedSystemNote`（只是 core `systemNoteFrame` 的再导出，本包不另写框）、Anthropic 归位纯函数 `midSystemSlotOf` / `midSystemSlotFollowsUser`（第一跳的落点预判与第二跳的改写共用）、Anthropic 请求体改写（含缓存断点三种处置）、OpenAI Responses 改写 |
 | `src/from-stream.ts` | 回程：`draftsOf` 把 pi-ai `AssistantMessage` 的内容块变成事件草稿（toolCall 入参交 core `unwrapToolArguments`：pi-ai 对二次编码只解一层），`consumeStream` 消费事件流、分发增量、收尾产出 `LoweringOutcome`（流在 done / error 之前结束、或 pi-ai 报的流提前结束时带 `retryable: true`） |
-| `src/loss-matrix.ts` | `LOSS_MATRIX`（api → 事件 type → 可能落点）与 `declaredLandings` 查询；这是"禁止静默丢弃"的合同文本 |
-| 测试（5 个 `*.test.ts`） | `loss-matrix.test.ts` 逐变体断言实际落点必在矩阵内且矩阵无死条目；`pi-lowering.test.ts` 用假 fetch 走两条协议全链、单测归位规则；`to-request.test.ts` 专测说明后移与用户消息后移；`factories.test.ts` 测两个工厂的缺省与透传；`from-stream.test.ts` 测二次编码入参多解一层 |
+| `src/loss-matrix.ts` | `LOSS_MATRIX`（api → 事件 type → 可能落点）与 `declaredLandings` 查询；这是"禁止静默丢弃"的合同文本。可信通道：exact 格带 `FRAMED_BY_TRUST` 说明（各档长相不算有损）；`escapedIn(landing)` 给 user / tool_result / function_call_output / user-role / user-text 各声明一格"转义过本框闭合"（note 用 core `FRAME_ESCAPED_NOTE`，补上了旧表只在 system 格声明转义的漏报）；`NOT_SYSTEM_TRUSTED` 一格（core `NOT_SYSTEM_TRUSTED_NOTE`）；user_message 的 dropped 格与 `EMPTY_USER_NOTE`；原"untrusted 说明以 system 落地且转义"两格删掉 |
+| 测试 | `loss-matrix.test.ts` 逐变体断言实际落点必在矩阵内且矩阵无死条目；`pi-lowering.test.ts` 用假 fetch 走两条协议全链、单测归位规则；`to-request.test.ts` 专测说明后移与用户消息后移；`factories.test.ts` 测两个工厂的缺省与透传；`from-stream.test.ts` 测二次编码入参多解一层；`actor-invariance.test.ts`：同一信任换了写入者请求体逐字相同，trust model 的任务进 relayed 框；`trust-channel.test.ts`（2026-12-15）：以 `onPayload` 改写之后真正发出的请求体为准，期望按长相表手写——两条协议 × 同一组事件（system 信任说明是 system 角色、模型 pin 与 untrusted 索引在 user 位置、分支回复 / 任务按片段加框）、落点记 lossy(user-role) + `NOT_SYSTEM_TRUSTED_NOTE` 且在矩阵内、同一视图两次请求逐字节相同（标记每请求随机但改写后不上线）、`trustMarkers: false`、不收中途 system 的型号、compaction 逐字节不变、全空用户消息 dropped |
 
 ## 3 核心流程
 
@@ -81,7 +81,7 @@
 
 ### 3.3 system_note 的两跳与 Anthropic 归位
 
-1. 第一跳在 `eventsToContext` 的 `core.system_note` 分支：`capabilities.midConversationSystem` 为真且说明不是 `directive`（指令类一律走下一档带标签的 user，OPT-261031-1） → `markSystemNote(text, mark)` 前缀上本请求的随机标记（`PiAiLowering.toRequest` 每个请求生成一枚 `newSystemNoteMark()`，经 `PiLoweredPayload.systemNoteMark` 带到 `stream`）、以 **user** 消息进 Context，落点记 `exact`（Anthropic 记 `system`，OpenAI 按 `model.reasoning` 记 `developer` / `system`）；为假 → `framedSystemNote(kind, text)` 用 `<system_note kind="…">` 标签包住、仍走 user，记 `lossy` / `user-role`。
+1. 第一跳在 `eventsToContext` 的 `core.system_note` 分支：内层先经 core `presentNote`（model relayed 框、untrusted untrusted 框、system / principal 原样）；`capabilities.midConversationSystem` 为真、说明不是 `directive`（指令类一律走下一档带标签的 user，OPT-261031-1）且事件 trust 是 system（可信通道：system 角色只给框架与宿主的话） → `markSystemNote(text, mark)` 前缀上本请求的随机标记（`PiAiLowering.toRequest` 每个请求生成一枚 `newSystemNoteMark()`，经 `PiLoweredPayload.systemNoteMark` 带到 `stream`）、以 **user** 消息进 Context，落点记 `exact`（Anthropic 记 `system`，OpenAI 按 `model.reasoning` 记 `developer` / `system`）；否则 → core `systemNoteFrame(kind, 内层)` 用 `<system_note kind="…">` 标签包住、仍走 user，记 `lossy` / `user-role`，理由按 directive → 不支持中途 system → 信任不够（`NOT_SYSTEM_TRUSTED_NOTE`）只写一条，转义过本框闭合再接 `FRAME_ESCAPED_NOTE`。
    Anthropic 线收尾时 `fallBackMisplacedNotes` 用第二跳同一个 `midSystemSlotOf` 预判每条标记说明的落点：落点前一条不是 user 轮（上个 run 以纯文本收尾、新 run 只带说明；说明夹在两段 assistant 之间）就地换成带标签的 user、改记 `lossy` / `user-role`，与 lowering-fetch 同一取向。预判用的 body 排除 pi-ai 发出时会整条丢掉的纯空白 user（`droppedOnAnthropicWire`，复刻 pi-ai 0.85.1 `convertMessages`），否则会判出线上并不存在的前一条 user（全库审查 2026-11-25 #32 与返修 R1）。
 2. 第二跳在 `PiAiLowering.stream` 装的 `onPayload` 钩子 → `rewritePayload(api, …)` 分派。
 3. `rewriteOpenAIResponsesPayload`：Responses 的 `input` 项允许任意位置的 developer / system 消息，所以只做**原地替换**，无归位；角色按 `model.reasoning` 选 `developer` / `system`。没有标记消息时返回 `undefined`（= 请求体不变）。
@@ -125,7 +125,9 @@
 
 **不读环境变量** — `apiKey` 是必填的 `(provider) => string | undefined` 回调，工厂的 `apiKey` 也必填（T7 / T14，DECISIONS 2026-09-08）。这样同一份代码能跑在没有 `process.env` 的 Workers / Deno 上。边界：宿主自己决定 key 从哪来。
 
-**trust 标注在翻译那一刻做，逻辑不在本包（R9）** — `eventsToContext` 对 `trust === "untrusted"` 的 user_message / tool_result 片段、system_note / compaction 文本调 core 的 `markUntrusted` / `markUntrustedText`，包成 `<untrusted source="tool:<name>">…</untrusted>`，事件本身不动；内容里的提前闭合被转义时落点记 lossy 并说明。为什么：两条降级路线要输出一模一样的标记，只能共用一份纯函数（T6 把它划给降级层，实现放 core）。边界：`trustMarkers: false`（`ToContextInput` / `PiAiLoweringOptions` / `BoundModelOptions` 三层透传）关掉；不加解释性文字，宿主要强调"数据不是指令"写进 systemPrompt。
+**长相在翻译那一刻按信任定，逻辑不在本包**（R9 起；2026-12-15 可信通道改为按片段信任）— `eventsToContext` 对 user_message（用户位置）/ tool_result（工具结果位置）调 core `presentParts`，system_note 内层调 `presentNote`、外框 `systemNoteFrame`，compaction 调 `presentCompaction`；事件本身不动，内容里出现本框闭合被转义时落点记 lossy 并说明（`FRAME_ESCAPED_NOTE`）。为什么：两条降级路线与 TanStack 要输出逐字一样的长相，只能共用一份纯函数（T6 把它划给降级层，实现放 core）。边界：`trustMarkers: false`（`ToContextInput` / `PiAiLoweringOptions` / `BoundModelOptions` 三层透传）关掉全部信任框，外层 `<system_note kind>` 照加；不加系统提示介绍句（可信通道实验：措辞才决定模型认不认得出框架的话），宿主要强调"数据不是指令"写进 systemPrompt。
+
+**onPayload 改写只会把 system 信任的说明抬成 system**（可信通道）— 改写只认带本请求随机标记的消息，而标记只发给"上游收中途 system、不是 directive、事件 trust 是 system"的说明；模型写的 pin、handoff 摘要、缺省 untrusted 的记忆索引一律走带标签的 user，与 fetch 三条线同一规则。内部随机标记与缓存断点搬移照旧。
 
 
 ---
@@ -142,13 +144,17 @@
 - **并行工具之间不能夹说明文本，DeepSeek 400** — `awaiting` / `deferred` 那段代码是唯一防线，改 `to-request.ts` 先跑其测试（踩坑 7）。
 - **两处给 `retryable: true`：pi-ai 流在 done / error 之前结束，以及 error 事件里 pi-ai 自己报的"流提前结束"三句（`PI_STREAM_CUT_SHORT`，0.85.1 原文）；其余透传的上游错误不给** — 上游错误交 core 按状态码与文案兜底（`terminated` 等照旧被认出）。core 已不再认任何"stream ended before …"措辞：⚠️ 升级 pi-ai 时复核那三句（它自己的 `utils/retry.js` 用同一组字样），改了就会静默不再重试。
 - **Anthropic 块级 cache 断点满 4 个时静默放弃补顶层断点** — 为避 400；感知说明殿后的 `automatic` 断点处置只在网关与 DeepSeek 实测，直连官方未测。
+- **长相只经 core 呈现函数定，本包不判 trust、不拼框** — user_message 按用户位置、tool_result 按工具结果位置调 `presentParts`，说明内层 `presentNote` + 外框 `systemNoteFrame`，compaction `presentCompaction`；长相表、带后缀的框、转义规则与 `newId` 安全契约全文在 core 盘点「信任与呈现」。公开导出的 `framedSystemNote` 只是 core `systemNoteFrame` 的再导出，别在本包另写一份（与 fetch 三条线、TanStack 逐字一致靠这一份）。排查长相看 `onPayload` 之后真发出的请求体（`trust-channel.test.ts` 以它为准）：`payload` 里 system 信任的说明仍是带标记的 user。
+- **只有 system 信任的说明带本请求标记、经 `onPayload` 改写成 system / developer** — 条件是 `midConversationSystem && !directive && e.trust === "system"`；其余说明走 user 位置、`<system_note kind>` 里套按信任的内层。落 user-role 时理由只写一条，优先级 directive → 不支持中途 system → 信任不够（core `NOT_SYSTEM_TRUSTED_NOTE`，与 fetch 三条线同一句），转义过再接 `FRAME_ESCAPED_NOTE`。Anthropic 线 `fallBackMisplacedNotes` 退回 user 的只会是 system 信任的说明（内层原样）。凡收中途 system 的型号上，模型写的 pin、handoff 摘要、缺省 untrusted 的记忆索引因此从 system 角色挪到了 user 位置。
+- **有损矩阵与信任有关的格（`loss-matrix.test.ts` 断言实际落点必在声明内、无死条目）** — 各档长相本身记 exact（`FRAMED_BY_TRUST` 说明）；relayed / untrusted 框里转义过本框闭合的，user / tool_result / function_call_output / user-role / user-text 各有一格 lossy（`escapedIn`，note 是 core `FRAME_ESCAPED_NOTE`）——旧表只在 system 格声明了转义，用户消息、工具结果、摘要里转义时其实是漏报；非 system 信任的说明一格 lossy(user-role)；呈现后没有非空内容的用户消息（untrusted 的全空文本："空文本段不产出框"之后什么都不剩）不发、记 dropped——pi-ai 本来也会整条丢掉空 user 消息，照实声明。注意本包对 principal 的空文本同样 dropped（pi-ai 丢），fetch 的 Chat 线则仍发 `""`。
 
 ### fail-open 例外（本包相关行）
 
 | 场景 | 放行语义 | 理由 |
 | --- | --- | --- |
-| `trustMarkers: false` | 不给 untrusted 内容包标记 | 宿主自担风险（例如已在别处处理注入） |
+| `trustMarkers: false` | 不给任何片段加信任框（untrusted / relayed 框、用户位置的 `<system_note>`）；非 system 信任的说明改走 user 位置时外层 `<system_note kind>` 照加，system 角色仍只给 system 信任的说明 | 宿主自担风险（例如已在别处处理注入） |
 
 ### 刻意不对称（本包相关行）
 
 - Responses reasoning（pi 版只在请求 effort 时带 encrypted_content）、`deferredTools` 能力位（pi 版不发 `deferLoading` 的工具）：全文见 lowering-fetch 盘点「维护警示」的同名小节。
+- system 信任在用户位置加 `<system_note>`、工具结果位置不加框；compaction 不经 `presentParts`（只有 untrusted 包框）：core 长相表的刻意不对称，全文见 core 盘点「信任与呈现」。

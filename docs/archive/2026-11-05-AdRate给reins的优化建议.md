@@ -1681,7 +1681,7 @@ reins 全家升到 v0.28.0（core 0.21.0 / brain 0.15.0 / store-pg 0.7.0 / agent
 
 # 下一版升级须知（2026-12-15，reins 主动告知；已实施、待发布）
 
-> 下一版还会再收几项改动（handoff 作废后的感知、可信通道等），发布时间待定；做完会补进这一节，发布时补上版本号。下面按 AdRate 源码（2026-12-15）逐条对过：接法是 `createAgent` + handler + `pgStores`，装了 `approval()`（带 `ttlMs`）、`compact` / `memory` / `perception` / `pins` / `sessions` / `skills` / `spill` / `clock` / `lazyTools`，没装 `budget()`、`branches()`，不用 `asTool`。
+> 下一版还会再收几项改动（handoff 作废后的感知等；可信通道已收进本节），发布时间待定；做完会补进这一节，发布时补上版本号。下面按 AdRate 源码（2026-12-15）逐条对过：接法是 `createAgent` + handler + `pgStores`，装了 `approval()`（带 `ttlMs`）、`compact` / `memory` / `perception` / `pins` / `sessions` / `skills` / `spill` / `clock` / `lazyTools`，没装 `budget()`、`branches()`，不用 `asTool`。
 
 ## 会影响你们的
 
@@ -1691,6 +1691,15 @@ reins 全家升到 v0.28.0（core 0.21.0 / brain 0.15.0 / store-pg 0.7.0 / agent
 - **停止多记"谁停的"**：`run_paused` 与 `pgRunStates` 的停止结局多一个可选字段 `stoppedBy`（user / host / parent / cascade），经 HTTP 停的恒为 user。只是新增字段。
 - **`sessions()` 的输出**：会话记录里的停止行写明谁停的（`run stopped by the user` 等）；宿主搜索源返回畸形数据时，`session_search` 改回 `SEARCH_MALFORMED_TEXT`，不再说"稍后再试"。
 - **HTTP 审批结论按白名单重建**：只留 `toolCallId` / `approved` / `by` / `reason`（`reason` 须为字符串），带 `sessionId` 的条目回 400。你们前端只发这几个字段，不受影响，列在这里备查。
+
+- **可信通道：模型看到的每段话标明是谁说的**（core / lowering-fetch / brain / agent 都是 Breaking）。逐项对过你们的接法（DeepSeek Anthropic 兼容端点，这条线收中途 system）：
+  - **长相变了，提示缓存前缀失效一次**：工具结果包在带后缀的框里（`<untrusted-xxxxxxxx source="tool:…">`，后缀取自事件 id），原来的 `<untrusted source=…>` 不再出现；停止、中断、审批拒绝、`approval({ ttlMs })` 过期拒绝这些由框架写的结果不再包框；`Unknown tool: x` 写成 `Unknown tool: "x"`。
+  - **模型写的 pin 和缺省 untrusted 的记忆索引从 system 角色挪到 user 位置**（带 `<system_note kind="pin">` 外框——记忆索引也是 pin——内层分别是 relayed / untrusted 框）——只有框架和宿主写的话才进 system 角色。真模型验证里 pin 的约束遵守与精确替换都持平或更好。
+  - **审批拒绝带理由时**整条按审批人的话（principal）呈现，措辞不变。
+  - **`recall` / `session_recall` 的表头**会写出被取回的用户消息是谁写的（真实用户写的不变）。
+  - **`core.user_message` / `core.tool_result` 升到 v3**：旧实例读不了新事件，所有共用这套 pg 的实例须同版升级，不能新旧混跑。老会话照常读。
+  - **自定义 `newId` 必须带不可预测的随机熵**（缺省 uuidv7 即可）；你们没传，不受影响。
+  - 你们没装 `branches()` / `handoff()`，分支回报与交接触发消息的形状变化不涉及；`scripts/agent-eval` 里手写的 v1 事件照常读。
 
 ## 不影响你们的（备查）
 

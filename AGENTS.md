@@ -186,7 +186,7 @@ docs/                # 维护者文档（中文），见文档索引
 - **server 两层鉴权**：`principal(request)` 认人，`authorizeSession(...)` 在读写日志之前定能碰哪条会话；**只有字面 `true` 放行，拒绝回 404**（不用 403）。`handler.submit` / `handler.stop` 是进程内 API，不经这两层。
 - **客户端输入两道类型白名单（循环层 `inputDrafts`、server 层 `parseBody` 重建，decisions 同样重建），哪道都不能删**（伪造审批事件曾可绕过审批，踩坑 10）。审批结论只走 `decisions`，只认正在等审批的调用（`assertDecisionsAwaitApproval`）：经 HTTP 必须连同 `resume` 交（宿主给 `secret` 时验签）；进程内 runLoop 收只带结论的、宿主自担；审批人不是会话主人时宿主在 `authorizeSession` 里看 `decisions` 把关。
 - **客户端工具回填有两道 409**：等审批的不许直接回填（`approval_pending`，判定走 core `awaitingOf`）；会话最后一条 run 标记不是普通暂停时不收（`call_not_evaluated`——宿主中止后批里排在后面的调用没走过判定，放宽就能绕过审批）。
-- **trust**：工具结果缺省 untrusted，降级层包 `<untrusted source="tool:<name>">…</untrusted>`；只有 `Tool.resultTrust: "system"` 的成功结果是 system（`skill_read`、`tool_find`）。
+- **trust**：长相只经 core `presentParts` 按信任定，框的后缀取自事件 id（`newId` 须带随机熵）；落盘取各文本段最低一档，工具输出边界截断一次。
 - **越权资源一律当不存在**：未授权会话 404、未被本会话引用的 blob id "不存在"、技能路径越界"不存在"。
 
 ## 存储原则
@@ -236,7 +236,7 @@ pnpm changeset    # 改公开行为就加一条；发布前 pnpm changeset versi
 | `deferredTools` 能力位：实测过的官方端口 vs 其余 | 只对 Anthropic 官方与 DeepSeek 官方 Anthropic 端口（provider 名 + 官方地址）缺省开，中转站由宿主声明；Chat / Responses / pi 版把 `deferLoading` 的工具直接不发 |
 | DeepSeek `reasoning_content`：`deepseek()` vs `openaiChat()` | 前者缺省开方言、每条历史 assistant 字段必在；后者不带 |
 | 阈值兜底口径 vs `targetTokens` | 兜底比"估算 + 固定开销"；`targetTokens` 仍是真实上下文口径，别把开销减进它 |
-| 进程内 `input` vs HTTP `AgentRequestBody.input` | 进程内收草稿数组（可带 system 信任）；HTTP 只收重建过的内容片段与两种草稿——网络边界不能写 system 信任的说明 |
+| 进程内 `input` vs HTTP `AgentRequestBody.input` | 进程内收草稿数组（可带 system 信任）；HTTP 只收重建过的内容片段与两种草稿——网络边界写不进信任 |
 | `pullInput`：进程内 run vs handler 名额 | 只有进程内 run 用宿主回调；handler 名额里的 run 从名额信箱拉；`AgentDefinition` 排除它 |
 | run 结束时未拉走的中途消息 | 进程内宿主须自己再查队列；HTTP 投递随名额丢弃（客户端按时间线判未送达重发）；submit 的续一段或落盘 |
 | 输入校验不合规：起步 `input` / 中途 `pullInput` / `submit` | 起步与 submit 抛 RangeError、一条不写；中途走 `fail()` 落 `core.error(input)`；回调抛错是 fail-open |
@@ -246,6 +246,7 @@ pnpm changeset    # 改公开行为就加一条；发布前 pnpm changeset versi
 | MCP 注解 vs MCP spec | 没写 `destructiveHint` 不当破坏性（缺省 medium），要严用 `override` 或 `approval({ unmatched: "ask" })` |
 | 分支草稿：进程内入口 vs HTTP | 进程内壳字段原样；HTTP 重建成 actor user、principal 信任，分支认不出自己 |
 | 停止通知：用户停的 vs 连带停 / 主会话自停 | 前者不提可唤醒（先问用户）；后两者提（连带停的写"不是故障、`branch_send` 可接着做"） |
+| system 信任：用户位置 vs 工具结果 | 前者进 `<system_note>`，后者不加框 |
 | `recall` vs `session_recall` | 前者只读本会话、恒可读；后者跨会话、先问 `canRead`、直读 BlobStore——别合并；`session_search` 命中一律指向 `session_recall` |
 | runLoop vs TanStack 适配器（13 对：defer、`ctx.batch`、`ToolBatch.events`、入参二次编码、停止、审批可信度、工具表、parentId、续跑校验、运行状态、图片引用、toolCallId、fork） | TanStack 路径受引擎形状约束，多处弱于 runLoop 且刻意不绕；逐对见 adapter-tanstack-ai 盘点「维护警示」，改适配器前必读 |
 
@@ -262,7 +263,7 @@ pnpm changeset    # 改公开行为就加一条；发布前 pnpm changeset versi
 | MCP `optional: true` | 起步 `tools/list` 失败 → 空表 + 告警，run 照跑 |
 | skills 单份 SKILL.md 不合规 | 跳过该份、告警一次 |
 | lazy-tools `groupOf` / `collapsed` 给了未声明的组名 | 按不分组列出 / 忽略该名，各告警一次 |
-| `trustMarkers: false` | 不给 untrusted 内容包标记 |
+| `trustMarkers: false` | 不加信任框（角色降级的外框照加） |
 | `MemoryStore` 没有 `writeIf` | 编辑与单文件改名退回覆盖写，告警一次 |
 | handler `onEvent` 钩子抛错 | 只经 `warn` 报，不影响 run（挂住不返回会让会话永久 409） |
 | handler `onStop` 钩子抛错 | 只经 `warn` 报，不影响停止本身与应答 |
@@ -290,8 +291,8 @@ pnpm changeset    # 改公开行为就加一条；发布前 pnpm changeset versi
 - **投影输出顺序刻意与 seq 不一致**；`resolveSocketContributions` 依次 await 不并发（同名先到者赢）。
 - **阈值兜底摘要不摘被裁消息正文；并入模型写的旧摘要时整条 trust 降为 model**（actor 仍是 system）。
 - **`validateResume` 漏传 `model` 或基础工具表时退回 configHash 整体比对**（更严）；工具摘要别传 beforeModel 改过的本轮工具表。
-- **`toolSpecOf` 刻意单参**；**user_message 的 actor 不等于用户本人**，降级层与脑子模块要区分只看 `provenance.source`。
-- "结果未知"时间缀、起步解析与中止赛跑、asTool 移除前老日志的读法：见 core 盘点「维护警示」。
+- **`toolSpecOf` 刻意单参**；认消息出处只看 `provenance.source`。
+- "结果未知"时间缀、起步与中止赛跑、老日志读法见 core 盘点。
 
 ### 脑子模块（brain）
 
@@ -312,6 +313,7 @@ pnpm changeset    # 改公开行为就加一条；发布前 pnpm changeset versi
 
 ### 降级层（lowering-pi / lowering-fetch）
 
+- **说明只有 system 信任才进 system 角色**，其余走 user、记 lossy。
 - **pi 版 `LoweredRequest.payload` 里的 system_note 是 user 角色，真发出去的才是 system**（在 `onPayload` 改写），照 payload 排查会查错方向。
 - **pi 版说明的内部标记每请求随机一枚**，独立调用进阶导出不传 `mark` 时退回静态标记、可被用户文本伪造。
 - **pi 版 `requestOptions` 整体覆盖不合并**，丢了 `reasoningEffort` 就不开 reasoning。
@@ -372,6 +374,7 @@ pnpm changeset    # 改公开行为就加一条；发布前 pnpm changeset versi
 
 ### 工作方法
 
+- **探针加载即真跑**，查语法只用 `node --check`（踩坑 65）。
 - **变异验证与脚本批量跑测试必须能整组收尸** — 用 spawn 按进程组启动并设超时、超时整组 kill，execSync 给足 `maxBuffer`；跑完 `pgrep -fl vitest` 确认无残留（孤儿 worker 曾吃满 68GB 卡死机器）。
 - **新测试设施先体检再进矩阵**：至少测多连接并发、报错之后能否恢复，并与真服务端对照；没测的写"未测"（踩坑 48）。
 - **行为正确性只能用真模型验，机制正确性才用假模型** — ScriptedLowering 暴露不了模型数不准字数这类缺陷。
@@ -389,7 +392,7 @@ pnpm changeset    # 改公开行为就加一条；发布前 pnpm changeset versi
 - **官方 Anthropic / OpenAI 端点一律走 CF AI Gateway 透传路径**（头 `cf-aig-authorization`，厂商原模型名），REST 路径用网关令牌必 401。
 - **pi-ai 0.85.1 没有 system 角色，`terminated` 是瞬断**。
 - **暗号法探中途 system 会触发 Anthropic `reasoning_extraction` 拒答**，探针用感知式说明。
-- **aireiter 网关的 Claude 端点会改写请求**，只能测顶层 system 与历史中段。
+- **aireiter 网关改写 Claude 请求**；Boss 的中转站忠实透传（体检见 spikes）。
 - **`defer_loading` 的定义取回之前不进缓存前缀、不计费**。
 - **四运行时矩阵：库代码一行不改，差异全在宿主配置**（踩坑 32～35）。
 

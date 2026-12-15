@@ -207,13 +207,15 @@
 
 ---
 
-## reins 主动告知：下一版的两件破坏性改动（2026-12-15，已实施、待发布）
+## reins 主动告知：下一版的三件破坏性改动（2026-12-15，已实施、待发布）
 
 > 下一版还会再收几项改动，发布时间待定，发布时补上版本号。你们还没接 reins，提前告知是为了接入时直接按新名字、新接法写。
 
 **1. `forks()` 改名 `branches()`。** 分支现在既可以是带着此刻认知的分身，也可以是按类定义的全新 agent，名字按含义改了：`forks({ dispatch })` → `branches({ dispatch })`，`fork_send` → `branch_send`，`ForkDispatch.forkToolCallId` → `BranchDispatch.startToolCallId`，`forkTaskOf` / `forkMessagesOf` → `branchTaskOf` / `branchMessagesOf`，`FORK_*_SOURCE` → `BRANCH_*_SOURCE`（存进日志的值不变，老会话里的 `fork_send` 照样认得）。升级前让会话停稳：新版本续跑时还挂着的 `fork_send` 调用会以"没执行"收尾。同版新增：`kinds` 给出 `delegate({ task, to })`（派一个只看到任务的全新 agent，`dispatch` 拿到 `agentKind`），`stop` 给出 `branch_stop`（主会话停自己开的分支），停止记录"谁停的"（`stoppedBy`），用户停的分支回报会写明"不是故障、用户意图可能变了"。整套接法见 brain README "Branches"。
 
 **2. 移除同步子代理 `asTool`。** 你们在建议 2 里想用它做的事——把一件边界清楚的子任务交给从空白上下文开始的子代理——改用 `delegate`：在 `kinds` 里定义这一类（一句话说明它带了什么、看不到什么），模型调 `delegate({ task, to })`，子代理在自己的会话里异步跑，做完把结论投回主会话。和 `asTool` 的区别：主会话不卡在调用上，用户随时能插话；子代理的审批直接交给人，主会话不经手；子代理用自己的预算，要总账在你们那边汇总各会话的 `budget_usage`。建议 2 为 `asTool` 做的叫醒口径随之作废；升级前写下的老会话照样读得出，在等子代理的老暂停 `submit` 叫不醒，用户发新消息或停止即可收尾。离线脚本里要同步问个专家，agent README "Delegating work" 有一段手写写法。
+
+**3. 可信通道：模型看到的每段话标明是谁说的。** 框架的话、模型转述的话、外部数据三者长相可辨，外部内容逃不出自己的框。与你们接入相关的几处：分支回报拆成"框架通知（system）+ 分支原话（untrusted）"，没有原话的回报整条是 system——宿主要认分支回报请按 `provenance.source === "fork.reply"`，别按 `trust === "untrusted"`；分支收到的任务与 `branch_send` 追加的消息是"开场白（system）+ 模型写的正文"、事件 trust model，分支里看到的是转述框而不是裸的用户消息；`handler.submit` 投进来的草稿可以给文本片段标 `trust`（比如框架说明段标 system、外部原文随事件 untrusted），库只整理不截断，经 HTTP 来的片段则带不进；进程内写的 actor host、trust system 的用户消息在模型眼里是 `<system_note>` 框，要以用户口吻说话请用 actor user 或 trust principal；自己写 handoff 意图时复用别人的消息要传 `triggerEventId`（brain `lastVisibleUserMessage` 给得出），否则那句话按宿主的话呈现；自定义 `newId` 必须带不可预测的随机熵。`core.user_message` / `core.tool_result` 升到 v3，新旧实例不能混跑同一存储。
 
 ---
 

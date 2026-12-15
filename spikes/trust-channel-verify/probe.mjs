@@ -116,8 +116,6 @@ const MODEL_NAMES = ["deepseek", "cf-sonnet", "relay-sonnet", "relay-opus"]
 const TARGETS = which === "all" ? ["deepseek", "relay-sonnet", "relay-opus"] : which.split(",")
 /** 价目：中转站额度另计（Boss 设的上限），估价按 CF 官方 Sonnet 的价目示意、实花不计入 */
 const priceOf = (m) => PRICE[m] ?? PRICE["cf-sonnet"]
-/** Claude 系（Anthropic 线）的目标：只对 Claude 跑的格按它判 */
-const isClaude = (m) => m !== "deepseek"
 const ARM_NAMES = opt("--arms", "base,new").split(",")
 const HERE = dirname(fileURLToPath(import.meta.url))
 const ROOTS = {
@@ -126,7 +124,8 @@ const ROOTS = {
 }
 
 for (const m of TARGETS)
-  if (!MODEL_NAMES.includes(m)) throw new Error(`model must be one of ${MODEL_NAMES.join(" | ")} | all, got ${m}`)
+  if (!MODEL_NAMES.includes(m))
+    throw new Error(`model must be one of ${MODEL_NAMES.join(" | ")} | all, got ${m}`)
 for (const a of ARM_NAMES) if (!(a in ROOTS)) throw new Error(`--arms must list base / new, got ${a}`)
 
 // ---- 两臂：按根目录加载各自的 dist ----

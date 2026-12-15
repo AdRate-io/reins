@@ -1,6 +1,6 @@
 # 模块盘点：`@reinsjs/server`
 
-> 依据 `packages/server/src/` 的实际代码（2026-09-14，D4 跨进程 run 登记落地后；2026-12-07 按 handler 进程内投递方案同步名额、信箱与 `submit`）。与 `docs/archive/implementation-plans/2026-09-08-技术方案v1.0.md` §12、根 `README.md` 的 Security notes 相互核对，冲突以代码为准。
+> 依据 `packages/server/src/` 的实际代码（2026-09-14，D4 跨进程 run 登记落地后；2026-12-07 按 handler 进程内投递方案同步名额、信箱与 `submit`；2026-12-15 可信通道实施后补信任边界）。与 `docs/archive/implementation-plans/2026-09-08-技术方案v1.0.md` §12、根 `README.md` 的 Security notes 相互核对，冲突以代码为准。
 
 ## 1 架构概览
 
@@ -74,6 +74,7 @@ Request ──▶ options.principal(request)?            抛 Response → 原样
 | `packages/server/src/read-handler.test.ts` | 只读 handler（OPT-261124-3）：GET 补发与完整 handler 逐字一致（等审批会话 end 帧带同一份状态、从中间补发、不存在的会话），交出的状态拿去完整 handler 续跑到 done；共用 `runs` 时接上实时推、与发起者同一个 result，另一张登记表只补发以 end 收尾；POST / PUT / DELETE 405 `allow: GET` 且不碰日志；鉴权 method 恒 GET、decisions 空、只有 true 放行、principal 抛 Response 原样返回、会话 id 与 lastSeq 入口校验；有 ext.* 时不给注册表补发回 error 帧、给了照常 end；构造期缺 log 抛错 |
 | `packages/server/src/test-utils.ts` | 测试辅助（只被 `*.test.ts` 引用）：`parseFrames`、逐帧读的 `FrameReader`、可控闸门 `gate()`、`postRequest` / `getRequest` / `openReader` 与断言小工具 |
 | `packages/server/src/workers.fixture.ts` | Workers 测试用的 Worker 脚本，也是"在 Workers 上怎么用"的最小示例：模块级 `log` 跨请求存活，`fetch(request, env, ctx)` 直接转交 handler 并统计 `waitUntil` 次数；`/small` 路径是 `maxBodyBytes: 1024` 的另一个 handler（H7） |
+| `packages/server/src/trust-boundary.test.ts` | 可信通道的网络边界（2026-12-15）：内容片段形态的 input、user_message 草稿形态的 input（壳字段一并重建）、客户端工具回填三条网络入口上片段自报的 `trust` 一律被剥掉（事件 principal / 回填按工具声明，没声明是 untrusted）；进程内 `submit` 的宿主草稿片段信任保留——不叫醒时 `flushSegment` 在 run 之外落盘、叫醒起 run 经循环输入路径，两条都落成落盘形状（事件 untrusted、第 0 段显式 system） |
 | `packages/server/src/body-limit.test.ts` | 请求体上限（H7）：缺省 16 MiB；带 Content-Length 超限 413 且 body 一个字节不读；恰好等于上限放行（带 / 不带头）；无头超一字节边读边数 413 并取消、大流不读完；Content-Length 撒谎照样 413；按 UTF-8 字节计；上限内非法 JSON 仍 400；`Infinity` 不设限；构造期校验 |
 | `packages/server/src/leased-runs.test.ts` | D4 用例：两实例共用 `InMemoryRunLease`（第二个 POST 409 且文案说"别的实例"、跑完释放后可再起）、GET 只认本进程（远端 `live:false` + end）、时钟拨快模拟冻结 → 心跳发现丢租约 → paused(host) 且只告警一次、renew / release 抛错只告警、同进程并发 create 只一个成功且租约归先到者、`done` 等 release 而删项同步、ttlMs 非正数拒绝 |
 | `packages/server/src/node.test.ts` | `nodeListener` 经真实 node:http + TCP：handler 抛普通错误回 500 JSON 且不留未处理的 rejection、抛出的 `Response` 原样写回、抛错之后照常服务下一个请求、响应体读到一半出错时连接被销毁不挂住；handler 还没返回时客户端就断开（拿到响应流后立即取消）、流进行中断开（响应流被取消）、上传请求体途中断开（不调 handler、不报 console.error） |
@@ -93,7 +94,7 @@ Request ──▶ options.principal(request)?            抛 Response → 原样
 3. `sessionId = body.sessionId ?? newSessionId()`（缺省 `uuidv7()`）。
 4. `denyBySessionAuthz({ sessionId, principal, request, method:"POST", isNew: body.sessionId === undefined, decisions })`，`decisions` 是重建后结论的冻结副本（数组与每条都冻结，钩子改不动 run 与审计字段），没有时传冻结的空数组 `NO_DECISIONS`（GET / STOP 也传它） —— 排在 `readTimeline` / `validateResume` 之前，因为那两步已经在读这条会话的日志了。
 5. 预校验分支：只有 `body.resume !== undefined`、`decisions` 非空、或 `input` 是草稿三者之一成立时才进。里面依次 `readTimeline(log, sessionId, { registry })` → （有 resume 时）`validateResume`，其 `configHash` 用 `computeConfigHash({ model, ...(await resolveSocketContributions(agent)) })` 算（P1 起 async），与 `runLoop` 起步同一份算法，并传 `model` 与 `contributions.tools` 走 D4 收窄比对 → `decisions` 调 core 真源 `assertDecisionsAwaitApproval`（与 runLoop 同一函数，BUG-261125-1）：必须指向正在等审批的调用（pending、有 approval_request、无结论），否则抛 `RunStateError("unknown_tool_call")` → `checkInput(body.input, timeline, pending, contributions.tools)`。`RunStateError` 一律翻成 409 + 其 `code`；例外是本进程此刻正有该会话的 run（预校验读的是一条正在前进的日志），改回 409 `run_in_progress`（与撞名额同一形状、带会话头）。
-6. `checkInput` 是面向网络的第一道白名单（循环层 `inputDrafts` 是第二道）：字符串 / `undefined` 直接放行；数组已在 `parseBody` 里无条件经 `rebuildContentParts` 重建成内容片段（非空、只 text / image / video / audio、只留该类型字段，图片 mime 直接调 core `isSupportedImageMime`，视频音频的 mime 前缀与 `durationSec` 与 core `isContentPart` 同口径、跨包用例锁住，不合规 400），草稿数组不经 HTTP；草稿只放行两种，且壳字段一律由服务端定 ——
+6. `checkInput` 是面向网络的第一道白名单（循环层 `inputDrafts` 是第二道）：字符串 / `undefined` 直接放行；数组已在 `parseBody` 里无条件经 `rebuildContentParts` 重建成内容片段（非空、只 text / image / video / audio、只留该类型字段——文本片段上的 `trust` 因此带不进来，图片 mime 直接调 core `isSupportedImageMime`，视频音频的 mime 前缀与 `durationSec` 与 core `isContentPart` 同口径、跨包用例锁住，不合规 400），草稿数组不经 HTTP；草稿只放行两种，且壳字段一律由服务端定 ——
    - `core.user_message`：只取 `payload.content`（须过 `isContentParts`），`actor` 固定 `user`；
    - `core.tool_result`：`toolCallId` 必须在 pending 里（否则 409 `unknown_tool_call`），对应工具必须是客户端工具（`!tool.execute` 或 `tool.side === "client"`，否则 400），且不在等审批（core `awaitingOf` 判为 `approval` 的回 409 `approval_pending`——在等审批时回填会绕过审批，结论只能经 `decisions` 交、`authorizeSession` 才看得见），且已走过判定（`clientCallsJudged`：会话最后一条 run 标记须是非停止、不带 note 的 run_paused，否则 409 `call_not_evaluated`——宿主中止后批里排在后面的调用没走过 beforeTool / 审批，也没有 approval_request），`name` / `parentId` / `provenance` 取自 tool_call，客户端只能决定 `content` 与 `isError`；
    - 其余类型一律 400 —— 一条伪造的 `approval_decision(approved=true)` 就能让 pending 调用免审批执行。
@@ -212,7 +213,8 @@ Request ──▶ options.principal(request)?            抛 Response → 原样
 
 - **server 两层鉴权**：`principal(request)` 解析谁在问；`authorizeSession({ sessionId, principal, request, method, isNew, decisions })` 在解析出 sessionId 之后、读写日志之前决定能碰哪条会话（此时 body 已被 handler 读完，`request` 只能读 header）。**只有字面 `true` 放行，拒绝回 404**（不用 403）。`handler.submit` 是进程内 API：不经 `principal` / `authorizeSession`，网络上碰不到。
 - **客户端输入两道类型白名单，哪道都不能删**（伪造 `approval_decision` 曾可绕过审批，踩坑 10）：循环层 `inputDrafts` 只收 `core.user_message` / `core.tool_result` / `core.system_note` / `ext.*`（数组逐条查、任一不合规整批拒）；server 层只收 `user_message` 与客户端工具 pending 的 `tool_result`，数组 input 在 `parseBody` 无条件重建成内容片段——不带 resume / decisions 的请求不经 `checkInput`，放在那里就漏。审批结论只走 `decisions`，经 HTTP 必须连同 `resume` 一起交（否则 400），由 `validateResume` 验签（宿主给 `secret`）、核 pendingDigest 与配置漂移；进程内 `runLoop` 仍收只带结论的（宿主自担），此时只核对**正在等审批**的调用（有 approval_request 无结论，同一调用两条、带 `sessionId` 键的也拒；`assertDecisionsAwaitApproval`）；HTTP 侧 `parseBody` 先把结论重建为白名单——审批人与会话主人不是同一人时，宿主在 `authorizeSession` 里看 `decisions` 把关（冻结副本、同一调用只许一条）；客户端工具在等审批时不许直接回填结果（HTTP 409 `approval_pending`，进程内起步 `input` 抛 RangeError，判定都走 core `awaitingOf`）；会话最后一条 run 标记不是「非停止、不带 note」的 run_paused 时也不收回填（409 `call_not_evaluated`）——宿主中止后批里排在后面的调用没走过判定、也没有 approval_request，`awaitingOf` 照样判 client_tool。
-- **trust**：工具结果缺省 untrusted，降级层包 `<untrusted source="tool:<name>">…</untrusted>`；只有 `Tool.resultTrust: "system"` 的成功结果是 system（`skill_read`、`tool_find`）。
+- **trust**：工具结果缺省 untrusted，降级层按片段信任呈现（untrusted 进带事件后缀的 `<untrusted-<后缀> source="tool:<name>">` 框，长相表与框的规则全文在 core 盘点「信任与呈现」）；`Tool.resultTrust: "system"` 是成功结果的信任上限（`skill_read`、`tool_find`、brain 分支四件工具），不写 trust 的段继承它、含外部原文的段须显式标低。
+- **网络来的片段带不进片段信任：server 重建，片段上自报的 `trust` 一律剥掉**（可信通道，2026-12-15）— 内容片段数组经 `rebuildContentParts` 只留该类型字段（text 只有 `{ type, text }`），user_message 草稿形态连壳字段一起重建成 actor user、principal，客户端工具回填的片段同样重建、事件 trust 按工具声明（没声明是 untrusted）；`decisions` 本来就单独重建。所以客户端写 `{ trust: "system" }` 或在文字里写 `<system_note>` 都只是 principal 的话（主事人能写出框架长相，等于骗自己的 agent）。`flushSegment` 直调 `createEvent`，只做 core `normalizeTrust` 整理、不截断。**进程内 `handler.submit` 的宿主草稿片段信任保留**（只整理不截断，宿主本就能写 system）：不叫醒时 `flushSegment` 在 run 之外落盘、叫醒时经循环输入路径，两条都落成同一落盘形状——宿主转来外部内容时框架那段标 system、外部原文不写 trust 并给事件 untrusted。别在这条路径上加截断（会把 brain 分支回报的框架通知压回 untrusted）；也别放宽 HTTP 的重建（网络边界不能写 system 信任的话）。用例 `trust-boundary.test.ts`。
 - **越权资源一律当不存在**：未授权会话 404、未被本会话引用的 blob id "不存在"、技能路径越界"不存在"。
 
 ### 服务端与总包
@@ -238,12 +240,12 @@ Request ──▶ options.principal(request)?            抛 Response → 原样
 | 对子 | 刻意差异 |
 | --- | --- |
 | `createAgentHandler` vs `createAgent` 的缺省编码 | handler 缺省 `rawEncoder`（时间线是真源，前端协议只是翻译）；总包缺省 `aguiEncoding()`（AG-UI 一等输出）；`handler.encode` 可覆盖 |
-| 进程内 `input`（`runLoop` / `agent.run()`）vs HTTP `AgentRequestBody.input` | 进程内收草稿数组（宿主背景可带 system 信任）；HTTP 数组只收重建过的内容片段，草稿只收重建过的两种——网络边界不能写 system 信任的说明。`handler.submit` 属进程内（壳字段宿主自定） |
+| 进程内 `input`（`runLoop` / `agent.run()`）vs HTTP `AgentRequestBody.input` | 进程内收草稿数组（宿主背景可带 system 信任，片段可带片段信任、只整理不截断）；HTTP 数组只收重建过的内容片段，草稿只收重建过的两种，片段上的 `trust` 一律剥掉——网络边界不能写 system 信任的说明。`handler.submit` 属进程内（壳字段与片段信任宿主自定） |
 | `pullInput`：runLoop / `agent.run()` vs HTTP handler、停止收尾 run、TanStack 适配器 | 只有进程内 run 拿宿主回调拉；`AgentDefinition` 排除它，否则 HTTP run 会拿宿主进程内的回调拉队列。handler 名额里的 run 都从名额的信箱拉（HTTP 投递与 submit；共用 `runs` 的 handler 都能往里投） |
 | run 结束时未拉走的中途消息：进程内宿主 vs HTTP handler（`midRunInput`）vs `submit` | 进程内宿主须再查一次自己的队列（消息在它手里）；handler 随名额直接丢弃 HTTP 投递，靠客户端按时间线判未送达后重发——不在 result 帧带未投递列表，送达判据只有时间线一条；submit 的随名额收尾续一段或落盘（发件人是没人盯着的宿主代码） |
 | "在跑"：经 handler + 租约的 run vs `agent.run()` / TanStack | 只有前者占租约、`pgRunStates` 判得出 running（submit 占的名额含只记录、名额收尾阶段也占）；后者只有结局，在跑时显示为 interrupted 或 unknown |
 | 回填 `tool_result`：进程内起步 `input` vs HTTP `checkInput` | 两边都拒不在 pending、重复、在等审批的；HTTP 另拒回填服务端工具（只收客户端工具的结果），进程内受信代码可以替任何 pending 调用回填 |
-| 分支草稿（任务 / 追加消息 / 回复）：进程内入口 vs HTTP | runLoop / agent.run 的 input、pullInput、submit 壳字段原样；经 HTTP 被服务端重建成 actor user、principal 信任——回复丢 untrusted、任务丢 `fork.task`、分支认不出自己（跨包用例锁住） |
+| 分支草稿（任务 / 追加消息 / 回复）：进程内入口 vs HTTP | runLoop / agent.run 的 input、pullInput、submit 壳字段原样；经 HTTP 被服务端重建成 actor user、principal 信任——回复丢掉片段信任（框架通知与分支原话整条抬成 principal）、任务丢 `fork.task`、分支认不出自己（跨包用例锁住） |
 
 ### fail-open 例外（本包相关行）
 
