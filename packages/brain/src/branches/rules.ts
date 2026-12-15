@@ -94,13 +94,8 @@ export const BRANCH_STORAGE_TEXT = "Could not start the branch: storage error."
 export const branchDispatchFailedText = (msg: string): string => `The host could not start the branch: ${msg}`
 export const branchNoSuchText = (id: string): string => `No branch "${id}" started from this session.`
 /**
- * 用户停掉的分支投回主会话的开头（OPT-261214-1）。只给感知、不加规则：说清是用户的决定、不是故障、用户的意图可能已经变了，
- * 要不要接着做由主会话模型自己判断——第三句讲的是背景（为什么该先对齐），不是"先问用户"的指令。
- * 真模型（2026-12-14，spikes/forks-live S1 格）：只写"被停了"时主会话 0/10 先问用户、多半自己把活接着做完；
- * 写"被用户停了"时 5～8/10；再加"不是故障、是用户选择停的"后两族各 10/10。
- * 2026-12-15（spikes/delegation-live R1 格）：工具多了（branch_stop、delegate）、用户目标还在的现场里，只有前两句时
- * DeepSeek 掉到约三分之二（33/50，失败全是自己把分支的活读一遍）；补上意图那句后 DeepSeek 20/20、Sonnet 5.5 10/10，
- * 且多数回答先问"是不想做了还是换个方式"，而不只是问用哪种方式接着做。改字前先复跑 R1
+ * 用户停掉的分支投回主会话的开头：只给感知、不加规则，说清三件事——是用户决定、不是故障、用户意图可能已变。
+ * 第三句讲背景而非下禁令，模型才会先核对意图（而不是在目标仍在时自己动手、或只机械追问方式）；改字前先用 spikes/delegation-live 复跑
  */
 export const branchStoppedByUserText = (id: string): string =>
   `[Branch "${id}" was stopped by the user before finishing. It did not fail; the user chose to stop it. The user's intent may have changed; confirm it with the user before continuing.]`
@@ -119,7 +114,6 @@ export const BRANCH_STOP_NOTE_MAX = 500
 export const DEFAULT_BRANCH_STOP_WAIT_MS = 10000
 export const MAX_BRANCH_STOP_WAIT_MS = 60000
 
-/** 已验（spikes/delegation-live，工具名替换；R3 复核） */
 export const BRANCH_STOP_TOOL_DESCRIPTION =
   "Stop a branch you started that is no longer needed. Its run is aborted right away; anything it already did stays done."
 
@@ -137,7 +131,7 @@ export const BRANCH_STOP_INPUT_SCHEMA = {
   additionalProperties: false,
 } as const
 
-/** 给了 stop 时追加在规则段后。实验版带的"可唤醒"半句刻意删掉（用户停的分支要先问用户），R2 复跑 */
+/** 给了 stop 时追加在规则段后。刻意不写"可唤醒"（用户停的分支要先问用户） */
 export const BRANCH_STOP_RULE = `${BRANCH_STOP_TOOL_NAME} stops a branch you started that is no longer needed; anything it already did stays done.`
 
 export const BRANCH_STOP_FROM_BRANCH_TEXT =
@@ -145,7 +139,7 @@ export const BRANCH_STOP_FROM_BRANCH_TEXT =
 export const branchStopFailedText = (msg: string): string => `The host could not stop the branch: ${msg}`
 export const branchStopBusyText = (id: string): string =>
   `Could not stop branch "${id}": it is running elsewhere or is unavailable right now. Try again later.`
-/** 主人格自停、停稳了（已验） */
+/** 主人格自停、停稳了 */
 export const branchStoppedText = (id: string): string =>
   `Stopped branch "${id}". Anything it already did stays done; ${BRANCH_SEND_TOOL_NAME} wakes it again if you change your mind.`
 /** 等不到停稳（计时器先到、或读不出结局）：分支跑完当前一步才停 */
@@ -158,12 +152,12 @@ export const branchAlreadyFinishedText = (id: string): string =>
 /** 之前就停了（本次是空操作）：接在对应来源的停止通知正文之后 */
 export const NOTHING_MORE_TO_STOP = "Nothing more to stop."
 
-/** 主人格经 branch_stop 停下的分支：只出现在 afterLate 补投里（已验） */
+/** 主人格经 branch_stop 停下的分支：只出现在 afterLate 补投里 */
 export const branchStoppedByParentText = (id: string): string =>
   `[Branch "${id}" was stopped at your request (${BRANCH_STOP_TOOL_NAME}) before finishing.]`
 /**
- * 随主会话一起停下的分支（连带停，已验）。DeepSeek 读到"用户选择停的"时"继续吧"只 1/10 接着做，这句 10/10；
- * "能唤醒它接着做"写在这里（决策那一刻）两族 10/10 用 branch_send 接原分支，只写进工具说明只有 5～7/10。改字前先复跑
+ * 随主会话一起停下的分支（连带停）：写明"随主会话一起停"且把"可唤醒续跑"放在通知当下，
+ * 模型才会用 branch_send 接原分支，而不是重派或误以为用户单停；改字前先用 spikes/delegation-live 复跑
  */
 export const branchStoppedWithSessionText = (id: string): string =>
   `[Branch "${id}" was stopped together with this session when the user stopped the session. It did not fail. ${BRANCH_SEND_TOOL_NAME} wakes it to continue from where it stopped.]`
@@ -176,7 +170,6 @@ export const KIND_NAME_RE = /^[a-z][a-z0-9_-]{0,31}$/
 export const MAX_KINDS = 8
 export const KIND_DESCRIPTION_MAX = 500
 
-/** 已验（工具名替换，R3 复核） */
 export const DELEGATE_TOOL_DESCRIPTION =
   "Hand one task to a fresh agent of the given kind; it cannot see this conversation. Its final reply comes back later as a new message."
 
@@ -196,7 +189,7 @@ export const delegateInputSchema = (kinds: readonly string[]) =>
     additionalProperties: false,
   }) as const
 
-/** 给了 kinds 时追加在规则段后（已验，工具名替换）：名册只写每类带了什么，不写规则 */
+/** 给了 kinds 时追加在规则段后：名册只写每类带了什么（给感知，不写规则） */
 export const delegateRule = (kinds: Readonly<Record<string, string>>): string =>
   `${DELEGATE_TOOL_NAME} hands one task to a fresh agent of one of the kinds below instead of a copy of you. It cannot see this conversation, only the task you write. Its final reply arrives later as a new message, and ${BRANCH_SEND_TOOL_NAME} adds instructions to it too. Kinds:\n${Object.entries(
     kinds,
@@ -204,14 +197,13 @@ export const delegateRule = (kinds: Readonly<Record<string, string>>): string =>
     .map(([name, description]) => `- ${name}: ${description}`)
     .join("\n")}`
 
-/** 子代理分支任务消息的开头（正文 = 开头 + 空行 + 任务）。未经真模型验（§6 R4） */
+/** 子代理分支任务消息的开头（正文 = 开头 + 空行 + 任务） */
 export const DELEGATE_TASK_OPENING =
   "[Task delegated to you by another session. You cannot see that session's conversation; everything you have is this task. Your final reply is returned to it verbatim, so put everything it needs in it. If you need something, ask in your final reply; it can send you more messages. You cannot fork or delegate from here.]"
 
 export const DELEGATE_NESTED_TEXT =
   "Branches cannot delegate. Put what needs another agent into your final reply."
 export const DELEGATE_UNSUPPORTED_TEXT = `${DELEGATE_TOOL_NAME} is not available on this host path.`
-/** 已验 */
 export const delegatedText = (kind: string, id: string): string =>
   `Delegated to a ${kind} agent as branch "${id}". It works in parallel; do not wait for it. Its final reply will arrive here as a new message.`
 
@@ -221,9 +213,7 @@ export const delegatedText = (kind: string, id: string): string =>
 export const BRANCH_APPROVAL_COMMENT_SOURCE = "fork.approval_comment"
 /** 审批意见正文截断长度 */
 export const APPROVAL_COMMENT_MAX = 2000
-/**
- * 审批意见通知（拒绝那句已验，批准同构未验）。"分支已收到并在处理"必须在：不写时 20/20 再转告分支（重复处理），写了 0/20
- */
+/** 审批意见通知："分支已收到并在处理"不能删，否则主会话会重复转告分支 */
 export const approvalCommentText = (
   who: string,
   approved: boolean,
