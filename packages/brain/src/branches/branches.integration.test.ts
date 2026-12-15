@@ -4,6 +4,8 @@
  * branchReplyDraft 作为主会话下一 run 的 input → 主会话看到 untrusted 的回复；branch_send 往返；分支 handoff 的回复形状。
  */
 import {
+  type ContentPart,
+  type CoreEventOf,
   type Event,
   type EventDraft,
   InMemoryEventLog,
@@ -12,13 +14,21 @@ import {
   RunStop,
   runLoop,
   type ToRequestInput,
+  textOfParts,
 } from "@reinsjs/core"
 import { callTool, ScriptedLowering, type ScriptedTurn, say } from "@reinsjs/core/testing"
 import { describe, expect, it } from "vitest"
 import { handoff } from "../handoff/index.js"
 import { type BranchDispatch, branches } from "./branches.js"
 import { branchReplyDraft, branchReplyOf } from "./reply.js"
-import { BRANCH_REPLY_SOURCE, BRANCH_SEND_TOOL_NAME, FORK_NESTED_TEXT, FORK_TOOL_NAME } from "./rules.js"
+import {
+  BRANCH_MESSAGE_OPENING,
+  BRANCH_REPLY_SOURCE,
+  BRANCH_SEND_TOOL_NAME,
+  FORK_NESTED_TEXT,
+  FORK_TOOL_NAME,
+} from "./rules.js"
+import { bodyAfterOpening } from "./task.js"
 
 const MODEL = { provider: "scripted", id: "scripted" }
 const MAIN = "main"
@@ -49,8 +59,8 @@ function bySession(scripts: Record<string, (turn: number, input: ToRequestInput)
   })
 }
 
-const textOf = (e: Event) =>
-  ((e.payload as { content?: { text?: string }[] }).content ?? []).map((p) => p.text ?? "").join("")
+/** 多段按 core `textOfParts` 拼（段间换行） */
+const textOf = (e: Event) => textOfParts((e.payload as { content?: ContentPart[] }).content ?? [])
 
 /** 宿主：进程内串行队列；分支收尾即把回复交给主会话的下一个 run */
 function host(lowering: ScriptedLowering, extra: Partial<LoopConfig> = {}) {
@@ -120,7 +130,12 @@ describe("branches 全链集成", () => {
       trust: "untrusted",
       provenance: { source: BRANCH_REPLY_SOURCE },
     })
-    expect(textOf(reply)).toBe(`[Reply from branch "${MAIN}/fork/f1"]\nsummary: A, B`)
+    // 框架通知一段（system）+ 分支原话一段（随事件 untrusted）
+    expect((reply as CoreEventOf<"core.user_message">).payload.content).toEqual([
+      { type: "text", text: `Reply from branch "${MAIN}/fork/f1":`, trust: "system" },
+      { type: "text", text: "summary: A, B" },
+    ])
+    expect(textOf(reply)).toBe(`Reply from branch "${MAIN}/fork/f1":\nsummary: A, B`)
   })
 
   it("branch_send 往返：分支提问 → 主会话 branch_send 作答 → 分支接着完成", async () => {
@@ -137,19 +152,20 @@ describe("branches 全链集成", () => {
       [b]: (turn, input) => {
         if (turn === 0) return { drafts: [say("Which quarter?")] }
         const last = input.events.at(-1) as Event
-        return { drafts: [say(`report using: ${textOf(last).split("\n\n")[1]}`)] }
+        const content = (last.payload as { content?: unknown }).content
+        return { drafts: [say(`report using: ${bodyAfterOpening(content, BRANCH_MESSAGE_OPENING)}`)] }
       },
     })
     const { def, replies, flush } = host(lowering)
     await drain(runLoop({ ...def, sessionId: MAIN, input: "go" }))
     await flush()
     expect(replies.map((r) => textOf(r as unknown as Event))).toEqual([
-      `[Reply from branch "${b}"]\nWhich quarter?`,
+      `Reply from branch "${b}":\nWhich quarter?`,
     ])
     await drain(runLoop({ ...def, sessionId: MAIN, input: replies.splice(0) }))
     await flush()
     expect(replies.map((r) => textOf(r as unknown as Event))).toEqual([
-      `[Reply from branch "${b}"]\nreport using: use Q3 numbers`,
+      `Reply from branch "${b}":\nreport using: use Q3 numbers`,
     ])
   })
 
@@ -174,7 +190,7 @@ describe("branches 全链集成", () => {
     expect(reply).toMatchObject({ status: "handoff", text: "" })
     if (reply.status !== "handoff") return
     expect(textOf(replies[0] as unknown as Event)).toBe(
-      `[Branch "${b}" handed off to session "${reply.toSessionId}".]`,
+      `Branch "${b}" handed off to session "${reply.toSessionId}".`,
     )
   })
 

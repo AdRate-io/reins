@@ -99,9 +99,11 @@ export interface Tool<TInput = unknown> {
    */
   replayable?: boolean
   /**
-   * 这个工具**成功**结果事件（tool_result）的 trust；缺省 `DEFAULT_TRUST.tool`（untrusted：翻译给模型时包 `<untrusted>` 标记）。
-   * 只有输出等同宿主配置的工具才声明 `"system"`——如 brain 的 `skill_read`（技能是宿主写的说明书，视同系统提示）。
+   * 这个工具**成功**结果的信任资格；缺省 `DEFAULT_TRUST.tool`（untrusted：翻译给模型时进带后缀的 untrusted 框）。**只对成功结果生效**。
+   * 只有输出等同宿主配置或框架事实的工具才声明 `"system"`——如 brain 的 `skill_read`（技能是宿主写的说明书）、分支四件工具。
    * 刻意只开 system / untrusted 两档：principal 是用户本人的权威、model 是模型自己的话，工具输出冒充哪一个都不对。
+   * 它是**上限**不是标签（可信通道）：输出片段在边界按它截断（`settleToolOutput`），不写 `trust` 的段继承上限——
+   * 声明 system 的工具凡含外部原文的段必须显式标 `trust: "untrusted"`，事件 trust 自动落到最低一档。
    * 落法只有一份纯函数 `toolResultTrust(tool, isError)`：循环（执行结果、宿主回填的客户端工具结果）与 TanStack 适配器
    * （afterToolCall、toolPhaseComplete）都调它；isError 结果、未知工具、入参不合法、执行抛错一律缺省。
    */
@@ -333,7 +335,11 @@ export interface Socket {
     call: ToolCallEvent,
     tool: Tool | undefined,
   ): MaybePromise<BeforeToolDecision | undefined>
-  /** 返回新草稿即替换（如外溢后的指引），结果此时尚未 append */
+  /**
+   * 返回新草稿即替换（如外溢后的指引），结果此时尚未 append。拿到的已是片段信任的落盘形状（事件 trust 是最低一档、
+   * 标高的段显式带 `trust`）。**改写契约**：拼接或改写文字时新建 `{ type: "text", text }`，不要展开某个标高片段来装拼出的文字
+   * （否则低信任文字会继承它的 `trust`）；落盘前 `createEvent` 会按最终内容重算事件 trust，追加低信任段自动生效
+   */
   afterTool?(
     ctx: TurnContext,
     call: ToolCallEvent,
@@ -506,7 +512,11 @@ export interface LoopConfig {
    * 关掉只是不出说明；每次 run 起步那条模型不可见的 `core.tools_bound` 快照照样记，回放与 eval 靠它知道当时有哪些工具。
    */
   announceToolChanges?: boolean
-  /** 测试注入：时间与 id 工厂 */
+  /** 测试注入：时间工厂 */
   now?: () => number
+  /**
+   * 事件 id 工厂（缺省 uuidv7，74 位随机）。**安全契约**：生产环境的 id 必须带不可预测的随机熵——信任框的后缀由事件 id 算出
+   * （core `frameSuffixOf`），外部内容猜得到 id 就能写出本框的闭合标签逃出框外。确定性 id 只用于测试
+   */
   newId?: (at: number) => string
 }

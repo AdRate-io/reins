@@ -108,12 +108,12 @@ export function partAsText(p: ReinsPart): string {
 }
 
 /**
- * reins → TanStack 的消息正文：只有文本 / 工具引用时给单个字符串（多段以空行连接，这是 TanStack 消息的自然形态），
- * 含任何媒体（图片 / 视频 / 音频）时给片段数组。
+ * reins → TanStack 的消息正文：只有文本 / 工具引用时给单个字符串（段间 `"\n"`，与 core `textOfParts` 和降级层工具结果同一口径——
+ * 信任框各自成段，拼接口径不一会让同一事件在两条路径上长得不一样），含任何媒体（图片 / 视频 / 音频）时给片段数组。
  */
 export function toTanstackContent(parts: readonly ReinsPart[]): string | TanstackPart[] {
   if (parts.every((p) => p.type === "text" || p.type === "tool_reference"))
-    return parts.map(partAsText).join("\n\n")
+    return parts.map(partAsText).join("\n")
   return toTanstackParts(parts)
 }
 

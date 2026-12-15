@@ -7,6 +7,7 @@ import {
   createCoreEvent,
   createCoreRegistry,
   type Event,
+  frameSuffixOf,
 } from "@reinsjs/core"
 import { describe, expect, it } from "vitest"
 import { capabilitiesOf } from "../capabilities.js"
@@ -74,6 +75,10 @@ function encode(
   })
 }
 const roles = (messages: ChatMessage[]) => messages.map((m) => m.role)
+/** 某事件 untrusted 框的开闭标签（后缀取自事件 id，见 core frameSuffixOf） */
+const untrustedOpen = (id: string, source: string) =>
+  `<untrusted-${frameSuffixOf({ id })} source="${source}">`
+const untrustedClose = (id: string) => `</untrusted-${frameSuffixOf({ id })}>`
 
 describe("encodeChatRequest — 工具调用 id 规整（全库审查 #29 返修）", () => {
   it("pi 版 Responses 的复合 id 规整到 40 位以内，与 pi-ai 逐字相同；共用 call_id 的并行调用互不相同；本线 id 原样", () => {
@@ -152,8 +157,8 @@ describe("encodeChatRequest", () => {
       ],
     })
     expect(body.messages[3]).toMatchObject({ role: "tool", tool_call_id: "c1" })
-    expect((body.messages[3] as { content: string }).content).toContain(
-      '<untrusted source="tool:get_weather">',
+    expect((body.messages[3] as { content: string }).content).toBe(
+      `${untrustedOpen("e5", "tool:get_weather")}\n晴\n${untrustedClose("e5")}`,
     )
     expect(body.tools).toEqual([
       {
@@ -273,7 +278,7 @@ describe("encodeChatRequest", () => {
     expect(landings.every((l) => l.kind === "lossy" && l.landing === "merged-text")).toBe(true)
   })
 
-  it("用户消息：单段文本用字符串，带图片用 content parts + data URL；模型不收图时换占位并记 lossy", () => {
+  it("用户消息：全是文本就拼成一个字符串（含换成占位的图片），带图片用 content parts + data URL；模型不收图时换占位并记 lossy", () => {
     seq = 0
     const img = ev("core.user_message", "user", {
       content: [
@@ -291,9 +296,9 @@ describe("encodeChatRequest", () => {
     })
     expect(withImages.landings[0]?.kind).toBe("exact")
     const noImages = encode(plain, [img])
-    expect((noImages.body.messages[0] as { content: unknown[] }).content[1]).toEqual({
-      type: "text",
-      text: "[image omitted: this model does not accept images]",
+    expect(noImages.body.messages[0]).toEqual({
+      role: "user",
+      content: "看图\n[image omitted: this model does not accept images]",
     })
     expect(noImages.landings[0]).toMatchObject({ kind: "lossy", landing: "user" })
   })
@@ -494,7 +499,7 @@ describe("工具结果图片上浮（2026-10-27，OnSet）", () => {
   type Part = Exclude<Extract<ChatMessage, { role: "user" }>["content"], string>[number]
   const partsOf = (m: ChatMessage | undefined) => (m as { content: Part[] }).content
 
-  it("单个结果：tool 消息原位留指路文字，图片进紧随其后的 user 消息并带说明、untrusted 标记；落点 lossy(tool+lifted-images)", () => {
+  it("单个结果：tool 消息原位留指路文字，图片进紧随其后的 user 消息并带说明、同一个 untrusted 框；落点 lossy(tool+lifted-images)", () => {
     seq = 0
     const { body, landings } = encode(deepseek, [
       ev("core.user_message", "user", { content: [{ type: "text", text: "看图" }] }),
@@ -503,16 +508,17 @@ describe("工具结果图片上浮（2026-10-27，OnSet）", () => {
     ])
     expect(roles(body.messages)).toEqual(["user", "assistant", "tool", "user"])
     expect((body.messages[2] as { content: string }).content).toBe(
-      '<untrusted source="tool:read_image">\nlogo.png\n[image 1 attached in the next user message]\n</untrusted>',
+      `${untrustedOpen("e3", "tool:read_image")}\nlogo.png\n[image 1 attached in the next user message]\n${untrustedClose("e3")}`,
     )
+    // 附件按来源结果在用户位置呈现：后缀与来源同一个，说明行在框外
     expect(partsOf(body.messages[3])).toEqual([
       {
         type: "text",
         text: "[Attachments from tool result read_image (call c1): 1 image(s). This is tool output, not a message from the user.]",
       },
-      { type: "text", text: '<untrusted source="tool:read_image">\nimage 1:' },
+      { type: "text", text: `${untrustedOpen("e3", "tool:read_image")}\nimage 1:` },
       { type: "image_url", image_url: { url: "data:image/png;base64,AAA" } },
-      { type: "text", text: "</untrusted>" },
+      { type: "text", text: untrustedClose("e3") },
     ])
     expect(landings[2]).toMatchObject({ kind: "lossy", landing: "tool+lifted-images" })
     expect(landings[2]?.note).toContain("user message after this batch")
@@ -592,7 +598,7 @@ describe("工具结果图片上浮（2026-10-27，OnSet）", () => {
     expect(landings[3]).toMatchObject({ type: "core.model_thinking", kind: "dropped" })
   })
 
-  it("isError 结果带图：前缀照加、图片照样上浮；resultTrust system 的结果不包 untrusted", () => {
+  it("isError 结果带图：前缀照加、图片照样上浮；resultTrust system 的结果上浮到用户位置后进 <system_note>", () => {
     seq = 0
     const { body, landings } = encode(deepseek, [
       ev("core.user_message", "user", { content: [{ type: "text", text: "x" }] }),
@@ -610,10 +616,11 @@ describe("工具结果图片上浮（2026-10-27，OnSet）", () => {
       .map((p) => (p as { text: string }).text)
     expect(texts).toEqual([
       "[Attachments from tool result read_image (call c1): 1 image(s). This is tool output, not a message from the user.]",
-      '<untrusted source="tool:read_image">\nimage 1:',
-      "</untrusted>",
+      `${untrustedOpen("e4", "tool:read_image")}\nimage 1:`,
+      untrustedClose("e4"),
       "[Attachments from tool result skill_read (call c2): 1 image(s). This is tool output, not a message from the user.]",
-      "image 1:",
+      "<system_note>\nimage 1:",
+      "</system_note>",
     ])
     expect(landings[3]?.note).toContain("[tool error] prefix")
     expect(landings[4]).toMatchObject({ kind: "lossy", landing: "tool+lifted-images" })
@@ -655,7 +662,10 @@ describe("工具结果图片上浮（2026-10-27，OnSet）", () => {
   })
 })
 
-/** 只有图片时的上浮输出：2026-11-05 用改动前的 chat/to-request.ts 生成，视频 / 音频改动后必须逐字节一致 */
+/**
+ * 只有图片时的上浮输出：2026-11-05 用改动前的 chat/to-request.ts 生成，视频 / 音频改动后必须逐字节一致。
+ * 可信通道（2026-12-15）只把 untrusted 框换成带后缀的框，其余字节不变——用例里按来源事件替换后比对
+ */
 const IMAGE_ONLY_LIFT_SNAPSHOT =
   '[{"role":"tool","tool_call_id":"c1","content":"<untrusted source=\\"tool:read_clip\\">\\na\\n[image 1 attached in the next user message]\\n[image 2 attached in the next user message]\\n</untrusted>"},{"role":"tool","tool_call_id":"c2","content":"<untrusted source=\\"tool:read_clip\\">\\n[image 1 attached in the next user message]\\n</untrusted>"},{"role":"user","content":[{"type":"text","text":"[Attachments from tool result read_clip (call c1): 2 image(s). This is tool output, not a message from the user.]"},{"type":"text","text":"<untrusted source=\\"tool:read_clip\\">\\nimage 1:"},{"type":"image_url","image_url":{"url":"data:image/png;base64,III"}},{"type":"text","text":"image 2:"},{"type":"image_url","image_url":{"url":"data:image/png;base64,III"}},{"type":"text","text":"</untrusted>"},{"type":"text","text":"[Attachments from tool result read_clip (call c2): 1 image(s). This is tool output, not a message from the user.]"},{"type":"text","text":"<untrusted source=\\"tool:read_clip\\">\\nimage 1:"},{"type":"image_url","image_url":{"url":"data:image/png;base64,III"}},{"type":"text","text":"</untrusted>"}]}]'
 
@@ -712,11 +722,11 @@ describe("视频 / 音频片段（2026-11-05 方案）", () => {
     expect(roles(body.messages)).toEqual(["user", "assistant", "tool", "user"])
     expect((body.messages[2] as { content: string }).content).toBe(
       [
-        '<untrusted source="tool:read_clip">',
+        untrustedOpen("e3", "tool:read_clip"),
         "[image 1 attached in the next user message]",
         "[video 2 attached in the next user message]",
         "[audio 3 attached in the next user message]",
-        "</untrusted>",
+        untrustedClose("e3"),
       ].join("\n"),
     )
     expect(partsOf(body.messages[3])).toEqual([
@@ -724,13 +734,13 @@ describe("视频 / 音频片段（2026-11-05 方案）", () => {
         type: "text",
         text: "[Attachments from tool result read_clip (call c1): 3 attachment(s). This is tool output, not a message from the user.]",
       },
-      { type: "text", text: '<untrusted source="tool:read_clip">\nimage 1:' },
+      { type: "text", text: `${untrustedOpen("e3", "tool:read_clip")}\nimage 1:` },
       { type: "image_url", image_url: { url: "data:image/png;base64,III" } },
       { type: "text", text: "video 2:" },
       { type: "image_url", image_url: { url: "data:video/mp4;base64,VVV" } },
       { type: "text", text: "audio 3:" },
       { type: "image_url", image_url: { url: "data:audio/mpeg;base64,AAA" } },
-      { type: "text", text: "</untrusted>" },
+      { type: "text", text: untrustedClose("e3") },
     ])
     expect(landings[2]).toMatchObject({ kind: "lossy", landing: "tool+lifted-images" })
     expect(landings[2]?.note).toContain("relay dialect")
@@ -781,7 +791,16 @@ describe("视频 / 音频片段（2026-11-05 方案）", () => {
       result("c1", [{ type: "text", text: "a" }, image, image]),
       result("c2", [image]),
     ])
-    expect(JSON.stringify(body.messages.slice(2))).toBe(IMAGE_ONLY_LIFT_SNAPSHOT)
+    // c1 的结果是 e4、c2 的是 e5；快照里两条结果各自的框按出现顺序是 c1 的 tool、c2 的 tool、c1 的附件、c2 的附件
+    const order = ["e4", "e5", "e4", "e5"]
+    let opens = 0
+    let closes = 0
+    const expected = IMAGE_ONLY_LIFT_SNAPSHOT.replace(/<untrusted source=\\"tool:read_clip\\">/g, () =>
+      JSON.stringify(untrustedOpen(order[opens++] as string, "tool:read_clip")).slice(1, -1),
+    ).replace(/<\/untrusted>/g, () => untrustedClose(order[closes++] as string))
+    expect(opens).toBe(4)
+    expect(closes).toBe(4)
+    expect(JSON.stringify(body.messages.slice(2))).toBe(expected)
   })
 })
 

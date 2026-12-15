@@ -8,6 +8,7 @@ import {
   createCoreEvent,
   createCoreRegistry,
   type Event,
+  frameSuffixOf,
 } from "@reinsjs/core"
 import { describe, expect, it } from "vitest"
 import { declaredLandings, LOSS_MATRIX } from "./loss-matrix.js"
@@ -234,10 +235,11 @@ describe("PiAiLowering — Anthropic Messages", () => {
       content: unknown
     }[]
     expect(toolResultMsg[0]).toMatchObject({ type: "tool_result", tool_use_id: "toolu_1" })
-    // trust 标注（§14）：工具输出在线协议里被 <untrusted source="tool:get_weather"> 包住
-    const wire = JSON.stringify(toolResultMsg[0]?.content)
-    expect(wire).toContain('<untrusted source=\\"tool:get_weather\\">')
-    expect(wire).toContain("</untrusted>")
+    // 信任框：工具输出（untrusted）在线协议里进带本事件后缀的 untrusted 框（tool_result 是 timeline 第 5 条，id e5）
+    const sfx = frameSuffixOf({ id: "e5" })
+    expect(JSON.stringify(toolResultMsg[0]?.content)).toContain(
+      JSON.stringify(`<untrusted-${sfx} source="tool:get_weather">\n晴 28℃\n</untrusted-${sfx}>`),
+    )
 
     // 中途 system：紧跟 user（tool_result），后接 assistant；标记不上线
     const sys = body.messages[4] as { content: { type: string; text: string }[] }

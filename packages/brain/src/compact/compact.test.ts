@@ -16,6 +16,7 @@ import {
 } from "@reinsjs/core"
 import { callTool, ScriptedLowering, type ScriptedTurn, say, think } from "@reinsjs/core/testing"
 import { describe, expect, it } from "vitest"
+import { branchReplyDraft } from "../branches/index.js"
 import { perception } from "../perception/index.js"
 import { pins } from "../pins/index.js"
 import { COMPACT_STALLED_PAUSE_CODE, compact, isModelCompaction } from "./compact.js"
@@ -885,6 +886,32 @@ describe("compact × recall：被折叠用户消息里的媒体有路可回（20
     expect(resultOf(logged, "r1").payload.content).toEqual([
       { type: "text", text: `[Recalled user message seq ${firstSeq}. Original content follows verbatim.]` },
       { type: "text", text: "first ask" },
+    ])
+  })
+
+  it("取回的不是用户写的（分支回复）：表头写作者与来源；原片段上的 system 在工具出口被截到 untrusted", async () => {
+    const log = new InMemoryEventLog()
+    const clock = deterministic()
+    const reply = branchReplyDraft("main/fork/f1", { status: "done", seq: 7, text: "found it" })
+    await drain(
+      runLoop(config(new ScriptedLowering([{ drafts: [say("ok")] }]), log, { input: [reply], ...clock })),
+    )
+    const replySeq = (await all(log)).find((e) => e.type === "core.user_message")?.seq as number
+    const lowering = new ScriptedLowering([
+      { drafts: [doCompact("c1", { summary: "Branch replied.", keep: [] })] },
+      { drafts: [callTool("r1", "recall", { seq: replySeq })] },
+      { drafts: [say("done")] },
+    ])
+    await drain(runLoop(config(lowering, log, { input: "what did it say", ...clock })))
+    const r1 = resultOf(await all(log), "r1")
+    expect(r1.trust).toBe("untrusted")
+    expect(r1.payload.content).toEqual([
+      {
+        type: "text",
+        text: `[Recalled host("fork.reply") message seq ${replySeq}. Original content follows verbatim.]`,
+      },
+      { type: "text", text: 'Reply from branch "main/fork/f1":' },
+      { type: "text", text: "found it" },
     ])
   })
 })

@@ -27,6 +27,7 @@ import {
   forkPointOf,
   forkSession,
   isEventShell,
+  normalizeTrust,
   type Principal,
   type Socket,
   StoreError,
@@ -93,11 +94,19 @@ import {
   forkStartedText,
   KIND_DESCRIPTION_MAX,
   KIND_NAME_RE,
+  LAST_WORDS_LEAD,
   MAX_BRANCH_STOP_WAIT_MS,
   MAX_KINDS,
   NOTHING_MORE_TO_STOP,
 } from "./rules.js"
-import { branchTaskOf, deliveryIdOf, deriveBranchId, openedBranchOf } from "./task.js"
+import {
+  bodyAfterOpening,
+  branchTaskOf,
+  deliveryIdOf,
+  deriveBranchId,
+  openedBranchOf,
+  openingParts,
+} from "./task.js"
 
 export type BranchDispatch =
   | {
@@ -198,6 +207,10 @@ export interface BranchesOptions {
 }
 
 type ToolOutput = { content: ContentPart[]; isError: boolean }
+/**
+ * 四件工具都声明 `resultTrust: "system"`：成功结果是框架的话（不加框）。工具资格是上限、不写 trust 的段继承它，
+ * 所以成功结果里凡是分支原话（branch_stop 的遗言）必须显式写 `trust: "untrusted"`。失败结果不享受资格（照旧 untrusted）
+ */
 const ok = (text: string): ToolOutput => ({ content: [{ type: "text", text }], isError: false })
 const fail = (text: string): ToolOutput => ({ content: [{ type: "text", text }], isError: true })
 
@@ -235,14 +248,6 @@ function onRunLoopPath(timeline: readonly Event[]): boolean {
       return (e.payload as { marksEnd?: unknown } | null | undefined)?.marksEnd === true
   }
   return false
-}
-
-/** 任务消息的正文（单个文本片段）；形状不对为 undefined */
-function taskTextOf(e: Event): string | undefined {
-  const content = (e.payload as { content?: unknown } | null)?.content
-  if (!Array.isArray(content) || content.length !== 1) return undefined
-  const part = content[0] as { type?: unknown; text?: unknown } | null
-  return part?.type === "text" && typeof part.text === "string" ? part.text : undefined
 }
 
 const optional = (ctx: ToolContext) => ({
@@ -381,7 +386,8 @@ export function branches(options: BranchesOptions): Socket {
   }
 
   /**
-   * 把任务写到分支的 seq 位置（fork 是 atSeq + 1，delegate 是 1）。`isOurTask` 认出本次的任务：重放时已在就当写过；
+   * 把任务写到分支的 seq 位置（fork 是 atSeq + 1，delegate 是 1）。内容是"开场白（system）+ 任务（model）"两段（`openingParts`）。
+   * `isOurTask` 认出本次的任务：重放时已在就当写过；
    * 位置上是别的东西判撞车。`append` 撞 `seq_conflict` 只重读一次（并发的另一次重放已写入本次的任务就当重放）。
    * 返回 undefined 表示任务已在，否则是该回给模型的失败
    */
@@ -389,7 +395,8 @@ export function branches(options: BranchesOptions): Socket {
     ctx: ToolContext,
     branchId: string,
     seq: number,
-    text: string,
+    opening: string,
+    task: string,
     meta: Record<string, unknown> | undefined,
     isOurTask: (e: Event | undefined) => boolean,
   ): Promise<ToolOutput | undefined> => {
@@ -401,15 +408,18 @@ export function branches(options: BranchesOptions): Socket {
     }
     if (existing !== undefined) return isOurTask(existing) ? undefined : fail(BRANCH_COLLISION_TEXT)
     const at = Date.now()
-    // id 由 createEvent 缺省 uuidv7(at)；trust 按 actor 缺省为 model（任务是主会话的模型写的，宪法二如实记）
+    // id 由 createEvent 缺省 uuidv7(at)；任务是主会话的模型写的（宪法二如实记 actor / trust model），开场白那段是框架的话（system）。
+    // 库自己写的混合内容直接产出落盘形状（不依赖 createEvent 再整理一遍）
+    const settled = normalizeTrust("model", openingParts(opening, task))
     const taskEvent = createEvent(registry, {
       type: "core.user_message",
       sessionId: branchId,
       seq,
       at,
       actor: "model",
+      trust: settled.trust,
       provenance: { source: BRANCH_TASK_SOURCE, ref: ctx.sessionId },
-      payload: { content: [{ type: "text", text }], ...(meta !== undefined ? { meta } : {}) },
+      payload: { content: settled.parts, ...(meta !== undefined ? { meta } : {}) },
     })
     try {
       await ctx.log.append([taskEvent])
@@ -427,14 +437,18 @@ export function branches(options: BranchesOptions): Socket {
     return undefined
   }
 
-  /** 本次的任务：来源、主会话与正文都对得上（正文一并比，挡住同一主会话里别的调用写下的任务） */
-  const isTaskOf = (ctx: ToolContext, text: string, kind: string | undefined) => (e: Event | undefined) =>
-    e !== undefined &&
-    e.type === "core.user_message" &&
-    e.provenance?.source === BRANCH_TASK_SOURCE &&
-    e.provenance.ref === ctx.sessionId &&
-    taskTextOf(e) === text &&
-    ((e.payload as { meta?: { delegateKind?: unknown } } | null)?.meta?.delegateKind ?? undefined) === kind
+  /**
+   * 本次的任务：来源、主会话与正文都对得上（正文一并比，挡住同一主会话里别的调用写下的任务）。
+   * 先按来源判，正文经 `bodyAfterOpening` 读（升级前写下的单段老任务也认得，重放不会误判撞车）
+   */
+  const isTaskOf =
+    (ctx: ToolContext, opening: string, task: string, kind: string | undefined) => (e: Event | undefined) =>
+      e !== undefined &&
+      e.type === "core.user_message" &&
+      e.provenance?.source === BRANCH_TASK_SOURCE &&
+      e.provenance.ref === ctx.sessionId &&
+      bodyAfterOpening((e.payload as { content?: unknown } | null)?.content, opening) === task &&
+      ((e.payload as { meta?: { delegateKind?: unknown } } | null)?.meta?.delegateKind ?? undefined) === kind
 
   const forkTool: Tool<{ task: string }> = {
     name: FORK_TOOL_NAME,
@@ -444,6 +458,7 @@ export function branches(options: BranchesOptions): Socket {
     // 开分支本身不改外部世界，分支里每个动作照常过审批；幂等（按 deliveryId）所以可重放
     risk: "low",
     replayable: true,
+    resultTrust: "system",
     async execute({ task }, ctx) {
       const timeline = await readShells(ctx, ctx.sessionId)
       if (!onRunLoopPath(timeline)) return fail(FORK_UNSUPPORTED_TEXT)
@@ -473,14 +488,14 @@ export function branches(options: BranchesOptions): Socket {
           return fail(BRANCH_COLLISION_TEXT)
       }
 
-      const taskText = `${FORK_TASK_OPENING}\n\n${task}`
       const notWritten = await writeTask(
         ctx,
         branchId,
         atSeq + 1,
-        taskText,
+        FORK_TASK_OPENING,
+        task,
         undefined,
-        isTaskOf(ctx, taskText, undefined),
+        isTaskOf(ctx, FORK_TASK_OPENING, task, undefined),
       )
       if (notWritten !== undefined) return notWritten
 
@@ -518,6 +533,7 @@ export function branches(options: BranchesOptions): Socket {
           // 与 fork 同：开分支本身不改外部世界，幂等所以可重放
           risk: "low",
           replayable: true,
+          resultTrust: "system",
           async execute({ task, to }, ctx) {
             const timeline = await readShells(ctx, ctx.sessionId)
             if (!onRunLoopPath(timeline)) return fail(DELEGATE_UNSUPPORTED_TEXT)
@@ -530,14 +546,14 @@ export function branches(options: BranchesOptions): Socket {
 
             // 不复制任何历史：任务就是分支会话的第一条（seq 1）；seq 1 已有别的东西即撞车
             throwIfAborted(ctx)
-            const taskText = `${DELEGATE_TASK_OPENING}\n\n${task}`
             const notWritten = await writeTask(
               ctx,
               branchId,
               1,
-              taskText,
+              DELEGATE_TASK_OPENING,
+              task,
               { delegateKind: to },
-              isTaskOf(ctx, taskText, to),
+              isTaskOf(ctx, DELEGATE_TASK_OPENING, task, to),
             )
             if (notWritten !== undefined) return notWritten
 
@@ -566,6 +582,7 @@ export function branches(options: BranchesOptions): Socket {
     validate: branchSendArgsOf,
     risk: "low",
     replayable: true,
+    resultTrust: "system",
     async execute({ branch, message }, ctx) {
       const timeline = await readShells(ctx, ctx.sessionId)
       if (branchTaskOf(timeline) !== undefined) return fail(BRANCH_SEND_FROM_BRANCH_TEXT)
@@ -612,7 +629,15 @@ export function branches(options: BranchesOptions): Socket {
         if (!reply.stopped) return ok(branchPausedNotRunningText(branch, reply.reason))
         if (reply.stoppedBy === "parent") {
           const text = clip(reply.text, DEFAULT_BRANCH_REPLY_MAX_CHARS)
-          return ok(`${branchStoppedText(branch)}${text !== "" ? `\nIts last words:\n${text}` : ""}`)
+          if (text === "") return ok(branchStoppedText(branch))
+          // 遗言是分支的原话：显式 untrusted（本工具资格是 system，不写 trust 的段会继承 system）
+          return {
+            content: [
+              { type: "text", text: `${branchStoppedText(branch)}${LAST_WORDS_LEAD}` },
+              { type: "text", text, trust: "untrusted" },
+            ],
+            isError: false,
+          }
         }
         // 之前就被别人停了：同款停止通知的无框正文，再说一句没什么可停的（用户停的那句不提可唤醒）
         return ok(`${stoppedNoticeBodyOf(branch, reply.stoppedBy)} ${NOTHING_MORE_TO_STOP}`)
@@ -660,6 +685,7 @@ export function branches(options: BranchesOptions): Socket {
           // 停止本身不改外部世界（分支做过的事不撤销）；宿主按 deliveryId 幂等，所以可重放
           risk: "low",
           replayable: true,
+          resultTrust: "system",
           async execute({ branch, note }, ctx) {
             const timeline = await readShells(ctx, ctx.sessionId)
             if (branchTaskOf(timeline) !== undefined) return fail(BRANCH_STOP_FROM_BRANCH_TEXT)

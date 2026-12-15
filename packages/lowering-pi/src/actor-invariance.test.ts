@@ -1,22 +1,26 @@
 /**
- * user_message 的写入者不改变模型看到的内容（2026-12-07，查自己的会话方案第七节）：pi 版只看 trust === "untrusted"
- * 决定包不包标记，asTool 子代理任务（已移除，老日志与分支任务同形）改记 actor model + trust model + provenance 后，交给 pi-ai 的 context 逐字相同。
+ * user_message 的写入者（actor）不改变模型看到的内容，信任才改变（2026-12-07 查自己的会话方案第七节；可信通道后长相按信任定）：
+ * actor 换了、trust 不变时交给 pi-ai 的 context 逐字相同；model 信任的任务（asTool 子代理老日志与分支任务同形）进 relayed 框。
  */
-import { createCoreEvent, createCoreRegistry, type Event } from "@reinsjs/core"
+import { createCoreEvent, createCoreRegistry, type Event, frameSuffixOf } from "@reinsjs/core"
 import { describe, expect, it } from "vitest"
 import { PiAiLowering } from "./pi-lowering.js"
 
 const registry = createCoreRegistry()
 
-function timeline(variant: "user" | "subagent" | "subagent-meta"): Event[] {
+type Variant = "user" | "host-principal" | "subagent" | "subagent-meta"
+
+function timeline(variant: Variant): Event[] {
   const task =
     variant === "user"
       ? { actor: "user" as const, trust: "principal" as const }
-      : {
-          actor: "model" as const,
-          trust: "model" as const,
-          provenance: { source: "subagent.task", ref: "parent-1" },
-        }
+      : variant === "host-principal"
+        ? { actor: "host" as const, trust: "principal" as const, provenance: { source: "host.relay" } }
+        : {
+            actor: "model" as const,
+            trust: "model" as const,
+            provenance: { source: "subagent.task", ref: "parent-1" },
+          }
   return [
     createCoreEvent(registry, {
       type: "core.user_message",
@@ -57,20 +61,24 @@ function timeline(variant: "user" | "subagent" | "subagent-meta"): Event[] {
   ]
 }
 
-describe("pi 版：user_message 的写入者不改变 context", () => {
+describe("pi 版：user_message 的写入者不改变 context，信任才改变", () => {
   for (const model of [
     { provider: "anthropic", id: "claude-opus-5" },
     { provider: "openai", id: "gpt-5.4" },
   ]) {
-    it(`${model.provider}：两种写入者的 context 逐字相同`, () => {
+    it(`${model.provider}：同一信任、不同写入者的 context 逐字相同；model 信任的任务进 relayed 框`, () => {
       const lowering = new PiAiLowering({ apiKey: () => "k" })
       // systemNoteMark 每请求随机，只比 context
-      const ctx = (v: "user" | "subagent" | "subagent-meta") =>
+      const ctx = (v: Variant) =>
         JSON.stringify(
           (lowering.toRequest({ events: timeline(v), model }).payload as { context: unknown }).context,
         )
-      expect(ctx("subagent")).toBe(ctx("user"))
-      expect(ctx("user")).toContain("check the Q4 budget")
+      expect(ctx("host-principal")).toBe(ctx("user"))
+      expect(ctx("user")).toContain(JSON.stringify("check the Q4 budget"))
+      const sfx = frameSuffixOf({ id: "e1" })
+      expect(ctx("subagent")).toContain(
+        JSON.stringify(`<relayed-${sfx} source="subagent.task">\ncheck the Q4 budget\n</relayed-${sfx}>`),
+      )
       // 任务带 payload.meta（委派身份）时 context 逐字不变：meta 不进模型上下文
       expect(ctx("subagent-meta")).toBe(ctx("subagent"))
     })

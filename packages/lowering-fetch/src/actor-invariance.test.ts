@@ -1,9 +1,10 @@
 /**
- * user_message 的写入者不改变模型看到的字节（2026-12-07，查自己的会话方案第七节）：asTool 子代理任务（已移除，老日志与分支任务同形）从
- * actor user + trust principal 改记 actor model + trust model + provenance subagent.task，降级层只看 trust === "untrusted"
- * 决定包不包标记，三条线的请求体必须逐字相同。这条用例锁住"模型可见不变"。
+ * user_message 的长相只由信任决定，不由 actor 决定（2026-12-07 查自己的会话方案第七节；2026-12-15 可信通道起
+ * model 一档进 relayed 框）：同一 trust 的消息换了写入者，三条线的请求体逐字相同；payload.meta 不进模型上下文。
+ * asTool 子代理任务（已移除，老日志与分支任务同形）记 actor model + trust model + provenance subagent.task，
+ * 模型看到的是带来源的 relayed 框——转述的任务，不是用户本人的话。
  */
-import { createCoreEvent, createCoreRegistry, type Event } from "@reinsjs/core"
+import { createCoreEvent, createCoreRegistry, type Event, frameSuffixOf } from "@reinsjs/core"
 import { describe, expect, it } from "vitest"
 import { FetchLowering } from "./lowering.js"
 import type { FetchApi, FetchModel } from "./models.js"
@@ -23,15 +24,19 @@ const model = (api: FetchApi): FetchModel => ({
 })
 
 /** 一段时间线：第一条用户消息的写入者按 variant 不同，其余逐字相同 */
-function timeline(variant: "user" | "subagent" | "subagent-meta"): Event[] {
+type Variant = "user" | "host-principal" | "subagent" | "subagent-meta"
+
+function timeline(variant: Variant): Event[] {
   const task =
     variant === "user"
       ? { actor: "user" as const, trust: "principal" as const }
-      : {
-          actor: "model" as const,
-          trust: "model" as const,
-          provenance: { source: "subagent.task", ref: "parent-1" },
-        }
+      : variant === "host-principal"
+        ? { actor: "host" as const, trust: "principal" as const }
+        : {
+            actor: "model" as const,
+            trust: "model" as const,
+            provenance: { source: "subagent.task", ref: "parent-1" },
+          }
   return [
     createCoreEvent(registry, {
       type: "core.user_message",
@@ -81,12 +86,12 @@ function timeline(variant: "user" | "subagent" | "subagent-meta"): Event[] {
   ]
 }
 
-describe("user_message 的写入者不改变请求体", () => {
+describe("user_message 的长相只由信任决定", () => {
   for (const api of APIS) {
-    it(`${api}：actor user / principal 与 actor model / model + subagent.task 的请求体逐字相同`, () => {
+    it(`${api}：同为 principal 时 actor user 与 actor host 的请求体逐字相同；model 信任的任务进带来源的 relayed 框`, () => {
       const m = model(api)
       const lowering = new FetchLowering({ apiKey: () => "k", models: [m] })
-      const body = (v: "user" | "subagent" | "subagent-meta") =>
+      const body = (v: Variant) =>
         JSON.stringify(
           (
             lowering.toRequest({ events: timeline(v), model: { provider: m.provider, id: m.id } })
@@ -95,8 +100,14 @@ describe("user_message 的写入者不改变请求体", () => {
             }
           ).body,
         )
-      expect(body("subagent")).toBe(body("user"))
-      expect(body("user")).toContain("check the Q4 budget")
+      expect(body("host-principal")).toBe(body("user"))
+      expect(body("user")).toContain('"check the Q4 budget"')
+      const suffix = frameSuffixOf({ id: "e1" })
+      expect(body("subagent")).toContain(
+        JSON.stringify(
+          `<relayed-${suffix} source="subagent.task">\ncheck the Q4 budget\n</relayed-${suffix}>`,
+        ),
+      )
       // 任务带 payload.meta（委派身份）时请求体逐字不变：meta 不进模型上下文
       expect(body("subagent-meta")).toBe(body("subagent"))
     })

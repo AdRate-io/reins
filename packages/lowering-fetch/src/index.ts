@@ -1,7 +1,7 @@
 /**
  * @reinsjs/lowering-fetch —— 降级层只用 fetch 的实现，零依赖、零 node:*。
  *
- * 事件 → 中间表示（分组、后移、trust 标注）→ 线协议请求体；SSE 流 → 事件草稿。
+ * 事件 → 中间表示（分组、后移、按信任呈现）→ 线协议请求体；SSE 流 → 事件草稿。
  * 三条线：OpenAI Chat Completions（含 DeepSeek 的 reasoning_content 方言）、Anthropic Messages、OpenAI Responses。
  * 每种事件在每条协议的落点见各协议的 LOSS_MATRIX，禁止静默丢弃。
  */

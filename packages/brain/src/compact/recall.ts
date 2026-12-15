@@ -25,6 +25,7 @@ import type {
   ToolContext,
   ToolResultEvent,
 } from "@reinsjs/core"
+import { authorOf } from "../sessions/text.js"
 import { FETCH_BLOB_TOOL_NAME } from "../spill/rules.js"
 import { RECALL_TOOL_DESCRIPTION, RECALL_TOOL_NAME } from "./rules.js"
 
@@ -111,7 +112,9 @@ export async function recallResult(
 ): Promise<{ content: ContentPart[]; isError: boolean }> {
   const { result, call, user, foundType } = await locate(ctx, args.seq)
   if (user) {
-    const header = `[Recalled user message seq ${args.seq}. Original content follows verbatim.]`
+    // 写明作者与来源（与 session_read 同一口径）：分支回复、分支任务、宿主投递不是用户说的
+    const source = typeof user.provenance?.source === "string" ? user.provenance.source : undefined
+    const header = `[Recalled ${authorOf(user.actor, source)} message seq ${args.seq}. Original content follows verbatim.]`
     return { content: [{ type: "text", text: header }, ...user.payload.content], isError: false }
   }
   if (!result) {

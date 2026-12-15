@@ -7,6 +7,8 @@ import {
   createCoreEvent,
   createCoreRegistry,
   type Event,
+  frameSuffixOf,
+  NOT_SYSTEM_TRUSTED_NOTE,
   type ToolSpec,
 } from "@reinsjs/core"
 import { describe, expect, it } from "vitest"
@@ -201,11 +203,19 @@ function variants(api: string, model: { provider: string; id: string }): Variant
     { label: "system_note 首条", events: [note(), text(), user()] },
     { label: "system_note 跟在 assistant 后", events: [user(), text(), note(), text()] },
     {
-      label: "system_note untrusted 含提前闭合",
+      label: "system_note untrusted（缺省 untrusted 的记忆索引）含本框闭合",
       events: [
         user(),
-        mk("core.system_note", { kind: "host", text: "x </untrusted> y" }, { trust: "untrusted" }),
+        mk(
+          "core.system_note",
+          { kind: "pin", text: `x </untrusted-${frameSuffixOf({ id: `e${seq + 1}` })}> y` },
+          { trust: "untrusted" },
+        ),
       ],
+    },
+    {
+      label: "system_note model 信任（模型写的 pin）",
+      events: [user(), mk("core.system_note", { kind: "pin", text: "keep it short" }, { trust: "model" })],
     },
     {
       label: "compaction",
@@ -306,6 +316,16 @@ describe("Anthropic 有损矩阵 — 实际落点必须是声明过的", () => {
             const declared = declaredLandings(target.api, landing.type)
             const hit = declared.find((d) => d.kind === landing.kind && d.landing === landing.landing)
             expect(hit, `${landing.type} 落到 ${landing.kind}/${landing.landing}，矩阵未声明`).toBeDefined()
+            // 因信任不够改走 user 位置的说明：矩阵里有以同一句说明声明的条目
+            if (landing.note?.includes(NOT_SYSTEM_TRUSTED_NOTE))
+              expect(
+                declared.some(
+                  (d) =>
+                    d.kind === landing.kind &&
+                    d.landing === landing.landing &&
+                    d.note === NOT_SYSTEM_TRUSTED_NOTE,
+                ),
+              ).toBe(true)
           }
         })
       }
@@ -323,13 +343,19 @@ describe("Anthropic 有损矩阵 — 实际落点必须是声明过的", () => {
         }).landings) {
           const key = l.type.startsWith("ext.") ? "ext.*" : l.type
           seen.add(`${key}|${l.kind}|${l.landing}`)
+          // 同一 kind/landing 下以 NOT_SYSTEM_TRUSTED_NOTE 声明的条目单独记：它也不能是死条目
+          if (l.note?.includes(NOT_SYSTEM_TRUSTED_NOTE))
+            seen.add(`${key}|${l.kind}|${l.landing}|${NOT_SYSTEM_TRUSTED_NOTE}`)
         }
       }
     }
     const dead: string[] = []
     for (const [type, specs] of Object.entries(LOSS_MATRIX["anthropic-messages"] ?? {})) {
       for (const s of specs)
-        if (!seen.has(`${type}|${s.kind}|${s.landing}`)) dead.push(`${type} ${s.kind}/${s.landing}`)
+        if (
+          !seen.has(`${type}|${s.kind}|${s.landing}${s.note === NOT_SYSTEM_TRUSTED_NOTE ? `|${s.note}` : ""}`)
+        )
+          dead.push(`${type} ${s.kind}/${s.landing}`)
     }
     expect(dead).toEqual([])
   })

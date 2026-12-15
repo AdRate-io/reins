@@ -18,7 +18,7 @@ const packagesDir = new URL("packages/", root)
 
 /** 每个入口至少要有的导出名（抽样，不求全） */
 const EXPECTED = {
-  "@reinsjs/core": ["runLoop", "createCoreRegistry", "project", "readTimeline", "runStatusOf", "markUntrusted"],
+  "@reinsjs/core": ["runLoop", "createCoreRegistry", "project", "readTimeline", "runStatusOf", "presentParts"],
   "@reinsjs/core/testing": ["ScriptedLowering", "callTool", "say"],
   "@reinsjs/brain": ["perception", "compact", "pins", "spill", "handoff", "memory", "approval", "budget", "skills", "inlineSkills"],
   "@reinsjs/brain/node": ["fsSkillSource"],

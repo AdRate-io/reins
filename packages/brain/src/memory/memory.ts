@@ -70,7 +70,7 @@ export interface MemoryIndexOptions {
   /** 整份索引上限（token），放不下的计入末尾 "…and N more files"。缺省 8000 */
   maxTokens?: number
   /**
-   * 索引的信任级。缺省 "untrusted"：与模型自己 `view` 的结果同级，降级层包成 `<untrusted source="pins">`——
+   * 索引的信任级。缺省 "untrusted"：与模型自己 `view` 的结果同级，降级层按信任加 untrusted 框（`<untrusted-后缀 source="pins">`），且不以 system 角色发出——
    * 注入只省一次往返，不该顺带提权（记忆是模型写的，读过的外部内容可能被写进去）。
    * "system"：宿主确认记忆只存用户明说的偏好与指令、要模型照着做时显式给，宿主自担
    */

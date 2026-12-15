@@ -8,15 +8,16 @@ import {
   defineTool,
   type Event,
   estimateTextTokens,
+  frameSourceOf,
+  frameSuffixOf,
   InMemoryEventLog,
   InMemoryMemoryStore,
   type LoopConfig,
   type MemoryStore,
-  needsUntrustedMark,
+  presentNote,
   type RunResult,
   resolveSocketContributions,
   runLoop,
-  untrustedSourceOf,
 } from "@reinsjs/core"
 import { callTool, ScriptedLowering, say } from "@reinsjs/core/testing"
 import { describe, expect, it } from "vitest"
@@ -358,8 +359,11 @@ describe("memory({ index }) × runLoop", () => {
       `${MEMORY_INDEX_HEADER}\n\n/memories/address.md (full)\nCall the user Chief.`,
     )
     expect(note.trust).toBe("untrusted")
-    expect(needsUntrustedMark(note)).toBe(true)
-    expect(untrustedSourceOf(note)).toBe("pins")
+    // 降级层呈现：整段进 untrusted 框，来源 pins
+    expect(frameSourceOf(note)).toBe("pins")
+    expect(presentNote(note, note.payload.text).text).toBe(
+      `<untrusted-${frameSuffixOf(note)} source="pins">\n${note.payload.text}\n</untrusted-${frameSuffixOf(note)}>`,
+    )
     expect(pinMetaOf(note)).toEqual({ source: "host", spec: MEMORY_INDEX_PIN_NAME, snapshot: true })
     expect(lowering.requests[0]?.systemPrompt).toContain(MEMORY_INDEX_RULES)
     expect(lowering.requests[0]?.systemPrompt).not.toContain(MEMORY_RULES)
@@ -382,7 +386,8 @@ describe("memory({ index }) × runLoop", () => {
     const note = indexNotes(await all(log))[0] as Note
     expect(note.payload.text).toBe(MEMORY_INDEX_EMPTY_TEXT)
     expect(note.trust).toBe("system")
-    expect(needsUntrustedMark(note)).toBe(false)
+    // system 信任的说明不加信任框
+    expect(presentNote(note, note.payload.text).text).toBe(note.payload.text)
     expect(lowering.requests[0]?.systemPrompt).toContain("HOST RULES")
     expect(lowering.requests[0]?.systemPrompt).not.toContain(MEMORY_INDEX_RULES)
   })

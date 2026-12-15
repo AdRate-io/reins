@@ -661,6 +661,39 @@ describe("session_recall", () => {
     })
   })
 
+  it("不是用户写的消息：表头按 session_read 同一口径写作者与来源（来源引号转义），多段按换行拼", async () => {
+    const { call, log } = await seeded([
+      U("plain", { actor: "host", trust: "system" }),
+      [
+        "core.user_message",
+        {
+          content: [
+            { type: "text", text: 'Reply from branch "b":', trust: "system" },
+            { type: "text", text: "found it" },
+          ],
+        },
+        { actor: "host", trust: "untrusted", provenance: { source: "fork.reply", ref: "b#3" } },
+      ],
+      U("task", { actor: "model", trust: "model", provenance: { source: 'x"\ny', ref: "r" } }),
+    ])
+    expect((await call({ seq: 1 })).text).toBe(
+      '[Recalled host message seq 1 from session "past-2". Original content follows verbatim.]\nplain',
+    )
+    expect((await call({ seq: 2 })).text).toBe(
+      '[Recalled host("fork.reply") message seq 2 from session "past-2". Original content follows verbatim.]\nReply from branch "b":\nfound it',
+    )
+    expect((await call({ seq: 3 })).text).toBe(
+      '[Recalled model("x\\"\\ny") message seq 3 from session "past-2". Original content follows verbatim.]\ntask',
+    )
+    // 与 session_read 的发言者同一口径
+    const raw: Event[] = []
+    for await (const e of log.read(SID)) raw.push(e)
+    const t = transcriptOf(raw)
+    expect(renderTranscript(t, { sessionId: SID, pageChars: 8000 }).text).toContain(
+      'host("fork.reply"): "Reply from branch \\"b\\":\\nfound it"',
+    )
+  })
+
   it("回复与工具结果（带入参摘要与出错标注）", async () => {
     const { call } = await seeded([
       A("my answer"),

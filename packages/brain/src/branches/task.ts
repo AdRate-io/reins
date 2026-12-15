@@ -5,7 +5,7 @@
  *   fork、branch_send、branchReplyOf 与宿主的续跑扫描都调它（真源索引「分支判定」）。
  * - `deliveryIdOf` / `deriveBranchId`：fork 与 branch_send 只经这两个函数拼 id，重放与"认出已开的分支"才稳定。
  */
-import { type Event, isAddressableSessionId, isEventShell } from "@reinsjs/core"
+import { type ContentPart, type Event, isAddressableSessionId, isEventShell } from "@reinsjs/core"
 import {
   BRANCH_SEND_TOOL_NAME,
   BRANCH_TASK_SOURCE,
@@ -41,6 +41,43 @@ export function delegateKindOf(e: Event): string | undefined {
   const meta = (e.payload as { meta?: unknown } | null)?.meta as { delegateKind?: unknown } | undefined
   const kind = typeof meta === "object" && meta !== null ? meta.delegateKind : undefined
   return typeof kind === "string" && KIND_NAME_RE.test(kind) ? kind : undefined
+}
+
+/**
+ * 框架开场白 + 正文的两段内容（分支任务、branch_send 追加消息共用，真源索引「分支任务 / 追加消息的片段形状」）：
+ * 开场白是框架的话、显式 trust system；正文不带 trust（随事件，即主会话模型写的 model）。写入与比对只经这里和 `bodyAfterOpening`
+ */
+export function openingParts(opening: string, body: string): ContentPart[] {
+  return [
+    { type: "text", text: opening, trust: "system" },
+    { type: "text", text: body },
+  ]
+}
+
+/**
+ * 从"开场白 + 正文"形状的内容里取正文；认不出为 undefined。两种形状：
+ * - 现行：恰好两个文本片段，第一段等于 `opening` 且显式 trust system（`openingParts` 写的）；
+ * - 老日志（可信通道之前）：一个文本片段 `[开场白]\n\n正文`（方括号是当时的外框，开场白措辞未变）。
+ * 只认内容；是不是任务 / 追加消息由调用方先按 provenance 来源判
+ */
+export function bodyAfterOpening(content: unknown, opening: string): string | undefined {
+  if (!Array.isArray(content)) return undefined
+  const texts = content.map((p) => {
+    const part = p as { type?: unknown; text?: unknown; trust?: unknown } | null
+    return part?.type === "text" && typeof part.text === "string" ? part : undefined
+  })
+  if (texts.length === 2) {
+    const [head, body] = texts
+    return head?.text === opening && head.trust === "system" && body !== undefined
+      ? (body.text as string)
+      : undefined
+  }
+  if (texts.length === 1) {
+    const legacy = `[${opening}]\n\n`
+    const text = texts[0]?.text as string | undefined
+    return text?.startsWith(legacy) ? text.slice(legacy.length) : undefined
+  }
+  return undefined
 }
 
 /** 投递幂等键：本次调用所在会话 + toolCallId（重放时不变） */

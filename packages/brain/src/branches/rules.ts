@@ -13,7 +13,7 @@
 export const BRANCH_TASK_SOURCE = "fork.task"
 /** 主会话经 branch_send 追加给分支的消息。落盘值，不随改名变 */
 export const BRANCH_MESSAGE_SOURCE = "fork.message"
-/** 分支回复投回主会话的消息（actor host、untrusted）。落盘值，不随改名变 */
+/** 分支回复投回主会话的消息（actor host；有分支原话时整条 untrusted、框架通知那段 system）。落盘值，不随改名变 */
 export const BRANCH_REPLY_SOURCE = "fork.reply"
 export const FORK_TOOL_NAME = "fork"
 export const BRANCH_SEND_TOOL_NAME = "branch_send"
@@ -33,12 +33,15 @@ export const MIN_BRANCH_REPLY_MAX_CHARS = 1000
 /** Socket 的 system 段 */
 export const BRANCHES_RULES = `${FORK_TOOL_NAME} starts a branch: a copy of you with this conversation so far, working on one well-scoped task in parallel. Write the task so it stands on its own: goal, inputs, scope, and what to put in the final reply. Do not wait for the branch; continue other work or end your turn. Its final reply arrives later as a new message, and ${BRANCH_SEND_TOOL_NAME} adds instructions to a branch you started.`
 
-/** 分支任务消息的开头（正文 = 开头 + 空行 + 任务） */
+/**
+ * 分支任务消息的开场白：任务消息是两段——开场白（框架的话，trust system）+ 任务正文（主会话模型写的，按事件 trust model）。
+ * 措辞不动；方括号外框已去掉（由降级层按信任加 `<system_note>`）。老日志里是 `[开场白]\n\n任务` 一段，读侧见 `bodyAfterOpening`
+ */
 export const FORK_TASK_OPENING =
-  "[Task from your main session. You are a branch forked at this point: everything above is the main session's history. The latest messages above are being handled by the main session; do not act on them. Do only the task below. Your final reply is returned to the main session verbatim, so put everything it needs in it. If you need something from the main session, ask in your final reply; it can send you more messages. You cannot fork from a branch.]"
+  "Task from your main session. You are a branch forked at this point: everything above is the main session's history. The latest messages above are being handled by the main session; do not act on them. Do only the task below. Your final reply is returned to the main session verbatim, so put everything it needs in it. If you need something from the main session, ask in your final reply; it can send you more messages. You cannot fork from a branch."
 
-/** branch_send 追加消息的开头 */
-export const BRANCH_MESSAGE_OPENING = "[Message from your main session about your task.]"
+/** branch_send 追加消息的开场白（形状同任务：开场白一段 + 消息一段） */
+export const BRANCH_MESSAGE_OPENING = "Message from your main session about your task."
 
 export const FORK_TOOL_DESCRIPTION =
   "Start a branch that works on one task in parallel with you; its final reply comes back later as a new message."
@@ -97,14 +100,13 @@ export const branchNoSuchText = (id: string): string => `No branch "${id}" start
 /**
  * 用户停掉的分支投回主会话的开头：只给感知、不加规则，说清三件事——是用户决定、不是故障、用户意图可能已变。
  * 第三句讲背景而非下禁令，模型才会先核对意图（而不是在目标仍在时自己动手、或只机械追问方式）；改字前先用 spikes/delegation-live 复跑。
- * 停止通知各来源都拆成"正文 + 外框"：投回主会话的通知带 `[…]`，branch_stop 结果里接在别的话前面的用无框正文
+ * 各结局通知都只有无框正文（`…Body`）：投回主会话时作为框架那段（trust system）由降级层加 `<system_note>`，
+ * branch_stop 结果里接在别的话前面也用它
  */
 export const branchStoppedByUserBody = (id: string): string =>
   `Branch "${id}" was stopped by the user before finishing. It did not fail; the user chose to stop it. The user's intent may have changed; confirm it with the user before continuing.`
-export const branchStoppedByUserText = (id: string): string => `[${branchStoppedByUserBody(id)}]`
 /** 宿主替自己收尾遗留调用（core `RunStop("host")`）停下的分支：不是用户的决定，不说"用户" */
 export const branchStoppedByHostBody = (id: string): string => `Branch "${id}" was stopped before finishing.`
-export const branchStoppedByHostText = (id: string): string => `[${branchStoppedByHostBody(id)}]`
 /** 英文序数：2nd / 3rd，其余一律 `${n}th`（1 不出现：第一次触顶不写这句） */
 const nthTime = (n: number): string => (n === 2 ? "2nd" : n === 3 ? "3rd" : `${n}th`)
 /**
@@ -113,10 +115,23 @@ const nthTime = (n: number): string => (n === 2 ? "2nd" : n === 3 ? "3rd" : `${n
  * 只写 `paused (budget)` 时主会话把它读成"钱花完了"、自己把活做完；每个要素都是真模型对照定的（跑数见 brain 盘点「维护警示」），
  * 改字前用 spikes/approval-wording-live 复跑
  */
-export const branchPerRunLimitText = (id: string, n: number): string =>
-  `[Branch "${id}" paused before finishing: its run reached the per-run limit the host set.${n > 1 ? ` This is the ${nthTime(n)} time it has reached the limit on this task.` : ""} It did not fail; the limit only caps each run so a branch cannot run away. ${BRANCH_SEND_TOOL_NAME} continues it from where it stopped with a fresh run budget. Continuing spends more; if you continue it, cc the user (an FYI, not a request for approval).]`
-export const branchReplyTruncatedText = (id: string, n: number): string =>
-  `[Truncated at ${n} characters; the full reply is in session "${id}".]`
+export const branchPerRunLimitBody = (id: string, n: number): string =>
+  `Branch "${id}" paused before finishing: its run reached the per-run limit the host set.${n > 1 ? ` This is the ${nthTime(n)} time it has reached the limit on this task.` : ""} It did not fail; the limit only caps each run so a branch cannot run away. ${BRANCH_SEND_TOOL_NAME} continues it from where it stopped with a fresh run budget. Continuing spends more; if you continue it, cc the user (an FYI, not a request for approval).`
+/** 其余暂停（整理卡住、宿主自定义码、host 暂停）只报原因：未经真模型验证，且续跑不一定解得开 */
+export const branchPausedBody = (id: string, reason: string): string =>
+  `Branch "${id}" is paused (${reason}).`
+/** 分支回复的引导句：分支原话（按事件下限 untrusted）紧跟在后面一段 */
+export const branchReplyHeading = (id: string): string => `Reply from branch "${id}":`
+export const branchFinishedWithoutReplyBody = (id: string): string =>
+  `Branch "${id}" finished without a final reply.`
+export const branchHandedOffBody = (id: string, toSessionId: string): string =>
+  `Branch "${id}" handed off to session "${toSessionId}".`
+export const branchErrorBody = (id: string, category: string): string =>
+  `Branch "${id}" stopped with an error (${category}).`
+/** 接在结局通知末尾、引出分支最后几句（遗言另起一段，按分支原话的信任） */
+export const LAST_WORDS_LEAD = "\nIts last words:"
+export const branchReplyTruncatedBody = (id: string, n: number): string =>
+  `Truncated at ${n} characters; the full reply is in session "${id}".`
 
 // ---- branch_stop（2026-12-15，主人格硬停自己派出的分支） ----
 
@@ -166,15 +181,14 @@ export const branchAlreadyFinishedText = (id: string): string =>
 export const NOTHING_MORE_TO_STOP = "Nothing more to stop."
 
 /** 主人格经 branch_stop 停下的分支：只出现在 afterLate 补投里 */
-export const branchStoppedByParentText = (id: string): string =>
-  `[Branch "${id}" was stopped at your request (${BRANCH_STOP_TOOL_NAME}) before finishing.]`
+export const branchStoppedByParentBody = (id: string): string =>
+  `Branch "${id}" was stopped at your request (${BRANCH_STOP_TOOL_NAME}) before finishing.`
 /**
  * 随主会话一起停下的分支（连带停）：写明"随主会话一起停"且把"可唤醒续跑"放在通知当下，
  * 模型才会用 branch_send 接原分支，而不是重派或误以为用户单停；改字前先用 spikes/delegation-live 复跑
  */
 export const branchStoppedWithSessionBody = (id: string): string =>
   `Branch "${id}" was stopped together with this session when the user stopped the session. It did not fail. ${BRANCH_SEND_TOOL_NAME} wakes it to continue from where it stopped.`
-export const branchStoppedWithSessionText = (id: string): string => `[${branchStoppedWithSessionBody(id)}]`
 
 // ---- delegate（2026-12-15，按类委派给不带此刻认知的子代理） ----
 
@@ -211,9 +225,9 @@ export const delegateRule = (kinds: Readonly<Record<string, string>>): string =>
     .map(([name, description]) => `- ${name}: ${description}`)
     .join("\n")}`
 
-/** 子代理分支任务消息的开头（正文 = 开头 + 空行 + 任务） */
+/** 子代理分支任务消息的开场白（形状同 fork 任务：开场白一段 + 任务一段） */
 export const DELEGATE_TASK_OPENING =
-  "[Task delegated to you by another session. You cannot see that session's conversation; everything you have is this task. Your final reply is returned to it verbatim, so put everything it needs in it. If you need something, ask in your final reply; it can send you more messages. You cannot fork or delegate from here.]"
+  "Task delegated to you by another session. You cannot see that session's conversation; everything you have is this task. Your final reply is returned to it verbatim, so put everything it needs in it. If you need something, ask in your final reply; it can send you more messages. You cannot fork or delegate from here."
 
 export const DELEGATE_NESTED_TEXT =
   "Branches cannot delegate. Put what needs another agent into your final reply."

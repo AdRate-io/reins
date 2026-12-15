@@ -6,7 +6,8 @@
  *   （静态 needsApproval 由 TanStack 自己的审批中断处理）。
  * - reins 工具（脑子模块的 compact / pin / fetch_blob / memory / handoff …）→ TanStack 工具：把 execute 包一层，
  *   造出 reins 的 ToolContext（toolCallId、存储、emit 留痕），结果按 reins 规则归一后存进 bridge.outputs，
- *   afterTool 钩子从那里拿到精确的 content / isError，而不是 TanStack JSON 化之后的形态。
+ *   afterTool 钩子从那里拿到精确的 content / isError，而不是 TanStack JSON 化之后的形态。存的是归一后、**未截断信任**的结果，
+ *   片段信任由适配器落日志前经 core `settleToolOutput` 按工具资格截断。
  */
 import {
   errorMessageOf,
@@ -133,9 +134,9 @@ export function toTanstackTool(tool: ReinsTool, bridge: ToolBridge): AnyTool {
         throw new Error(result.content[0]?.type === "text" ? result.content[0].text : "Invalid arguments")
       }
       const raw = await execute(input, ctx)
-      const result: ToolResult = tool.toModelOutput
-        ? { content: tool.toModelOutput(raw) }
-        : normalizeToolOutput(raw)
+      // toModelOutput 的产出与 execute 返回值过同一道形状校验（与 runLoop 同口径）；片段信任的截断在落日志前由适配器
+      // 调 core settleToolOutput 做（工具输出的信任边界只有那一处）
+      const result: ToolResult = normalizeToolOutput(tool.toModelOutput ? tool.toModelOutput(raw) : raw)
       bridge.outputs.set(toolCallId, result)
       // isError 在 TanStack 里只能以"执行抛错"表达；正文已存在 outputs，抛出去的文本只给 TanStack 的客户端看
       if (result.isError) throw new Error(textOf(result))

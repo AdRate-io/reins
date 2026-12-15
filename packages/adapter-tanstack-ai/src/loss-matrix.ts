@@ -3,7 +3,7 @@
  * 与 lowering-pi 的 LossMatrix 同形（事件 type → 可能落点列表）。宿主扩展事件按通配键 `"ext.*"` 查
  * （与 lowering-pi `declaredLandings` 同一约定）：表里没有具体的 `ext.xxx` 键。
  */
-import type { LossKind } from "@reinsjs/core"
+import { FRAME_ESCAPED_NOTE, type LossKind, NOT_SYSTEM_TRUSTED_NOTE } from "@reinsjs/core"
 
 export interface LossEntry {
   kind: LossKind
@@ -17,12 +17,18 @@ const dropped = (note: string): LossEntry => ({ kind: "dropped", landing: "none"
 
 const OPS = dropped("operational event, not sent (the default projection already filters it)")
 
+/**
+ * 各档信任的长相（不加框 / `<system_note>` / relayed / untrusted 框）只经 core 呈现函数定，不算有损；
+ * relayed / untrusted 框里转义过本框的闭合才算（落点 note 用 core `FRAME_ESCAPED_NOTE`）
+ */
+const ESCAPED = FRAME_ESCAPED_NOTE
+
 export const TANSTACK_LOSS_MATRIX: Readonly<Record<string, readonly LossEntry[]>> = {
   "core.user_message": [
     exact("user"),
     lossy(
       "user",
-      "a user message sitting between a tool_call and its tool_result is moved after that batch of results (tool results must immediately follow their call), untrusted content is escaped, or an image stored by reference is replaced with placeholder text (the TanStack path does not load blobs), or an image whose type is outside image/jpeg, png, gif, webp (logged before that check existed) is replaced with placeholder text naming its type",
+      `a user message sitting between a tool_call and its tool_result is moved after that batch of results (tool results must immediately follow their call), ${ESCAPED}, or an image stored by reference is replaced with placeholder text (the TanStack path does not load blobs), or an image whose type is outside image/jpeg, png, gif, webp (logged before that check existed) is replaced with placeholder text naming its type`,
     ),
   ],
   "core.model_text": [
@@ -38,11 +44,11 @@ export const TANSTACK_LOSS_MATRIX: Readonly<Record<string, readonly LossEntry[]>
     exact("tool"),
     lossy(
       "tool",
-      "untrusted content is escaped, or an image stored by reference is replaced with placeholder text (the TanStack path does not load blobs), or an image whose type is outside image/jpeg, png, gif, webp (logged before that check existed) is replaced with placeholder text naming its type",
+      `${ESCAPED}, or an image stored by reference is replaced with placeholder text (the TanStack path does not load blobs), or an image whose type is outside image/jpeg, png, gif, webp (logged before that check existed) is replaced with placeholder text naming its type`,
     ),
     lossy(
       "tool-error-field",
-      "isError lands only in ModelMessage.error; whether the model is told is up to the adapter",
+      "isError lands only in ModelMessage.error; whether the model is told is up to the adapter (placeholder and escape notes as for the tool landing may follow)",
     ),
   ],
   "core.system_note": [
@@ -50,8 +56,14 @@ export const TANSTACK_LOSS_MATRIX: Readonly<Record<string, readonly LossEntry[]>
       "user-role",
       "TanStack messages have no system role, so it is wrapped in a <system_note> tag and sent as user",
     ),
+    // 非 system 信任的说明（模型写的 pin、handoff 摘要，缺省 untrusted 的记忆索引）：内层进 relayed / untrusted 框，可能带转义
+    lossy("user-role", `${NOT_SYSTEM_TRUSTED_NOTE}; may be followed by: ${ESCAPED}`),
   ],
-  "core.compaction": [lossy("user-text", "the summary is rendered as user-role text")],
+  "core.compaction": [
+    lossy("user-text", "the summary is rendered as user-role text"),
+    // 只有 untrusted 的摘要包框（core presentCompaction）
+    lossy("user-text", `the summary is rendered as user-role text; ${ESCAPED}`),
+  ],
   "core.approval_request": [OPS],
   "core.approval_decision": [OPS],
   "core.run_paused": [OPS],

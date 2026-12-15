@@ -2,20 +2,23 @@
  * 分支回复的取法与文案、追加消息的重建（异步分支 fork 方案第二节「回复怎么回去」）。
  *
  * - `branchReplyOf`：分支最后一个 run 的结局 + 本次 run 最后的回复（最后一次工具调用之后的正文）；
- * - `branchReplyDraft`：把回复做成投回主会话的草稿（actor host、untrusted、来源 `fork.reply`，ref 带 seq 作幂等键）；
+ * - `branchReplyDraft`：把回复做成投回主会话的草稿（actor host、来源 `fork.reply`，ref 带 seq 作幂等键）；
+ *   框架通知一段（trust system）、分支原话一段（untrusted）、截断说明一段（system），直接是落盘形状；
  * - `branchMessagesOf`：从主会话日志重建发给某分支的全部 branch_send 消息，与当初 dispatch 的草稿逐字相同（宿主进程死后原样再交）。
  *
  * 草稿只能进程内写入（runLoop / agent.run 的 input、宿主自己的 pullInput、handler.submit / agent.submit）：
- * 经 HTTP 会被服务端重建成 actor user、principal 信任，回复丢掉 untrusted 包裹。
+ * 经 HTTP 会被服务端重建成 actor user、principal 信任，片段信任全部丢掉。
  */
 import {
   type AwaitingCall,
+  type ContentPart,
   createCoreRegistry,
   type Event,
   type EventDraft,
   type EventSchemaRegistry,
   isEventShell,
   lastRunMarker,
+  normalizeTrust,
   type PauseReason,
   RUN_MARKER_TYPES,
   type RunStatus,
@@ -33,19 +36,22 @@ import {
   BRANCH_REPLY_SOURCE,
   BRANCH_SEND_TOOL_NAME,
   BRANCH_TEXT_MAX,
-  branchPerRunLimitText,
-  branchReplyTruncatedText,
+  branchErrorBody,
+  branchFinishedWithoutReplyBody,
+  branchHandedOffBody,
+  branchPausedBody,
+  branchPerRunLimitBody,
+  branchReplyHeading,
+  branchReplyTruncatedBody,
   branchStoppedByHostBody,
-  branchStoppedByHostText,
-  branchStoppedByParentText,
+  branchStoppedByParentBody,
   branchStoppedByUserBody,
-  branchStoppedByUserText,
   branchStoppedWithSessionBody,
-  branchStoppedWithSessionText,
   DEFAULT_BRANCH_REPLY_MAX_CHARS,
+  LAST_WORDS_LEAD,
   MIN_BRANCH_REPLY_MAX_CHARS,
 } from "./rules.js"
-import { branchTaskOf, deliveryIdOf, SEND_TOOL_NAMES, succeededCallIds } from "./task.js"
+import { branchTaskOf, deliveryIdOf, openingParts, SEND_TOOL_NAMES, succeededCallIds } from "./task.js"
 
 export type BranchReply =
   | { status: "done"; seq: number; text: string }
@@ -193,9 +199,12 @@ export function clip(text: string, max: number): string {
 }
 
 /**
- * 投回主会话的草稿：core.user_message、actor host、trust untrusted（分支可能读过外部内容）、
- * provenance `{ source: BRANCH_REPLY_SOURCE, ref: "<branch>#<seq>" }`（建议宿主拿 ref 当投回的幂等键；submit 按它查重）。
- * 正文超过 maxChars（缺省 20000，≥ 1000 的整数）时截断并在末尾注明全文在哪个会话
+ * 投回主会话的草稿：core.user_message、actor host、provenance `{ source: BRANCH_REPLY_SOURCE, ref: "<branch>#<seq>" }`
+ * （建议宿主拿 ref 当投回的幂等键；submit 按它查重）。内容至多三段，直接是落盘形状（`normalizeTrust`）：
+ * ① 框架的结局通知（trust system；有分支原话时以引导句或 `\nIts last words:` 收尾）；② 分支原话（不写 trust，即事件下限
+ * untrusted——分支可能读过外部内容）；③ 截断时注明全文在哪个会话（trust system）。所以有原话时事件 trust 是 untrusted，
+ * 没有时整条是框架的话、事件 trust 是 system——宿主要认分支回报请按 provenance.source，别按 trust。
+ * 原话超过 maxChars（缺省 20000，≥ 1000 的整数）时截断
  */
 export function branchReplyDraft(
   branchSessionId: string,
@@ -212,75 +221,63 @@ export function branchReplyDraft(
   const id = branchSessionId
   const truncated = reply.text.length > maxChars
   const text = clip(reply.text, maxChars)
-  const lastWords = text !== "" ? `\nIts last words:\n${text}` : ""
-  let body: string
+  const lead = text !== "" ? LAST_WORDS_LEAD : ""
+  let notice: string
   switch (reply.status) {
     case "done":
-      body =
-        text !== ""
-          ? `[Reply from branch "${id}"]\n${text}`
-          : `[Branch "${id}" finished without a final reply.]`
+      notice = text !== "" ? branchReplyHeading(id) : branchFinishedWithoutReplyBody(id)
       break
     case "handoff":
-      body = `[Branch "${id}" handed off to session "${reply.toSessionId}".]${lastWords}`
+      notice = `${branchHandedOffBody(id, reply.toSessionId)}${lead}`
       break
     case "error":
-      body = `[Branch "${id}" stopped with an error (${reply.category}).]${lastWords}`
+      notice = `${branchErrorBody(id, reply.category)}${lead}`
       break
     default:
-      body = reply.stopped
-        ? `${stoppedNoticeOf(id, reply.stoppedBy)}${lastWords}`
-        : `${pausedNoticeOf(id, reply)}${lastWords}`
+      notice = reply.stopped
+        ? `${stoppedNoticeBodyOf(id, reply.stoppedBy)}${lead}`
+        : `${pausedNoticeBodyOf(id, reply)}${lead}`
   }
-  if (truncated) body += `\n${branchReplyTruncatedText(id, maxChars)}`
+  const parts: ContentPart[] = [{ type: "text", text: notice, trust: "system" }]
+  if (text !== "") parts.push({ type: "text", text, trust: "untrusted" })
+  if (truncated) parts.push({ type: "text", text: branchReplyTruncatedBody(id, maxChars), trust: "system" })
+  // 库自己写的混合内容直接产出落盘形状：每段显式标信任、写入方给 system，事件 trust 取各段最低一档
+  // （有原话时 untrusted、原话段的 trust 字段随之去掉；没有时整条 system）
+  const settled = normalizeTrust("system", parts)
   return {
     type: "core.user_message",
     actor: "host",
-    trust: "untrusted",
+    trust: settled.trust,
     provenance: { source: BRANCH_REPLY_SOURCE, ref: `${id}#${reply.seq}` },
-    payload: { content: [{ type: "text", text: body }] },
+    payload: { content: settled.parts },
   }
 }
 
 /**
- * 未停止的暂停通知：只有 budget 单次运行触顶（续一次即新额度）讲明可续与第几次；其余原因码（整理卡住、
+ * 未停止的暂停通知（无框正文）：只有 budget 单次运行触顶（续一次即新额度）讲明可续与第几次；其余原因码（整理卡住、
  * 宿主自定义码、host 暂停）保持只报原因——未经真模型验证，且续跑不一定解得开
  */
-function pausedNoticeOf(id: string, reply: Extract<BranchReply, { status: "paused" }>): string {
+function pausedNoticeBodyOf(id: string, reply: Extract<BranchReply, { status: "paused" }>): string {
   if (reply.reason === "budget" && reply.code === BUDGET_PAUSE_CODE)
-    return branchPerRunLimitText(id, reply.budgetPauses ?? 1)
-  return `[Branch "${id}" is paused (${reply.reason}).]`
+    return branchPerRunLimitBody(id, reply.budgetPauses ?? 1)
+  return branchPausedBody(id, reply.reason)
 }
 
 /**
- * 停止通知的无框正文（user / cascade / host 三种来源）：branch_stop 发现分支之前就被别人停了时，接在结果开头。
- * parent 不走这里（branch_stop 自己停的另有结果文案）；缺失按 user
+ * 停止通知的无框正文，按停止来源四句。**刻意不对称**：用户停的那句不提可唤醒（2026-12-14 先问用户），
+ * 连带停与主会话自停的提。投回主会话时是框架那段；branch_stop 发现分支之前就被别人停了时接在结果开头（不会是 parent）。
+ * parent 只出现在 branch_stop 等不到停稳时的 afterLate 补投里；缺失按 user
  */
-export function stoppedNoticeBodyOf(id: string, by: Exclude<StopBy, "parent"> | undefined): string {
+export function stoppedNoticeBodyOf(id: string, by: StopBy | undefined): string {
   switch (by) {
     case "host":
       return branchStoppedByHostBody(id)
+    case "parent":
+      return branchStoppedByParentBody(id)
     case "cascade":
       return branchStoppedWithSessionBody(id)
     default:
       return branchStoppedByUserBody(id)
-  }
-}
-
-/**
- * 停止通知（投回主会话那条的开头），按停止来源四句。**刻意不对称**：用户停的那句不提可唤醒（2026-12-14 先问用户），
- * 连带停与主会话自停的提。parent 只出现在 branch_stop 等不到停稳时的 afterLate 补投里；缺失按 user
- */
-export function stoppedNoticeOf(id: string, by: StopBy | undefined): string {
-  switch (by) {
-    case "host":
-      return branchStoppedByHostText(id)
-    case "parent":
-      return branchStoppedByParentText(id)
-    case "cascade":
-      return branchStoppedWithSessionText(id)
-    default:
-      return branchStoppedByUserText(id)
   }
 }
 
@@ -311,24 +308,31 @@ export function branchSendArgsOf(args: unknown): { branch: string; message: stri
   return { branch: textArg(o, "branch", BRANCH_ID_MAX), message: textArg(o, "message", BRANCH_TEXT_MAX) }
 }
 
-/** branch_send 的草稿：dispatch 与 branchMessagesOf 都调它。ref 用 deliveryId——两条追加消息同时在信箱里时认领键不能相同 */
+/**
+ * branch_send 的草稿：dispatch 与 branchMessagesOf 都调它。ref 用 deliveryId——两条追加消息同时在信箱里时认领键不能相同。
+ * 内容是"开场白（system）+ 消息（主会话模型写的）"两段（`openingParts`），事件 actor / trust 都是 model，直接是落盘形状
+ */
 export function branchMessageDraft(
   sessionId: string,
   toolCallId: string,
   message: string,
 ): BranchMessageDraft {
+  const settled = normalizeTrust("model", openingParts(BRANCH_MESSAGE_OPENING, message))
   return {
     type: "core.user_message",
     actor: "model",
+    trust: settled.trust,
     provenance: { source: BRANCH_MESSAGE_SOURCE, ref: deliveryIdOf(sessionId, toolCallId) },
-    payload: { content: [{ type: "text", text: `${BRANCH_MESSAGE_OPENING}\n\n${message}` }] },
+    payload: { content: settled.parts },
   }
 }
 
 /**
  * 从主会话原始事件重建发给某个分支的全部 branch_send 消息（按 seq 顺序）：name 为 branch_send、配对 tool_result `isError === false`、
  * 入参经 `branchSendArgsOf` 归一后 `branch === branchSessionId` 的调用。入参归一抛错、找不到配对结果的跳过。
- * 被 Socket `rewrite` 改过入参的调用按日志里的原参重建（已知边界）
+ * 被 Socket `rewrite` 改过入参的调用按日志里的原参重建（已知边界）。
+ * 可信通道之前发出的消息在分支里是单段（`[开场白]\n\n消息`），这里重建出的是现行两段形状：投递键（provenance ref）不变，
+ * submit 按它查重，不会重复写入；正文经 `bodyAfterOpening` 读出与老消息相同
  */
 export function branchMessagesOf(raw: readonly unknown[], branchSessionId: string): BranchMessageDraft[] {
   const shells = raw.filter(isEventShell) as Event[]

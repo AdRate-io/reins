@@ -23,7 +23,7 @@ import {
 } from "@reinsjs/core"
 import { isTextMime } from "../spill/spill.js"
 import { SESSION_RECALL_TOOL_NAME, sessionStorageErrorText } from "./rules.js"
-import { MIN_BODY_ROOM, shownSessionId, toolNameOf } from "./text.js"
+import { authorOf, MIN_BODY_ROOM, shownSessionId, toolNameOf } from "./text.js"
 import { errText, fail, isObject, ok, type ToolOutput, throwIfAborted, type WarnOnce } from "./util.js"
 
 export interface RecallArgs {
@@ -125,10 +125,13 @@ export function createRecaller(opts: {
     // 白名单类型且 transcriptOf 读得出：这里再过一次注册表拿升级后的载荷
     const p = registry.read(line).payload as Record<string, unknown>
     switch (line.type) {
-      case "core.user_message":
-        header = `[Recalled user message seq ${seq} from session ${shownId}. Original content follows verbatim.]`
+      case "core.user_message": {
+        // 写明作者与来源（与 session_read 同一口径）：分支回复、分支任务、宿主投递不是用户说的
+        const source = typeof line.provenance?.source === "string" ? line.provenance.source : undefined
+        header = `[Recalled ${authorOf(line.actor, source)} message seq ${seq} from session ${shownId}. Original content follows verbatim.]`
         body = flattenForRecall(p.content)
         break
+      }
       case "core.model_text":
         header = `[Recalled assistant reply seq ${seq} from session ${shownId}. Original content follows verbatim.]`
         body = String(p.text)

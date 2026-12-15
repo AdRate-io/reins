@@ -18,15 +18,17 @@
 import {
   type ContentPart,
   type Event,
+  FRAME_ESCAPED_NOTE,
   isImageRef,
   type LandingRecord,
   type LoweringCapabilities,
+  presentParts,
   renderToolReference,
+  systemNoteFrame,
   type ToolSpec,
 } from "@reinsjs/core"
 import {
   DEFERRED_NOTE,
-  ESCAPED_NOTE,
   foreignOrigin,
   type IrBlock,
   type IrItem,
@@ -45,7 +47,7 @@ import {
   unsupportedImagePlaceholder,
 } from "../media.js"
 import type { FetchModel } from "../models.js"
-import { DIRECTIVE_NOTE, framedSummary, framedSystemNote } from "../notes.js"
+import { framedSummary, noteTakesSystemRole, userRoleNoteOf } from "../notes.js"
 import { splitResponsesToolCallId } from "../tool-call-id.js"
 
 export type ResponsesInputContent =
@@ -99,6 +101,8 @@ export interface ResponsesEncodeInput {
 }
 
 const ERROR_PREFIX = "[tool error]\n"
+const TEXT_BEFORE_IMAGES_NOTE =
+  "text that followed an image (including the closing tag of the result's trust frame) moves before the images, since the output puts all text first"
 const EMPTY_NOTE = "the content is empty, so no empty message is sent"
 const ENCRYPTED_INCLUDE = "reasoning.encrypted_content"
 
@@ -246,7 +250,7 @@ export function encodeResponsesRequest(input: ResponsesEncodeInput): {
           item.deferred
             ? `the user message sits between a tool call and its results; ${DEFERRED_NOTE}`
             : undefined,
-          item.escaped ? ESCAPED_NOTE : undefined,
+          item.escaped ? FRAME_ESCAPED_NOTE : undefined,
           omittedNote(c.omitted),
           c.unavailable ? IMAGE_UNAVAILABLE_NOTE : undefined,
           c.badMime ? IMAGE_UNSUPPORTED_NOTE : undefined,
@@ -255,13 +259,20 @@ export function encodeResponsesRequest(input: ResponsesEncodeInput): {
         break
       }
       case "tool_result": {
-        const c = contentOf(item.parts, capabilities)
+        const presented = presentParts(item.event, item.parts, "tool_result", { markers: item.markers })
+        const c = contentOf(presented.parts, capabilities)
         const hasImage = c.content.some((b) => b.type === "input_image")
         const text = c.content
           .filter((b): b is Extract<ResponsesInputContent, { type: "input_text" }> => b.type === "input_text")
           .map((b) => b.text)
           .join("\n")
         const prefixed = item.isError ? ERROR_PREFIX + text : text
+        // 文本集中在图片前：原来排在图片之后的文字（含信任框的闭合标签）被挪到前面，混排顺序变了就记 lossy
+        const reordered =
+          hasImage &&
+          c.content.some(
+            (b, i) => b.type === "input_text" && c.content.slice(0, i).some((x) => x.type === "input_image"),
+          )
         // 只有文本就用字符串（最兼容）；带媒体（都在 input_image 里）时 output 为内容块数组（文本在前，前缀一并放进去）
         const output: string | ResponsesInputContent[] = hasImage
           ? [
@@ -274,7 +285,8 @@ export function encodeResponsesRequest(input: ResponsesEncodeInput): {
           call_id: splitResponsesToolCallId(item.toolCallId).callId,
           output,
         })
-        const lossy = item.escaped || item.isError || c.omitted.size > 0 || c.unavailable || c.badMime
+        const lossy =
+          presented.escaped || item.isError || reordered || c.omitted.size > 0 || c.unavailable || c.badMime
         land(
           landings,
           item.event,
@@ -283,11 +295,12 @@ export function encodeResponsesRequest(input: ResponsesEncodeInput): {
           item.isError
             ? "the Responses function_call_output has no error flag, so isError is expressed with a [tool error] prefix"
             : undefined,
+          reordered ? TEXT_BEFORE_IMAGES_NOTE : undefined,
           omittedNote(c.omitted),
           c.unavailable ? IMAGE_UNAVAILABLE_NOTE : undefined,
           c.badMime ? IMAGE_UNSUPPORTED_NOTE : undefined,
           c.relayed ? RELAY_DIALECT_NOTE : undefined,
-          item.escaped ? ESCAPED_NOTE : undefined,
+          presented.escaped ? FRAME_ESCAPED_NOTE : undefined,
         )
         break
       }
@@ -299,36 +312,32 @@ export function encodeResponsesRequest(input: ResponsesEncodeInput): {
           "lossy",
           "user-text",
           "the summary is rendered as user-role text",
-          item.escaped ? ESCAPED_NOTE : undefined,
+          item.escaped ? FRAME_ESCAPED_NOTE : undefined,
           item.deferred ? DEFERRED_NOTE : undefined,
         )
         break
       }
       case "system_note": {
-        if (capabilities.midConversationSystem && !item.directive) {
+        if (noteTakesSystemRole(item, capabilities)) {
+          // system 信任的说明内层不加框（presentNote），所以这里不会有转义
           items.push({ role: systemRole, content: [{ type: "input_text", text: item.text }] })
-          land(
-            landings,
-            item.event,
-            item.escaped ? "lossy" : "exact",
-            systemRole,
-            item.escaped ? ESCAPED_NOTE : undefined,
-            item.deferred ? DEFERRED_NOTE : undefined,
-          )
+          land(landings, item.event, "exact", systemRole, item.deferred ? DEFERRED_NOTE : undefined)
         } else {
           items.push({
             role: "user",
-            content: [{ type: "input_text", text: framedSystemNote(item.noteKind, item.text) }],
+            content: [{ type: "input_text", text: systemNoteFrame(item.noteKind, item.text) }],
           })
           land(
             landings,
             item.event,
             "lossy",
             "user-role",
-            item.directive
-              ? DIRECTIVE_NOTE
-              : "the host declared that this upstream does not support mid-conversation system, so it is wrapped in a <system_note> tag and sent with the user role",
-            item.escaped ? ESCAPED_NOTE : undefined,
+            userRoleNoteOf(
+              item,
+              capabilities,
+              "the host declared that this upstream does not support mid-conversation system, so it is wrapped in a <system_note> tag and sent with the user role",
+            ),
+            item.escaped ? FRAME_ESCAPED_NOTE : undefined,
             item.deferred ? DEFERRED_NOTE : undefined,
           )
         }

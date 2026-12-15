@@ -2,19 +2,25 @@
  * system_note 的落点（S1 结论）。
  *
  * pi-ai 的 Message 没有 system 角色，所以：
- * - 模型支持中途 system 时：先当 user 消息放进 Context，文本前加内部标记；在 pi-ai 的 onPayload 钩子里
+ * - 模型支持中途 system、说明是 system 信任且不是 directive 时：先当 user 消息放进 Context，文本前加内部标记；在 pi-ai 的 onPayload 钩子里
  *   把带标记的消息改写成线协议的 system 消息并归位，标记随之剥掉。
  *   ⚠️ 标记必须是调用方伪造不了的：onPayload 只看得到请求体，分不出一条 user 消息是我们生成的说明还是用户原话，
  *   而用户文本经 HTTP 原样进日志。所以 PiAiLowering 每个请求用 `newSystemNoteMark()` 取一枚带随机数的标记、
  *   随 payload 带到 stream（全库审查 2026-11-25 #3：固定标记曾让以它开头的用户话被抬成 system / developer）。
  *   静态的 `SYSTEM_NOTE_MARK` 只是独立调用这些函数时的缺省值，此时由调用方保证用户文本不以它开头。
- * - 不支持时：以 <system_note> 标签包住、仍走 user 角色，有损矩阵记为 lossy(user-role)。
+ *   只有 system 信任的说明会带标记（eventsToContext 判），所以这里的改写只会把框架与宿主的话抬成 system；
+ *   模型写的 pin、handoff 摘要、缺省 untrusted 的记忆索引一律走下一档。
+ * - 其余：以 core `systemNoteFrame` 的 <system_note kind> 标签包住、仍走 user 角色，有损矩阵记为 lossy(user-role)。
  *
  * Anthropic 摆放规则（官方，违反即 400）：不能是首条；必须紧跟 user 轮（含 tool_result 的 user）；
  * 后接 assistant 或收尾；连续多条 system 视为一组。
  * OpenAI Responses：input 项里 developer / system 消息可出现在任意位置，无归位需求。
  */
-import type { SystemNotePayload } from "@reinsjs/core"
+/**
+ * 说明以 user 文本送达时的 `<system_note kind="…">` 外框：唯一写法在 core（`systemNoteFrame`），
+ * 本包的公开名 `framedSystemNote` 只是它的再导出（两条降级线与 TanStack 长相一致靠这一份）
+ */
+export { systemNoteFrame as framedSystemNote } from "@reinsjs/core"
 
 export const SYSTEM_NOTE_MARK = "[[reins:system_note]]"
 
@@ -28,11 +34,6 @@ export function newSystemNoteMark(): string {
 
 export function markSystemNote(text: string, mark: string = SYSTEM_NOTE_MARK): string {
   return `${mark}${text}`
-}
-
-/** 不支持中途 system 的模型：用标签框住，让模型知道这不是用户说的 */
-export function framedSystemNote(kind: SystemNotePayload["kind"], text: string): string {
-  return `<system_note kind="${kind}">\n${text}\n</system_note>`
 }
 
 interface WireMessage {

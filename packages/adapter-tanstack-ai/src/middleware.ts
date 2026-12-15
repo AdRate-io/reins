@@ -35,6 +35,7 @@ import {
   type BeforeToolDecision,
   type BlobStore,
   BUILTIN_APPROVAL_POLICY,
+  type ContentPart,
   type CoreEvent,
   type CoreEventOf,
   computeConfigHash,
@@ -57,12 +58,14 @@ import {
   type MaybePromise,
   type MemoryStore,
   type ModelRef,
+  normalizeTrust,
   outcomeUnknownText,
   type Principal,
   type ProjectionStrategy,
   pauseDetailOf,
   pendingToolCalls,
   project,
+  quoteToolName,
   RunStateError,
   readTimeline,
   resolveReserveTokens,
@@ -70,6 +73,7 @@ import {
   resolveSocketPause,
   roughTokenEstimate,
   type Socket,
+  settleToolOutput,
   stopTextsOf,
   type TokenEstimator,
   type TokenUsage,
@@ -78,10 +82,11 @@ import {
   type ToolContext,
   type ToolResult,
   type ToolResultDraft,
+  type Trust,
   type TurnContext,
   type TurnDecision,
+  textOfParts,
   toolBatchOf,
-  toolResultTrust,
   toolStartedAt,
   toolsBoundDrafts,
   uuidv7,
@@ -158,7 +163,10 @@ export interface ReinsMiddlewareOptions {
   warn?: (message: string) => void
   /** 工具表与上一次 run 相比有增删时追加模型可见的说明（P1，缺省开）；快照事件 `core.tools_bound` 一律记 */
   announceToolChanges?: boolean
-  /** trust 标注（技术方案 §14）：untrusted 内容（工具输出）翻译时包 `<untrusted source=…>`。缺省开；关掉是宿主自担提示注入风险 */
+  /**
+   * 信任框：模型看到的长相按片段信任定（core `presentParts` / `presentNote`，与降级层同一份）——untrusted 与 model 写的内容进带后缀的框、
+   * 用户位置的 system 片段进 `<system_note>`。缺省开；关掉是宿主自担提示注入风险
+   */
   trustMarkers?: boolean
   /** 测试注入 */
   now?: () => number
@@ -177,16 +185,50 @@ const CONTENT_TYPES: ReadonlySet<string> = new Set([
   "core.tool_result",
 ])
 
+/**
+ * 不执行的调用落日志的结果：框架写的话，**按来源定信任**（不按 isError 或字符串推断），已是落盘形状（`normalizeTrust`）。
+ * 与 runLoop 的 `frameworkResult` 同形同信任：停止 / 拦截 / 结果未知 / reins 自己生成的拒绝是 system（工具结果位置不加框）；
+ * 审批人写了理由的拒绝整条 principal；混进客户端原文的那段显式 untrusted（事件 trust 随之降到 untrusted、框架那段仍是 system）
+ */
+interface Refusal {
+  trust: Trust
+  content: ContentPart[]
+}
+
+/** 单段框架结果 */
+function refusalOf(text: string, trust: Trust = "system"): Refusal {
+  return refusalOfParts([{ type: "text", text }], trust)
+}
+
+/** 多段框架结果：片段上显式写的 trust 保留，其余按 `trust`；事件 trust 取最低一档 */
+function refusalOfParts(parts: ContentPart[], trust: Trust = "system"): Refusal {
+  const settled = normalizeTrust(trust, parts)
+  return { trust: settled.trust, content: settled.parts }
+}
+
+/** Socket（宿主或 brain 代码）的 block 文字：框架的话 */
+function blockedRefusal(text: string): Refusal {
+  return refusalOf(`Tool call blocked: ${text}`)
+}
+
+/**
+ * 审批被拒的结果，与 runLoop 同形同信任：无理由 `Approval denied`（system）；有理由 `Approval denied: <reason>` 整条 principal
+ * （审批人的话，措辞不变）。reins 自己生成的拒绝（改参批准、未登记审批中断）由调用方以 system 落，不走这里——
+ * 不按结论的 `by` 认：TanStack 通用中断的答复连 `by` 都是客户端自报的
+ */
+function approvalDeniedRefusal(reason: string | undefined): Refusal {
+  return reason ? refusalOf(`Approval denied: ${reason}`, "principal") : refusalOf("Approval denied")
+}
+
 type Verdict =
   | { kind: "proceed" }
   | { kind: "rewrite"; args: unknown }
-  | { kind: "block"; text: string }
-  | { kind: "await" }
   /**
-   * 不执行、原样落 text（判定时就定稿，两处落点同一句）：开始动手后中断、没留下结果的不可重放调用落"结果未知"（与 runLoop 同一判据）；
-   * reins 工具的 needsApproval 抛错落 `APPROVAL_CHECK_FAILED_TEXT`（与 runLoop 同口径）
+   * 不执行、原样落 `refusal`（判定时就定稿，两处落点同一份）：Socket 的 block、审批拒绝、开始动手后中断的不可重放调用的
+   * "结果未知"（与 runLoop 同一判据）、reins 工具的 needsApproval 抛错（`APPROVAL_CHECK_FAILED_TEXT`）等
    */
-  | { kind: "unknown"; text: string }
+  | { kind: "block"; refusal: Refusal }
+  | { kind: "await" }
 
 interface TurnState {
   ctx: TurnContext
@@ -804,7 +846,9 @@ export function reinsMiddleware(options: ReinsMiddlewareOptions): ReinsChatMiddl
     if (onNativeCard(s, name))
       return {
         kind: "block",
-        text: "the arguments were rewritten by a socket, but TanStack's native approval card shows the arguments the model wrote, so the call was not executed",
+        refusal: blockedRefusal(
+          "the arguments were rewritten by a socket, but TanStack's native approval card shows the arguments the model wrote, so the call was not executed",
+        ),
       }
     return { kind: "rewrite", args }
   }
@@ -819,6 +863,16 @@ export function reinsMiddleware(options: ReinsMiddlewareOptions): ReinsChatMiddl
     const t = s.hostTools.get(name) ?? s.wrapped.get(name)
     return t !== undefined && typeof t.execute !== "function"
   }
+  /**
+   * reins 知道这个名字的工具：上次交给引擎的表、宿主工具、包装过的 reins 工具或本轮工具表里有。都没有的调用，引擎查不到工具、
+   * 自己产出 "Unknown tool" 错误——那是框架的话，改落 reins 的文案（名字经 quoteToolName 回显）。排在后面的宿主中间件
+   * 另加的工具 reins 不知道：它的失败结果会被当成未知工具，这是安全方向（不执行的说明、不提权外部文字）
+   */
+  const knownTool = (s: RunState, name: string): boolean =>
+    s.lastTools.some((t) => t.name === name) ||
+    s.hostTools.has(name) ||
+    s.wrapped.has(name) ||
+    toolNamed(s, name) !== undefined
 
   /**
    * 原生审批的答复记成 approval_decision（全库审查 2026-11-25 #5）。在 beforeTools 边界、Socket 管线之前落：
@@ -913,16 +967,20 @@ export function reinsMiddleware(options: ReinsMiddlewareOptions): ReinsChatMiddl
       // 中断不重放（与 runLoop 同一判据）：工具不在表里按不可重放处理
       if (started.has(toolCallId) && (tool === undefined || !isReplayable(tool))) {
         s.verdicts.set(toolCallId, {
-          kind: "unknown",
-          text: outcomeUnknownText(tool, started.get(toolCallId)),
+          kind: "block",
+          refusal: refusalOf(outcomeUnknownText(tool, started.get(toolCallId))),
         })
         continue
       }
       const decided = decisions.get(toolCallId)
       if (decided && !decided.approved) {
+        // 改参批准被拒（本 run 的 init 从原生答复里认出、刚由 recordNativeResolutions 记下拒绝结论）是 reins 生成的拒绝：system。
+        // 理由里的入参是 JSON.stringify 过的（同 quoteToolName 的做法），只是一个字符串
         s.verdicts.set(toolCallId, {
           kind: "block",
-          text: `Approval denied${decided.reason ? `: ${decided.reason}` : ""}`,
+          refusal: s.editRefused.has(toolCallId)
+            ? refusalOf(decided.reason ? `Approval denied: ${decided.reason}` : "Approval denied")
+            : approvalDeniedRefusal(decided.reason),
         })
         continue
       }
@@ -945,7 +1003,7 @@ export function reinsMiddleware(options: ReinsMiddlewareOptions): ReinsChatMiddl
         break
       }
       if (typeof verdict === "object" && "block" in verdict) {
-        s.verdicts.set(toolCallId, { kind: "block", text: verdict.block })
+        s.verdicts.set(toolCallId, { kind: "block", refusal: blockedRefusal(verdict.block) })
         continue
       }
       let approval = typeof verdict === "object" && "defer" in verdict ? verdict.defer : undefined
@@ -990,10 +1048,7 @@ export function reinsMiddleware(options: ReinsMiddlewareOptions): ReinsChatMiddl
                 detail: { phase: "needsApproval", toolCallId },
               },
             })
-            s.verdicts.set(toolCallId, {
-              kind: "unknown",
-              text: APPROVAL_CHECK_FAILED_TEXT,
-            })
+            s.verdicts.set(toolCallId, { kind: "block", refusal: refusalOf(APPROVAL_CHECK_FAILED_TEXT) })
             continue
           }
           if (need)
@@ -1038,7 +1093,8 @@ export function reinsMiddleware(options: ReinsMiddlewareOptions): ReinsChatMiddl
             parentId: call.id,
             payload: { toolCallId, approved: false, by: "reins", reason },
           })
-          s.verdicts.set(toolCallId, { kind: "block", text: `Approval denied: ${reason}` })
+          // reins 生成的拒绝：system，不叠 "Tool call blocked:" 前缀（与 runLoop 的审批拒绝同形）
+          s.verdicts.set(toolCallId, { kind: "block", refusal: refusalOf(`Approval denied: ${reason}`) })
           continue
         }
         interrupts.push(
@@ -1059,7 +1115,7 @@ export function reinsMiddleware(options: ReinsMiddlewareOptions): ReinsChatMiddl
     for (const call of pending) {
       const { toolCallId, name } = call.payload
       const kind = s.verdicts.get(toolCallId)?.kind
-      if ((kind === "block" || kind === "unknown") && isClientTool(s, name) && s.engineCancelled) {
+      if (kind === "block" && isClientTool(s, name) && s.engineCancelled) {
         s.engineCancelled.add(toolCallId)
         s.cancelledByReins.add(toolCallId)
       }
@@ -1070,25 +1126,43 @@ export function reinsMiddleware(options: ReinsMiddlewareOptions): ReinsChatMiddl
     return { interrupts }
   }
 
-  // ---- 结果入日志（onAfterToolCall 与 onToolPhaseComplete 共用） ----
-  const resultDraft = (
+  // ---- 结果入日志（onAfterToolCall 与 onToolPhaseComplete 共用）：两个出口，按结果来源选 ----
+  /**
+   * 工具输出（reins 工具的 execute / toModelOutput、宿主工具与客户端的结果、执行失败）：信任边界与 runLoop 同一个 core
+   * `settleToolOutput`——按工具资格截断片段信任再整理成落盘形状；`resultTrust` 只对成功结果生效，失败一律 untrusted
+   */
+  const outputDraft = (
     call: ToolCallEvent | undefined,
     toolCallId: string,
     name: string,
     result: ToolResult,
-    tool?: Tool,
+    tool: Tool | undefined,
+  ): ToolResultDraft => {
+    const settled = settleToolOutput(tool, result)
+    return {
+      type: "core.tool_result",
+      actor: "tool",
+      ...(call ? { parentId: call.id } : {}),
+      provenance: { source: name },
+      trust: settled.trust,
+      payload: { toolCallId, name, content: settled.content, isError: settled.isError },
+    }
+  }
+  /** 框架写的结果（不执行的调用、被停止掐断等）：isError，trust 与片段按来源（`Refusal`） */
+  const refusalDraft = (
+    call: ToolCallEvent | undefined,
+    toolCallId: string,
+    name: string,
+    refusal: Refusal,
   ): ToolResultDraft => ({
     type: "core.tool_result",
     actor: "tool",
     ...(call ? { parentId: call.id } : {}),
     provenance: { source: name },
-    // 与 runLoop 同一口径（core 同一个纯函数）：工具声明的 resultTrust 只用于成功结果（拦截 / 失败仍是缺省 untrusted）
-    ...(() => {
-      const trust = toolResultTrust(tool, result.isError ?? false)
-      return trust === undefined ? {} : { trust }
-    })(),
-    payload: { toolCallId, name, content: result.content, isError: result.isError ?? false },
+    trust: refusal.trust,
+    payload: { toolCallId, name, content: refusal.content, isError: true },
   })
+  /** 含外部原文的失败（执行抛错）：原文与框架的话同在一段、不拆，按工具输出落 untrusted */
   const errorResult = (text: string): ToolResult => ({ content: [{ type: "text", text }], isError: true })
   /** 本轮工具表里（beforeModel 补丁后的），没有轮上下文就查 run 起步的基表 */
   const toolNamed = (s: RunState, name: string): Tool | undefined =>
@@ -1107,29 +1181,43 @@ export function reinsMiddleware(options: ReinsMiddlewareOptions): ReinsChatMiddl
     const stored = s.bridge.outputs.get(info.toolCallId)
     s.bridge.outputs.delete(info.toolCallId)
 
-    if (verdict?.kind === "block" || verdict?.kind === "unknown") {
+    if (verdict?.kind === "block") {
       // 拦截：不经 afterTool，留痕（如 approval_decision）先落
-      const text = verdict.kind === "block" ? `Tool call blocked: ${verdict.text}` : verdict.text
-      await settle(ctx, s, resultDraft(call, info.toolCallId, info.toolName, errorResult(text)))
+      await settle(ctx, s, refusalDraft(call, info.toolCallId, info.toolName, verdict.refusal))
       return
     }
-    let result: ToolResult
-    if (stored) result = stored
-    else if (info.ok) result = { content: fromTanstackToolResult(info.result), isError: false }
-    else {
-      // 与 runLoop 同一口径：可重放工具被停止掐断时落停止口径的"做了一半"，不落"执行失败"（故障字样会盖过停止者的决定）。
-      // 非停止中止在这条路径上留不了 pending（引擎已产出错误结果），照旧落失败——刻意不对称见 adapter 盘点
-      const signal = s.turn?.ctx.signal
-      const tool = toolNamed(s, info.toolName)
-      result =
-        isStopped(signal) && tool !== undefined && isReplayable(tool)
-          ? errorResult(stopTextsOf(signal?.reason).inProgress)
-          : errorResult(`Tool execution failed: ${errorMessageOf(info.error)}`)
-    }
+    const tool = toolNamed(s, info.toolName)
+    const signal = s.turn?.ctx.signal
+    let draft: ToolResultDraft
+    if (stored) draft = outputDraft(call, info.toolCallId, info.toolName, stored, tool)
+    else if (info.ok)
+      draft = outputDraft(
+        call,
+        info.toolCallId,
+        info.toolName,
+        { content: fromTanstackToolResult(info.result), isError: false },
+        tool,
+      )
+    else if (isStopped(signal) && tool !== undefined && isReplayable(tool))
+      // 与 runLoop 同一口径：可重放工具被停止掐断时落停止口径的"做了一半"（框架的话，system），不落"执行失败"
+      // （故障字样会盖过停止者的决定）。非停止中止在这条路径上留不了 pending（引擎已产出错误结果），照旧落失败——刻意不对称见 adapter 盘点
+      draft = refusalDraft(
+        call,
+        info.toolCallId,
+        info.toolName,
+        refusalOf(stopTextsOf(signal?.reason).inProgress),
+      )
+    else
+      draft = outputDraft(
+        call,
+        info.toolCallId,
+        info.toolName,
+        errorResult(`Tool execution failed: ${errorMessageOf(info.error)}`),
+        tool,
+      )
     s.toolCallsTotal++
     if (s.turn) s.turn.ctx.budget.toolCalls = s.toolCallsTotal
 
-    let draft = resultDraft(call, info.toolCallId, info.toolName, result, toolNamed(s, info.toolName))
     if (s.turn && call) {
       for (const sock of sockets) {
         const replaced = await sock.afterTool?.(s.turn.ctx, call, draft)
@@ -1174,18 +1262,38 @@ export function reinsMiddleware(options: ReinsMiddlewareOptions): ReinsChatMiddl
         })
       }
       const verdict = s.verdicts.get(r.toolCallId)
-      const blocked = verdict?.kind === "block" || verdict?.kind === "unknown"
+      const blocked = verdict?.kind === "block"
       // 拦截真落实了才写拦截说明：交给引擎取消的（客户端调用、改参批准）或引擎自己按原生审批拒的，以及不在客户端
       // 执行的（服务端工具在 onBeforeToolCall 拦）。客户端工具没拦住、前端真执行了：照实记结果，宪法二不许改写
       const enforced =
         !isClientTool(s, r.toolName) ||
         ((s.cancelledByReins.has(r.toolCallId) || s.editRefused.has(r.toolCallId)) && isEngineCancelled(r)) ||
         nativeDenied.has(r.toolCallId)
-      const result: ToolResult =
+      // 按来源选出口：reins 判了拦下且真拦住的、引擎按日志里记下的原生拒绝结论拒的、引擎不认识这个工具的——都是框架的话
+      // （system），用 reins 自己的文案（与 runLoop 同形），不收引擎 / 客户端给的文字（原生拒绝的结果可以是客户端带来的 payload）。
+      // 其余是工具输出，经 settleToolOutput 落 untrusted：宿主与客户端工具的结果、引擎的入参解析失败、宿主自己取消的，
+      // 以及上面"按结果是不是错误"补记结论的那种——来源判不出（可能是客户端执行出错），不当框架的话
+      const tool = toolNamed(s, r.toolName)
+      const draft =
         blocked && enforced
-          ? errorResult(verdict.kind === "block" ? `Tool call blocked: ${verdict.text}` : verdict.text)
-          : { content: fromTanstackToolResult(r.result), isError }
-      await settle(ctx, s, resultDraft(call, r.toolCallId, r.toolName, result, toolNamed(s, r.toolName)))
+          ? refusalDraft(call, r.toolCallId, r.toolName, verdict.refusal)
+          : !blocked && nativeDenied.has(r.toolCallId)
+            ? refusalDraft(call, r.toolCallId, r.toolName, approvalDeniedRefusal(undefined))
+            : !blocked && isError && !knownTool(s, r.toolName)
+              ? refusalDraft(
+                  call,
+                  r.toolCallId,
+                  r.toolName,
+                  refusalOf(`Unknown tool: ${quoteToolName(r.toolName)}`),
+                )
+              : outputDraft(
+                  call,
+                  r.toolCallId,
+                  r.toolName,
+                  { content: fromTanstackToolResult(r.result), isError },
+                  tool,
+                )
+      await settle(ctx, s, draft)
       if (blocked && !enforced) {
         // 模型不可见：模型看到的是真实结果；给宿主与审计留一条"判了拦下却没拦住"
         await append(ctx, s, [
@@ -1196,7 +1304,11 @@ export function reinsMiddleware(options: ReinsMiddlewareOptions): ReinsChatMiddl
               category: TANSTACK_API,
               message: `A socket blocked client tool call ${r.toolCallId} (${r.toolName}), but the block was not enforced: TanStack handed the call to the client, which ran it. The real result is recorded`,
               retryable: false,
-              detail: { toolCallId: r.toolCallId, name: r.toolName, verdict: verdict.text },
+              detail: {
+                toolCallId: r.toolCallId,
+                name: r.toolName,
+                verdict: textOfParts(verdict.refusal.content),
+              },
             },
           },
         ])
@@ -1398,16 +1510,16 @@ export function reinsMiddleware(options: ReinsMiddlewareOptions): ReinsChatMiddl
       const s = states.get(ctx)
       const v = s?.verdicts.get(hookCtx.toolCallId)
       if (!s || !v) return undefined
-      if (v.kind === "block") return { type: "skip", result: { error: `Tool call blocked: ${v.text}` } }
-      if (v.kind === "unknown") return { type: "skip", result: { error: v.text } }
+      // 引擎拿到的错误串只给 TanStack 的客户端看；模型看到的是日志里的那份（refusal）
+      if (v.kind === "block") return { type: "skip", result: { error: textOfParts(v.refusal.content) } }
       // 纵深防御（第二波返修 B1）：引擎执行的调用原文必须就是日志里的那份。引擎按客户端带来的历史取调用原文
       // （toolCall.function.arguments），客户端改了历史，执行的就不是时间线上记的调用。比的是原文：按引擎同一规则解析
       // （空串当 "{}"、不是对象当 {}），与日志入参（不是对象当 {}）逐值比，所有工具同一口径、不经 schema——
       // schema 的输出可能带每次求值都不同的缺省值（randomUUID、Date.now），拿它比会误拦普通调用（第三轮返修 A）。
       // 原生审批的 editedArgs 不改原文，由 init 交给引擎的"已取消"拦（s.editRefused）
-      const block = (text: string) => {
-        s.verdicts.set(hookCtx.toolCallId, { kind: "block", text })
-        return { type: "skip" as const, result: { error: `Tool call blocked: ${text}` } }
+      const block = (refusal: Refusal) => {
+        s.verdicts.set(hookCtx.toolCallId, { kind: "block", refusal })
+        return { type: "skip" as const, result: { error: textOfParts(refusal.content) } }
       }
       if (s.callArgs.has(hookCtx.toolCallId)) {
         const logged = s.callArgs.get(hookCtx.toolCallId)
@@ -1419,9 +1531,17 @@ export function reinsMiddleware(options: ReinsMiddlewareOptions): ReinsChatMiddl
         } catch {
           actual = undefined
         }
+        // 引擎手上的入参原文来自客户端带来的历史，可能被篡改：框架那段 system，原文另成一段显式 untrusted（落盘时事件 trust 随之是 untrusted）
         if (actual === undefined || !sameArgs(actual, expected))
           return block(
-            `the call about to run (${hookCtx.toolCall.function.arguments}) differs from the call in the timeline, so it was not executed. Make the call again if you still need it`,
+            refusalOfParts([
+              {
+                type: "text",
+                text: "Tool call blocked: the call about to run differs from the call in the timeline, so it was not executed. Make the call again if you still need it. The arguments of the call about to run:",
+                trust: "system",
+              },
+              { type: "text", text: hookCtx.toolCall.function.arguments, trust: "untrusted" },
+            ]),
           )
       }
       // 引擎逐个 await 本钩子后立刻执行该工具，所以这里就是"execute 之前"：不可重放的先记开始动手（与 runLoop 同一判据；
@@ -1450,7 +1570,7 @@ export function reinsMiddleware(options: ReinsMiddlewareOptions): ReinsChatMiddl
           // 批准到这时才入日志，beforeTools 边界的 Socket 管线早已判完：按批准后的时间线重跑一遍，只认 block——
           // approval({ ttlMs }) 的过期拒绝等按"批准事件"判的规则在这条通道上同样生效（第二波返修 S1）
           const refused = await rerunForBlock(ctx, s, hookCtx.toolCallId, tool)
-          if (refused !== undefined) return block(refused)
+          if (refused !== undefined) return block(blockedRefusal(refused))
         }
       }
       if (v.kind !== "await" && (tool === undefined || !isReplayable(tool))) {

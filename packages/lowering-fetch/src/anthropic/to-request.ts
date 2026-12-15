@@ -24,15 +24,17 @@
 import {
   type ContentPart,
   type Event,
+  FRAME_ESCAPED_NOTE,
   isImageRef,
   type LandingRecord,
   type LoweringCapabilities,
+  presentParts,
   renderToolReference,
+  systemNoteFrame,
   type ToolSpec,
 } from "@reinsjs/core"
 import {
   DEFERRED_NOTE,
-  ESCAPED_NOTE,
   foreignOrigin,
   type IrBlock,
   type IrItem,
@@ -51,7 +53,7 @@ import {
   unsupportedImagePlaceholder,
 } from "../media.js"
 import type { FetchModel } from "../models.js"
-import { DIRECTIVE_NOTE, framedSummary, framedSystemNote } from "../notes.js"
+import { framedSummary, noteTakesSystemRole, userRoleNoteOf } from "../notes.js"
 import { anthropicToolCallId } from "../tool-call-id.js"
 
 export interface AnthropicCacheControl {
@@ -133,9 +135,9 @@ const EMPTY_NOTE =
 const MOVED_NOTE =
   "moved to just after the next user message (a system message must follow a user message, and be followed by an assistant message or the end)"
 const REF_TEXT_ASIDE_NOTE =
-  "the result's text segments move to a text block after this batch of tool_result in the same user message (a reference inside a tool_result cannot be mixed with text, and tool_result must come first in a user message)"
+  "the result's text segments move to a text block after this batch of tool_result in the same user message, framed as a <system_note> since they now sit in the user message (a reference inside a tool_result cannot be mixed with text, and tool_result must come first in a user message)"
 const REF_UNTRUSTED_NOTE =
-  "a tool reference in an untrusted result does not take the native landing (untrusted content must not light up tools for the model), so it is expanded into text"
+  "a tool reference in a result not trusted as system does not take the native landing (tool output must not light up tools for the model), so it is expanded into text"
 const REF_UNBOUND_NOTE =
   "the referenced tool is absent from this request's tool table (the provider validates references across the whole history and answers 400 if one is missing), so the definition is expanded into text"
 
@@ -262,13 +264,13 @@ export function encodeAnthropicRequest(input: AnthropicEncodeInput): {
     const last = messages[messages.length - 1]
     if (last && last.role !== "assistant") {
       for (const { item, moved } of pendingNotes) {
+        // 只有 system 信任的说明会进 pendingNotes，内层不加框，所以这里不会有转义
         messages.push({ role: "system", content: [{ type: "text", text: item.text }] })
         land(
           landings,
           item.event,
-          item.escaped ? "lossy" : "exact",
+          "exact",
           "system",
-          item.escaped ? ESCAPED_NOTE : undefined,
           item.deferred ? DEFERRED_NOTE : undefined,
           moved ? MOVED_NOTE : undefined,
         )
@@ -281,7 +283,7 @@ export function encodeAnthropicRequest(input: AnthropicEncodeInput): {
         role: "user",
         content: pendingNotes.map(({ item }) => ({
           type: "text",
-          text: framedSystemNote(item.noteKind, item.text),
+          text: systemNoteFrame(item.noteKind, item.text),
         })),
       })
       for (const { item } of pendingNotes) {
@@ -291,7 +293,6 @@ export function encodeAnthropicRequest(input: AnthropicEncodeInput): {
           "lossy",
           "user-role",
           `${why}, so it is wrapped in a <system_note> tag and sent with the user role`,
-          item.escaped ? ESCAPED_NOTE : undefined,
           item.deferred ? DEFERRED_NOTE : undefined,
         )
       }
@@ -317,7 +318,7 @@ export function encodeAnthropicRequest(input: AnthropicEncodeInput): {
           item.deferred
             ? `the user message sits between a tool call and its results; ${DEFERRED_NOTE}`
             : undefined,
-          item.escaped ? ESCAPED_NOTE : undefined,
+          item.escaped ? FRAME_ESCAPED_NOTE : undefined,
           omittedNote(c.omitted),
           c.unavailable ? IMAGE_UNAVAILABLE_NOTE : undefined,
           c.badMime ? IMAGE_UNSUPPORTED_NOTE : undefined,
@@ -334,7 +335,8 @@ export function encodeAnthropicRequest(input: AnthropicEncodeInput): {
           tool_use_id: anthropicToolCallId(item.toolCallId),
         }
         if (item.isError) block.is_error = true
-        // 原生落点只给 system 信任的结果（tool_find / skill_read 这类宿主配置的内容）：untrusted 工具输出不能替模型点亮工具
+        // 原生落点只给 system 信任的结果（tool_find / skill_read 这类宿主配置的内容）：不可信的工具输出不能替模型点亮工具。
+        // 闸只看事件 trust——落盘形状下它是整条里最低的一档，有一段不是 system 就不走原生
         const trusted = item.event.trust === "system"
         if (
           refs.length > 0 &&
@@ -342,19 +344,22 @@ export function encodeAnthropicRequest(input: AnthropicEncodeInput): {
           trusted &&
           refs.every((r) => boundNames.has(r.name))
         ) {
-          // 原生落点：tool_result 里只放引用块，厂商就地展开；其余段（说明文字、untrusted 标记）放同条 user 里紧随其后
+          // 原生落点：tool_result 里只放引用块，厂商就地展开；其余段挪到同条 user 里紧随其后——落点是用户位置，按它呈现
           block.content = refs.map((r) => ({ type: "tool_reference", tool_name: r.name }))
-          const rest = blocksOf(
+          const presentedRest = presentParts(
+            item.event,
             item.parts.filter((p) => p.type !== "tool_reference"),
-            capabilities,
+            "user",
+            { markers: item.markers },
           )
+          const rest = blocksOf(presentedRest.parts, capabilities)
           openUser().push(block)
           asides.push(...rest.blocks)
           const aside = rest.blocks.length > 0
           land(
             landings,
             item.event,
-            aside || item.escaped || rest.omitted.size > 0 || rest.unavailable || rest.badMime
+            aside || presentedRest.escaped || rest.omitted.size > 0 || rest.unavailable || rest.badMime
               ? "lossy"
               : "exact",
             "tool-reference",
@@ -363,16 +368,17 @@ export function encodeAnthropicRequest(input: AnthropicEncodeInput): {
             rest.unavailable ? IMAGE_UNAVAILABLE_NOTE : undefined,
             rest.badMime ? IMAGE_UNSUPPORTED_NOTE : undefined,
             rest.relayed ? RELAY_DIALECT_NOTE : undefined,
-            item.escaped ? ESCAPED_NOTE : undefined,
+            presentedRest.escaped ? FRAME_ESCAPED_NOTE : undefined,
           )
           break
         }
-        const c = blocksOf(item.parts, capabilities)
+        const presented = presentParts(item.event, item.parts, "tool_result", { markers: item.markers })
+        const c = blocksOf(presented.parts, capabilities)
         if (c.blocks.length > 0) block.content = c.blocks
         openUser().push(block)
         const unbound = refs.length > 0 && capabilities.deferredTools && trusted
         const untrustedRefs = refs.length > 0 && capabilities.deferredTools && !trusted
-        const lossy = item.escaped || c.omitted.size > 0 || c.unavailable || c.badMime || unbound
+        const lossy = presented.escaped || c.omitted.size > 0 || c.unavailable || c.badMime || unbound
         land(
           landings,
           item.event,
@@ -384,7 +390,7 @@ export function encodeAnthropicRequest(input: AnthropicEncodeInput): {
           c.unavailable ? IMAGE_UNAVAILABLE_NOTE : undefined,
           c.badMime ? IMAGE_UNSUPPORTED_NOTE : undefined,
           c.relayed ? RELAY_DIALECT_NOTE : undefined,
-          item.escaped ? ESCAPED_NOTE : undefined,
+          presented.escaped ? FRAME_ESCAPED_NOTE : undefined,
         )
         break
       }
@@ -396,25 +402,27 @@ export function encodeAnthropicRequest(input: AnthropicEncodeInput): {
           "lossy",
           "user-text",
           "the summary is rendered as user-role text",
-          item.escaped ? ESCAPED_NOTE : undefined,
+          item.escaped ? FRAME_ESCAPED_NOTE : undefined,
           item.deferred ? DEFERRED_NOTE : undefined,
         )
         break
       }
       case "system_note": {
-        if (capabilities.midConversationSystem && !item.directive) {
+        if (noteTakesSystemRole(item, capabilities)) {
           pendingNotes.push({ item, moved: false })
         } else {
-          openUser().push({ type: "text", text: framedSystemNote(item.noteKind, item.text) })
+          openUser().push({ type: "text", text: systemNoteFrame(item.noteKind, item.text) })
           land(
             landings,
             item.event,
             "lossy",
             "user-role",
-            item.directive
-              ? DIRECTIVE_NOTE
-              : "the model does not support mid-conversation system, so it is wrapped in a <system_note> tag and sent with the user role",
-            item.escaped ? ESCAPED_NOTE : undefined,
+            userRoleNoteOf(
+              item,
+              capabilities,
+              "the model does not support mid-conversation system, so it is wrapped in a <system_note> tag and sent with the user role",
+            ),
+            item.escaped ? FRAME_ESCAPED_NOTE : undefined,
             item.deferred ? DEFERRED_NOTE : undefined,
           )
         }

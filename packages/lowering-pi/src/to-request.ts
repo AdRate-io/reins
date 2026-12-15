@@ -18,28 +18,30 @@ import {
   type ContentPart,
   type CoreEvent,
   type Event,
+  FRAME_ESCAPED_NOTE,
   isImageRef,
   isSupportedImageMime,
   type LandingRecord,
   type LoweringCapabilities,
-  markUntrusted,
-  markUntrustedText,
-  needsUntrustedMark,
+  NOT_SYSTEM_TRUSTED_NOTE,
+  type PresentOptions,
+  presentCompaction,
+  presentNote,
+  presentParts,
   renderToolReference,
   type SystemNotePayload,
+  systemNoteFrame,
   type ToolSpec,
   unsupportedImageText,
-  untrustedSourceOf,
 } from "@reinsjs/core"
 import {
-  ESCAPED_NOTE,
   IMAGE_OMITTED_NOTE,
   IMAGE_UNAVAILABLE_NOTE,
   IMAGE_UNSUPPORTED_NOTE,
   MEDIA_PLACEHOLDER_NOTE,
 } from "./loss-matrix.js"
 import type { PiModel } from "./models.js"
-import { framedSystemNote, markSystemNote, midSystemSlotFollowsUser, midSystemSlotOf } from "./system-note.js"
+import { markSystemNote, midSystemSlotFollowsUser, midSystemSlotOf } from "./system-note.js"
 
 /** 模型事件 replay 里记录的来源，产出与回放两头共用 */
 export interface ModelOrigin {
@@ -177,7 +179,11 @@ export interface ToContextInput {
   model: PiModel
   capabilities: LoweringCapabilities
   systemPrompt?: string
-  /** trust=untrusted 的内容（工具输出、外部内容）以 <untrusted source=…> 包裹（§14）。缺省 true；关掉是宿主自担风险 */
+  /**
+   * 信任框（core `presentParts` / `presentNote` / `presentCompaction` 定长相）：untrusted 进 untrusted 框、model 进 relayed 框、
+   * 用户位置的 system 片段进 `<system_note>`。缺省 true；false 映射成 `{ markers: false }`，一律不加信任框（宿主自担风险），
+   * 但非 system 信任的说明改走 user 位置时外层的 `<system_note kind>` 属于角色降级，照加
+   */
   trustMarkers?: boolean
   /**
    * 中途 system 说明的内部标记（发出前由 onPayload 改写时按它认）。PiAiLowering 每个请求传一枚 `newSystemNoteMark()`；
@@ -190,7 +196,7 @@ interface MidSystemNote {
   msg: Message
   event: Event
   kind: SystemNotePayload["kind"]
-  /** 已做过 trust 标注的正文（不含标记） */
+  /** 正文（不含标记）；只有 system 信任的说明走中途 system，正文原样 */
   text: string
 }
 
@@ -232,7 +238,7 @@ function fallBackMisplacedNotes(
     const afterIndex = messages.slice(0, idx).filter(onWire).length
     if (midSystemSlotFollowsUser(body, midSystemSlotOf(body, afterIndex))) continue
     marked.delete(n.msg)
-    messages[idx] = { ...n.msg, content: framedSystemNote(n.kind, n.text) } as Message
+    messages[idx] = { ...n.msg, content: systemNoteFrame(n.kind, n.text) } as Message
     const rec = landings.find((l) => l.eventId === n.event.id)
     if (rec) {
       rec.kind = "lossy"
@@ -246,7 +252,7 @@ export function eventsToContext(input: ToContextInput): { context: Context; land
   const { model, capabilities } = input
   const target: ModelOrigin = { provider: model.provider, api: model.api, model: model.id }
   const isAnthropic = model.api === "anthropic-messages"
-  const trustMarkers = input.trustMarkers !== false
+  const present: PresentOptions = { markers: input.trustMarkers !== false }
   const messages: Message[] = []
   const landings: LandingRecord[] = []
 
@@ -280,18 +286,6 @@ export function eventsToContext(input: ToContextInput): { context: Context; land
       land(d.event, d.kind, d.landing, d.note ? `${d.note}; ${DEFERRED_NOTE}` : DEFERRED_NOTE)
     }
     deferred.length = 0
-  }
-  /**
-   * trust 标注（§14）：untrusted 的内容包上 <untrusted source=…>，事件本身不动。
-   * 返回翻译后的片段与"是否因转义而有损"——内容里出现提前闭合的标签时被转义，落点要记 lossy。
-   */
-  const content = (e: Event, parts: readonly ContentPart[]): { parts: ContentPart[]; escaped: boolean } => {
-    if (!trustMarkers || !needsUntrustedMark(e)) return { parts: [...parts], escaped: false }
-    return markUntrusted(parts, untrustedSourceOf(e))
-  }
-  const text = (e: Event, s: string): { text: string; escaped: boolean } => {
-    if (!trustMarkers || !needsUntrustedMark(e)) return { text: s, escaped: false }
-    return markUntrustedText(s, untrustedSourceOf(e))
   }
   /** 说明 / 摘要类消息：工具结果还没到齐就先攒着 */
   const note = (e: Event, msg: Message, kind: LandingRecord["kind"], landing: string, why?: string) => {
@@ -337,7 +331,8 @@ export function eventsToContext(input: ToContextInput): { context: Context; land
     switch (e.type) {
       case "core.user_message": {
         flush()
-        const c = content(e, e.payload.content)
+        // 长相只经 core 呈现函数定（与 lowering-fetch 逐字一致）；事件本身不动
+        const c = presentParts(e, e.payload.content, "user", present)
         const pc = toPiContent(c.parts, capabilities)
         const msg: Message = { role: "user", content: pc.content, timestamp: e.at }
         const mediaNote = pc.mediaNote
@@ -351,7 +346,7 @@ export function eventsToContext(input: ToContextInput): { context: Context; land
             landing: "user",
             note: [
               "the user message sits between a tool call and its results",
-              c.escaped ? ESCAPED_NOTE : undefined,
+              c.escaped ? FRAME_ESCAPED_NOTE : undefined,
               mediaNote,
             ]
               .filter(Boolean)
@@ -365,7 +360,7 @@ export function eventsToContext(input: ToContextInput): { context: Context; land
             e,
             "lossy",
             "user",
-            [c.escaped ? ESCAPED_NOTE : undefined, mediaNote].filter(Boolean).join("; "),
+            [c.escaped ? FRAME_ESCAPED_NOTE : undefined, mediaNote].filter(Boolean).join("; "),
           )
         else land(e, "exact", "user")
         break
@@ -445,7 +440,7 @@ export function eventsToContext(input: ToContextInput): { context: Context; land
 
       case "core.tool_result": {
         flush()
-        const c = content(e, e.payload.content)
+        const c = presentParts(e, e.payload.content, "tool_result", present)
         const pc = toPiContent(c.parts, capabilities)
         messages.push({
           role: "toolResult",
@@ -461,7 +456,7 @@ export function eventsToContext(input: ToContextInput): { context: Context; land
             e,
             "lossy",
             landing,
-            [c.escaped ? ESCAPED_NOTE : undefined, pc.mediaNote].filter(Boolean).join("; "),
+            [c.escaped ? FRAME_ESCAPED_NOTE : undefined, pc.mediaNote].filter(Boolean).join("; "),
           )
         else land(e, "exact", landing)
         awaiting.delete(e.payload.toolCallId)
@@ -471,32 +466,32 @@ export function eventsToContext(input: ToContextInput): { context: Context; land
 
       case "core.system_note": {
         flush()
-        // 宿主注入的外部内容可能把 system_note 标成 untrusted（如抓取的网页），同样包裹
-        const t = text(e, e.payload.text)
-        // 指令类说明（directive）不走中途 system：有的上游收下却不执行其中的指令（踩坑 42），一律带标签走 user
-        if (capabilities.midConversationSystem && e.payload.directive !== true) {
+        // 内层长相按事件信任：system / principal 原样，model 进 relayed 框，untrusted（如宿主注入的抓取网页）进 untrusted 框
+        const t = presentNote(e, e.payload.text, present)
+        const escapedNote = t.escaped ? FRAME_ESCAPED_NOTE : undefined
+        // system 角色只留给 system 信任的说明（框架与宿主的话）；onPayload 只改写带本请求标记的消息，
+        // 所以标记只发给这一类。指令类说明（directive）不走中途 system：有的上游收下却不执行其中的指令（踩坑 42）
+        if (capabilities.midConversationSystem && e.payload.directive !== true && e.trust === "system") {
           const msg: Message = {
             role: "user",
             content: markSystemNote(t.text, input.systemNoteMark),
             timestamp: e.at,
           }
           if (isAnthropic) midSystemNotes.push({ msg, event: e, kind: e.payload.kind, text: t.text })
-          note(
-            e,
-            msg,
-            t.escaped ? "lossy" : "exact",
-            isAnthropic ? "system" : model.reasoning ? "developer" : "system",
-            t.escaped ? ESCAPED_NOTE : undefined,
-          )
+          note(e, msg, "exact", isAnthropic ? "system" : model.reasoning ? "developer" : "system")
         } else {
-          note(
-            e,
-            { role: "user", content: framedSystemNote(e.payload.kind, t.text), timestamp: e.at },
-            "lossy",
-            "user-role",
+          const why =
             e.payload.directive === true
               ? "the note is a directive the model must act on, so it is wrapped in a <system_note> tag and sent with the user role"
-              : "the model does not support mid-conversation system, so it is wrapped in a <system_note> tag and sent with the user role",
+              : !capabilities.midConversationSystem
+                ? "the model does not support mid-conversation system, so it is wrapped in a <system_note> tag and sent with the user role"
+                : NOT_SYSTEM_TRUSTED_NOTE
+          note(
+            e,
+            { role: "user", content: systemNoteFrame(e.payload.kind, t.text), timestamp: e.at },
+            "lossy",
+            "user-role",
+            escapedNote ? `${why}; ${escapedNote}` : why,
           )
         }
         break
@@ -504,7 +499,9 @@ export function eventsToContext(input: ToContextInput): { context: Context; land
 
       case "core.compaction": {
         flush()
-        const t = text(e, e.payload.summary)
+        // 只有 untrusted 的摘要包框；compact 摘要（model）与阈值兜底摘要长相不变（eval 定的）
+        const t = presentCompaction(e, e.payload.summary, present)
+        const why = "the summary is rendered as user-role text"
         note(
           e,
           {
@@ -514,7 +511,7 @@ export function eventsToContext(input: ToContextInput): { context: Context; land
           },
           "lossy",
           "user-text",
-          "the summary is rendered as user-role text",
+          t.escaped ? `${why}; ${FRAME_ESCAPED_NOTE}` : why,
         )
         break
       }

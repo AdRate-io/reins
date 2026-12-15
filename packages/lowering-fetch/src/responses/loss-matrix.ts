@@ -6,7 +6,7 @@
  * tool_result 的 isError 以前缀表达（协议没有错误位）并按模型能力处置图片。
  */
 
-import type { LandingSpec } from "@reinsjs/core"
+import { type LandingSpec, NOT_SYSTEM_TRUSTED_NOTE } from "@reinsjs/core"
 import { NOT_SENT } from "../chat/loss-matrix.js"
 import { RELAY_DIALECT_NOTE } from "../media.js"
 
@@ -29,8 +29,8 @@ export const RESPONSES_LOSS_MATRIX: Readonly<Record<string, readonly LandingSpec
     ),
     lossy(
       "user",
-      "moved after that batch of tool results (the order changes), untrusted content escaped, images / video / audio replaced with placeholder text because the model takes none of that kind, or an image reference whose blob is unavailable, or an image of an unsupported type logged before the type check, replaced with placeholder text",
-      "the user speaks up before all tool results are in / the content holds a </untrusted / it carries images / video / audio the model does not take / it carries an image reference whose blob is unavailable / it carries an image whose type is outside image/jpeg, png, gif, webp",
+      "moved after that batch of tool results (the order changes), a closing tag of the content's own trust frame escaped, images / video / audio replaced with placeholder text because the model takes none of that kind, or an image reference whose blob is unavailable, or an image of an unsupported type logged before the type check, replaced with placeholder text",
+      "the user speaks up before all tool results are in / the content holds the closing tag of its own frame / it carries images / video / audio the model does not take / it carries an image reference whose blob is unavailable / it carries an image whose type is outside image/jpeg, png, gif, webp",
     ),
     dropped(
       "none",
@@ -69,34 +69,29 @@ export const RESPONSES_LOSS_MATRIX: Readonly<Record<string, readonly LandingSpec
     ),
     lossy(
       "function_call_output",
-      "isError is expressed with a [tool error] prefix (the protocol has no error flag), or untrusted content is escaped, or images / video / audio are replaced with placeholder text because the model takes none of that kind (or an image reference's blob is unavailable, or the image's type is outside image/jpeg, png, gif, webp)",
+      "isError is expressed with a [tool error] prefix (the protocol has no error flag), or a closing tag of the result's own trust frame is escaped, or text that followed an image (such as the closing tag of the trust frame) moves before the images because the output puts all text first, or images / video / audio are replaced with placeholder text because the model takes none of that kind (or an image reference's blob is unavailable, or the image's type is outside image/jpeg, png, gif, webp)",
     ),
   ],
   "core.system_note": [
     exact(
       "developer",
       "a developer message anywhere in input",
-      "a reasoning model (or responses.systemRole = developer)",
+      "a reasoning model (or responses.systemRole = developer); the note is trusted as system and is not a directive",
     ),
     exact(
       "system",
       "a system message anywhere in input",
-      "a non-reasoning model (or responses.systemRole = system)",
-    ),
-    lossy(
-      "developer",
-      "a developer message, with the early close inside untrusted content escaped",
-      "a note the host marked untrusted holds a </untrusted",
-    ),
-    lossy(
-      "system",
-      "a system message, with the early close inside untrusted content escaped",
-      "same as above",
+      "a non-reasoning model (or responses.systemRole = system); the note is trusted as system and is not a directive",
     ),
     lossy(
       "user-role",
       "wrapped in a <system_note> tag and sent with the user role",
       "the host declared midConversationSystem: false for an unusual upstream, or the note is a directive the model must act on (SystemNotePayload.directive)",
+    ),
+    lossy(
+      "user-role",
+      NOT_SYSTEM_TRUSTED_NOTE,
+      "the upstream accepts mid-conversation system but the note is not trusted as system (a pin the model wrote, a handoff summary, a memory index that is untrusted by default); a body that is not system-trusted sits in its relayed / untrusted frame inside the tag",
     ),
   ],
   "core.compaction": [

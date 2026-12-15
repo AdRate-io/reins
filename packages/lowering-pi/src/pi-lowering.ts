@@ -51,8 +51,9 @@ export interface PiAiLoweringOptions {
    */
   midSystemCacheBreakpoint?: MidSystemCacheBreakpoint
   /**
-   * trust 标注（技术方案 §14）：trust=untrusted 的事件（工具输出、外部内容）翻译时包上
-   * `<untrusted source="tool:<name>">…</untrusted>`，事件本身不动。缺省 true；传 false 关掉是宿主自担提示注入风险
+   * 信任框：按片段信任经 core 呈现函数加框（untrusted / relayed 带事件后缀的框、用户位置 system 片段的 `<system_note>`），
+   * 事件本身不动。缺省 true；传 false 不加任何信任框，是宿主自担提示注入风险（说明因信任不够走 user 位置时的
+   * `<system_note kind>` 外框照加）
    */
   trustMarkers?: boolean
   /**

@@ -5,7 +5,10 @@
  * 1. **分组**——连续的 model 事件（thinking / text / tool_call）合成一条 assistant 轮，遇到非 model 事件或来源变了就收口；
  * 2. **后移**——"同批 tool_result 必须紧跟 tool_use"是厂商硬规则，而时间线里说明、摘要、用户插话都可能落在两者之间；
  *    结果没到齐时它们先攒着，到齐后按原顺序放出（`deferred: true`）。日志顺序不动（宪法二），只在翻译产物里挪位；
- * 3. **trust 标注**——untrusted 内容包 `<untrusted source=…>`（core 的同一份纯函数），转义过的记 `escaped`。
+ * 3. **按信任呈现**——长相只经 core `presentParts` / `presentNote` / `presentCompaction` 定（全线一致，这里不判 trust）：
+ *    用户消息的位置在三条线上都是"用户位置"，这里就呈现好；tool_result **保留原始片段**——Anthropic 原生引用的旁注、
+ *    Chat 上浮的附件会挪到用户位置，只有 encoder 知道最终落点，由它按落点调 `presentParts`（呈现两次会重复包框）；
+ *    说明只呈现内层，外层 `<system_note kind>` 与角色由 encoder 按 `systemTrusted` 定。转义过本框闭合的记 `escaped`。
  *
  * 每种事件落到线协议的哪个位置、算 exact 还是 lossy，由各协议的 encoder 决定并记 LandingRecord；IR 只提供判定所需的事实。
  * 输出顺序就是线上顺序；`orderLandings` 把 encoder 记下的落点按输入事件顺序排回去（LoweredRequest.landings 的契约）。
@@ -15,11 +18,10 @@ import {
   type CoreEvent,
   type Event,
   type LandingRecord,
-  markUntrusted,
-  markUntrustedText,
-  needsUntrustedMark,
+  presentCompaction,
+  presentNote,
+  presentParts,
   type SystemNotePayload,
-  untrustedSourceOf,
 } from "@reinsjs/core"
 
 /** 模型事件 replay 里记录的来源，产出与回放两头共用（与 lowering-pi 同字段，两条路线的事件可互换） */
@@ -49,11 +51,11 @@ export type IrItem =
       event: Event
       toolCallId: string
       name: string
+      /** 事件的原始片段（含片段 trust），**未呈现**：encoder 按最终落点调 core `presentParts` */
       parts: ContentPart[]
       isError: boolean
-      escaped: boolean
-      /** 内容按 untrusted 包过标记时的来源标签（`tool:<name>`）；没包就没有。Chat 线上浮图片时据此给附件同样标注 */
-      untrustedSource?: string
+      /** 呈现时是否加信任框（`trustMarkers`），encoder 原样传给 `presentParts` */
+      markers: boolean
     }
   | {
       kind: "system_note"
@@ -61,6 +63,12 @@ export type IrItem =
       noteKind: SystemNotePayload["kind"]
       /** 注入者声明是要模型去做的指令：三条线都以带标签的 user 文本送达，不看 midConversationSystem */
       directive: boolean
+      /**
+       * 事件 trust 是 system：只有它才可能以 system / developer 角色发出（还要上游收中途 system、不是指令）；
+       * 模型写的 pin、handoff 摘要、缺省 untrusted 的记忆索引一律走 user 位置
+       */
+      systemTrusted: boolean
+      /** 说明内层（`presentNote` 的产物：model 进 relayed 框、untrusted 进 untrusted 框，其余原样） */
       text: string
       escaped: boolean
       deferred: boolean
@@ -73,13 +81,15 @@ export interface IrInput {
   events: readonly Event[]
   /** 当前请求的目标模型：replay 没写来源的模型事件按它算 */
   target: ModelOrigin
-  /** trust=untrusted 的内容包 <untrusted source=…>（§14）。缺省 true；关掉是宿主自担风险 */
+  /**
+   * 是否加信任框（untrusted / relayed 框、用户位置 system 档的 `<system_note>`），缺省 true；关掉是宿主自担风险。
+   * 关掉后说明因信任不够改走 user 位置时外层的 `<system_note kind>` 照加（那是角色降级的框）
+   */
   trustMarkers?: boolean
 }
 
 export const DEFERRED_NOTE =
   "moved after that batch of tool results (tool results must immediately follow their call)"
-export const ESCAPED_NOTE = "an early-closing </untrusted inside untrusted content was escaped"
 export const NOT_SENT_NOTE = "operational event, not sent (the default projection already filters it)"
 
 function originOf(replay: Record<string, unknown> | undefined, fallback: ModelOrigin): ModelOrigin {
@@ -105,21 +115,13 @@ export function foreignOrigin(a: ModelOrigin, target: ModelOrigin): boolean {
 
 export function eventsToIr(input: IrInput): IrItem[] {
   const { target } = input
-  const trustMarkers = input.trustMarkers !== false
+  const markers = input.trustMarkers !== false
   const items: IrItem[] = []
   let group: { origin: ModelOrigin; blocks: IrBlock[]; at: number } | null = null
   /** 已下发 tool_call、结果还没到的调用 id；非空即"这批结果没到齐" */
   const awaiting = new Set<string>()
   const deferred: IrItem[] = []
 
-  const content = (e: Event, parts: readonly ContentPart[]): { parts: ContentPart[]; escaped: boolean } => {
-    if (!trustMarkers || !needsUntrustedMark(e)) return { parts: [...parts], escaped: false }
-    return markUntrusted(parts, untrustedSourceOf(e))
-  }
-  const text = (e: Event, s: string): { text: string; escaped: boolean } => {
-    if (!trustMarkers || !needsUntrustedMark(e)) return { text: s, escaped: false }
-    return markUntrustedText(s, untrustedSourceOf(e))
-  }
   const release = () => {
     for (const d of deferred) items.push(d)
     deferred.length = 0
@@ -157,7 +159,7 @@ export function eventsToIr(input: IrInput): IrItem[] {
     switch (e.type) {
       case "core.user_message": {
         flush()
-        const c = content(e, e.payload.content)
+        const c = presentParts(e, e.payload.content, "user", { markers })
         place({ kind: "user", event: e, parts: c.parts, escaped: c.escaped, deferred: false })
         break
       }
@@ -192,16 +194,14 @@ export function eventsToIr(input: IrInput): IrItem[] {
       }
       case "core.tool_result": {
         flush()
-        const c = content(e, e.payload.content)
         items.push({
           kind: "tool_result",
           event: e,
           toolCallId: e.payload.toolCallId,
           name: e.payload.name,
-          parts: c.parts,
+          parts: [...e.payload.content],
           isError: e.payload.isError,
-          escaped: c.escaped,
-          ...(trustMarkers && needsUntrustedMark(e) ? { untrustedSource: untrustedSourceOf(e) } : {}),
+          markers,
         })
         awaiting.delete(e.payload.toolCallId)
         if (awaiting.size === 0) release()
@@ -209,12 +209,13 @@ export function eventsToIr(input: IrInput): IrItem[] {
       }
       case "core.system_note": {
         flush()
-        const t = text(e, e.payload.text)
+        const t = presentNote(e, e.payload.text, { markers })
         place({
           kind: "system_note",
           event: e,
           noteKind: e.payload.kind,
           directive: e.payload.directive === true,
+          systemTrusted: e.trust === "system",
           text: t.text,
           escaped: t.escaped,
           deferred: false,
@@ -223,7 +224,7 @@ export function eventsToIr(input: IrInput): IrItem[] {
       }
       case "core.compaction": {
         flush()
-        const t = text(e, e.payload.summary)
+        const t = presentCompaction(e, e.payload.summary, { markers })
         place({ kind: "compaction", event: e, text: t.text, escaped: t.escaped, deferred: false })
         break
       }

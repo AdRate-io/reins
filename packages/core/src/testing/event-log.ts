@@ -113,6 +113,63 @@ export function eventLogConformance(t: TestHarness, factory: () => EventLog | Pr
       },
     )
 
+    t.it("per-part trust on text parts round-trips verbatim, including through fork", async () => {
+      const log = await factory()
+      // 落盘形状：事件 trust 是最低一档，比它可信的片段显式带 trust（可信通道）；存储必须原样存取片段上的字段
+      const events = [
+        createCoreEvent(registry, {
+          type: "core.user_message",
+          payload: {
+            content: [
+              { type: "text", text: 'Reply from branch "b1":', trust: "system" },
+              { type: "text", text: "branch words" },
+              { type: "text", text: "[truncated]", trust: "system" },
+            ],
+          },
+          sessionId: "s1",
+          seq: 1,
+          actor: "system",
+          trust: "untrusted",
+          at: 1_700_000_000_000,
+          id: "trust-1",
+        }),
+        createCoreEvent(registry, {
+          type: "core.tool_result",
+          payload: {
+            toolCallId: "c1",
+            name: "branch_stop",
+            isError: false,
+            content: [
+              { type: "text", text: "Stopped.\nIts last words:", trust: "system" },
+              { type: "text", text: "bye" },
+            ],
+          },
+          sessionId: "s1",
+          seq: 2,
+          actor: "tool",
+          trust: "untrusted",
+          at: 1_700_000_000_001,
+          id: "trust-2",
+        }),
+      ]
+      assertEqual(
+        ((events[0] as Event).payload as { content: { trust?: string }[] }).content.map(
+          (p) => p.trust ?? null,
+        ),
+        ["system", null, "system"],
+        "the fixture is in the settled shape",
+      )
+      await log.append(events)
+      assertEqual(await collect(log.read("s1")), events, "full read")
+      await log.fork("s1", 2, "s2")
+      const forked = await collect(log.read("s2"))
+      assertEqual(
+        forked.map((e) => e.payload),
+        events.map((e) => e.payload),
+        "fork keeps per-part trust",
+      )
+    })
+
     t.it("successive append batches accumulate", async () => {
       const log = await factory()
       await log.append(makeEvents("s1", 2))

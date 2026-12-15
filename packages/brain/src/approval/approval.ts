@@ -29,6 +29,7 @@ import {
   type CoreEventOf,
   type Event,
   type MaybePromise,
+  quoteToolName,
   type Socket,
   type Tool,
   type ToolCallEvent,
@@ -206,10 +207,11 @@ export async function evaluatePolicy(
 ): Promise<PolicyOutcome> {
   const summaryOf = (rule: PolicyRule | undefined) =>
     rule?.summary ? rule.summary(call) : defaultSummary(call, opts.maxSummaryChars)
+  // 拒绝理由以框架口吻进 system 结果：模型给的工具名一律经 core quoteToolName 回显（截断 + 引号转义），换行与伪造内容进不了框架的话
   const denyBy = (rule: PolicyRule): PolicyOutcome => ({
     verdict: "deny",
     policyId: rule.id,
-    reason: rule.reason ?? `policy ${rule.id} does not allow calling ${call.name}`,
+    reason: rule.reason ?? `policy ${rule.id} does not allow calling ${quoteToolName(call.name)}`,
   })
   // 异常原文只经 onError 交宿主，不进模型可见的拒绝文本（与 core BEFORE_TOOL_FAILED_TEXT 同一口径：可能带内部信息，模型也做不了什么）
   const failClosed = (rule: string, err: unknown): PolicyOutcome => {
@@ -225,7 +227,7 @@ export async function evaluatePolicy(
     return {
       verdict: "deny",
       policyId: APPROVAL_POLICY_IDS.unknownTool,
-      reason: `unknown tool: ${call.name}`,
+      reason: `unknown tool: ${quoteToolName(call.name)}`,
     }
   }
 
@@ -290,7 +292,7 @@ export async function evaluatePolicy(
       return {
         verdict: "deny",
         policyId: APPROVAL_POLICY_IDS.unmatched,
-        reason: `no policy allows calling ${call.name}`,
+        reason: `no policy allows calling ${quoteToolName(call.name)}`,
       }
     case "ask":
       return { verdict: "ask", policyId: APPROVAL_POLICY_IDS.unmatched, summary: summaryOf(undefined) }

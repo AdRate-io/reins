@@ -51,8 +51,9 @@ export interface FetchLoweringOptions {
    */
   timeoutMs?: number
   /**
-   * trust 标注（技术方案 §14）：trust=untrusted 的事件翻译时包上 `<untrusted source="tool:<name>">…</untrusted>`，
-   * 事件本身不动。缺省 true；传 false 关掉是宿主自担提示注入风险
+   * 信任框：按片段的有效信任加框（untrusted / relayed 框、用户位置 system 档的 `<system_note>`，长相由 core `presentParts` 定），
+   * 事件本身不动。缺省 true；传 false 关掉所有信任框是宿主自担提示注入风险——说明因信任不够改走 user 位置时外层的
+   * `<system_note kind>` 照加（那是角色降级的框）
    */
   trustMarkers?: boolean
 }

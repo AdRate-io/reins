@@ -15,21 +15,17 @@
 import {
   type ContentPart,
   type Event,
+  FRAME_ESCAPED_NOTE,
   isImageRef,
   type LandingRecord,
   type LoweringCapabilities,
-  markUntrusted,
+  presentParts,
   renderToolReference,
+  systemNoteFrame,
   type ToolSpec,
+  textOfParts,
 } from "@reinsjs/core"
-import {
-  DEFERRED_NOTE,
-  ESCAPED_NOTE,
-  foreignOrigin,
-  type IrBlock,
-  type IrItem,
-  orderLandings,
-} from "../ir.js"
+import { DEFERRED_NOTE, foreignOrigin, type IrBlock, type IrItem, orderLandings } from "../ir.js"
 import {
   acceptsMedia,
   IMAGE_UNAVAILABLE,
@@ -44,7 +40,7 @@ import {
   unsupportedImagePlaceholder,
 } from "../media.js"
 import type { FetchModel } from "../models.js"
-import { DIRECTIVE_NOTE, framedSummary, framedSystemNote } from "../notes.js"
+import { framedSummary, noteTakesSystemRole, userRoleNoteOf } from "../notes.js"
 import { chatToolCallId } from "../tool-call-id.js"
 
 export type ChatContentPart =
@@ -120,7 +116,10 @@ interface MediaOutcome {
   badMime: boolean
 }
 
-/** 用户内容：只有一段文本就用字符串（最兼容），否则用 content parts；模型收的媒体一律走 image_url data URI（视频 / 音频是方言） */
+/**
+ * 用户内容：全是文本就用 core `textOfParts` 拼成一个字符串（最兼容——跨信任档呈现后一条消息常是多段文字，多段发数组会撞
+ * 兼容性差的网关），否则用 content parts；模型收的媒体一律走 image_url data URI（视频 / 音频是方言）
+ */
 function userContent(
   parts: readonly ContentPart[],
   capabilities: LoweringCapabilities,
@@ -161,8 +160,9 @@ function userContent(
       }
     }
   })
-  if (out.length === 1 && out[0]?.type === "text")
-    return { content: out[0].text, omitted, relayed, unavailable, badMime }
+  const texts = out.filter((p): p is Extract<ChatContentPart, { type: "text" }> => p.type === "text")
+  if (out.length > 0 && texts.length === out.length)
+    return { content: textOfParts(texts), omitted, relayed, unavailable, badMime }
   return { content: out, omitted, relayed, unavailable, badMime }
 }
 
@@ -243,13 +243,14 @@ function toolOmittedNote(kinds: ReadonlySet<MediaKind>): string | undefined {
 /**
  * 一条工具结果上浮出去的附件：先一行我们自己的说明（来自哪次调用、几件、是工具输出不是用户发言），
  * 再逐件 `<类型> n:` + 媒体。只有图片时标题写 "N image(s)"、与改动前逐字节一致；混有视频 / 音频写 "N attachment(s)"。
- * 来源结果是 untrusted 的，媒体段用 core 同一份 `markUntrusted` 包起来（说明行在标记外：那是降级层的话，不是工具的话）；
- * system 信任的结果不包。纯函数：同一条结果每轮译出逐字节一致（缓存前缀稳定）。
+ * 附件落在 user 消息里，所以媒体段按来源 tool_result 事件在**用户位置**呈现（后缀与有效信任随来源事件：untrusted / model
+ * 进对应的框、system 进 `<system_note>`）；说明行在框外——那是降级层的话，不是工具的话。
+ * 纯函数：同一条结果每轮译出逐字节一致（缓存前缀稳定）。
  */
 function liftedAttachment(
   item: Extract<IrItem, { kind: "tool_result" }>,
   media: readonly MediaPart[],
-): ContentPart[] {
+): { parts: ContentPart[]; escaped: boolean } {
   const onlyImages = media.every((m) => m.type === "image")
   const count = onlyImages ? `${media.length} image(s)` : `${media.length} attachment(s)`
   const header: ContentPart = {
@@ -257,7 +258,8 @@ function liftedAttachment(
     text: `[Attachments from tool result ${item.name} (call ${item.toolCallId}): ${count}. This is tool output, not a message from the user.]`,
   }
   const body: ContentPart[] = media.flatMap((m, i) => [{ type: "text", text: `${m.type} ${i + 1}:` }, m])
-  return [header, ...(item.untrustedSource ? markUntrusted(body, item.untrustedSource).parts : body)]
+  const presented = presentParts(item.event, body, "user", { markers: item.markers })
+  return { parts: [header, ...presented.parts], escaped: presented.escaped }
 }
 
 /** 只有思考的一轮整条不发时，思考落点的说明 */
@@ -313,7 +315,7 @@ export function encodeChatRequest(input: ChatEncodeInput): {
           item.deferred
             ? `the user message sits between a tool call and its results; ${DEFERRED_NOTE}`
             : undefined,
-          item.escaped ? ESCAPED_NOTE : undefined,
+          item.escaped ? FRAME_ESCAPED_NOTE : undefined,
           omittedNote(c.omitted),
           c.unavailable ? IMAGE_UNAVAILABLE_NOTE : undefined,
           c.badMime ? IMAGE_UNSUPPORTED_NOTE : undefined,
@@ -329,16 +331,23 @@ export function encodeChatRequest(input: ChatEncodeInput): {
         break
       }
       case "tool_result": {
-        const c = toolContent(item.parts, capabilities, liftMedia)
+        // tool 消息正文在工具结果位置呈现；上浮出去的媒体另按用户位置呈现（liftedAttachment），两处各包各的、不重复
+        const presented = presentParts(item.event, item.parts, "tool_result", { markers: item.markers })
+        const c = toolContent(presented.parts, capabilities, liftMedia)
         messages.push({
           role: "tool",
           tool_call_id: chatToolCallId(item.toolCallId),
           content: item.isError ? ERROR_PREFIX + c.text : c.text,
         })
         const mediaLifted = c.media.length > 0
-        if (mediaLifted) lifted.push(...liftedAttachment(item, c.media))
+        let escaped = presented.escaped
+        if (mediaLifted) {
+          const attachment = liftedAttachment(item, c.media)
+          lifted.push(...attachment.parts)
+          escaped = escaped || attachment.escaped
+        }
         const dropped = c.unsupported.size > 0 || c.textOnly.size > 0 || c.unavailable || c.badMime
-        const lossy = item.escaped || item.isError || dropped || mediaLifted
+        const lossy = escaped || item.isError || dropped || mediaLifted
         land(
           landings,
           item.event,
@@ -358,32 +367,28 @@ export function encodeChatRequest(input: ChatEncodeInput): {
               : "a tool message takes text only, so its media move into a user message after this batch of tool messages, labelled as tool output"
             : undefined,
           c.relayed ? RELAY_DIALECT_NOTE : undefined,
-          item.escaped ? ESCAPED_NOTE : undefined,
+          escaped ? FRAME_ESCAPED_NOTE : undefined,
         )
         break
       }
       case "system_note": {
-        if (capabilities.midConversationSystem && !item.directive) {
+        if (noteTakesSystemRole(item, capabilities)) {
+          // system 信任的说明内层不加框（presentNote），所以这里不会有转义
           messages.push({ role: "system", content: item.text })
-          land(
-            landings,
-            item.event,
-            item.escaped ? "lossy" : "exact",
-            "system",
-            item.escaped ? ESCAPED_NOTE : undefined,
-            item.deferred ? DEFERRED_NOTE : undefined,
-          )
+          land(landings, item.event, "exact", "system", item.deferred ? DEFERRED_NOTE : undefined)
         } else {
-          messages.push({ role: "user", content: framedSystemNote(item.noteKind, item.text) })
+          messages.push({ role: "user", content: systemNoteFrame(item.noteKind, item.text) })
           land(
             landings,
             item.event,
             "lossy",
             "user-role",
-            item.directive
-              ? DIRECTIVE_NOTE
-              : "the upstream does not accept mid-conversation system, so it is wrapped in a <system_note> tag and sent with the user role",
-            item.escaped ? ESCAPED_NOTE : undefined,
+            userRoleNoteOf(
+              item,
+              capabilities,
+              "the upstream does not accept mid-conversation system, so it is wrapped in a <system_note> tag and sent with the user role",
+            ),
+            item.escaped ? FRAME_ESCAPED_NOTE : undefined,
             item.deferred ? DEFERRED_NOTE : undefined,
           )
         }
@@ -397,7 +402,7 @@ export function encodeChatRequest(input: ChatEncodeInput): {
           "lossy",
           "user-text",
           "the summary is rendered as user-role text",
-          item.escaped ? ESCAPED_NOTE : undefined,
+          item.escaped ? FRAME_ESCAPED_NOTE : undefined,
           item.deferred ? DEFERRED_NOTE : undefined,
         )
         break

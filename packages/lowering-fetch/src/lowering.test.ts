@@ -444,7 +444,7 @@ describe("FetchLowering", () => {
     ])
     const usage1 = events[5]?.payload as { tokens: Record<string, number> }
     expect(usage1.tokens).toEqual({ input: 10, output: 8, cacheWrite: 20 })
-    // 第二个请求：developer 系统提示 → user → reasoning 项原样 → function_call（带 fc_ 项 id）→ function_call_output（untrusted 标记）
+    // 第二个请求：developer 系统提示 → user → reasoning 项原样 → function_call（带 fc_ 项 id）→ function_call_output（untrusted 框）
     const second = captured[1]?.body as {
       input: Record<string, unknown>[]
       tools: unknown[]
@@ -467,7 +467,7 @@ describe("FetchLowering", () => {
       arguments: '{"a":2,"b":3}',
     })
     expect(second.input[4]).toMatchObject({ type: "function_call_output", call_id: "call_1" })
-    expect(String(second.input[4]?.output)).toContain('<untrusted source="tool:add">')
+    expect(String(second.input[4]?.output)).toMatch(/^<untrusted-[0-9a-f]{8} source="tool:add">\n/)
     expect(second.tools).toEqual([
       {
         type: "function",
@@ -652,7 +652,7 @@ describe("FetchLowering", () => {
       cache_control: { type: "ephemeral" },
     })
     const toolResultBlocks = msgs[2]?.content[0]?.content as { text: string }[] | undefined
-    expect(toolResultBlocks?.[0]?.text).toContain('<untrusted source="tool:add">')
+    expect(toolResultBlocks?.[0]?.text).toMatch(/^<untrusted-[0-9a-f]{8} source="tool:add">\n/)
     expect(second.max_tokens).toBe(128_000)
   })
 
@@ -720,7 +720,7 @@ describe("FetchLowering", () => {
       "budget_usage",
       "run_ended",
     ])
-    // 第二个请求：历史里的 assistant 带 tool_calls 与回填的 reasoning_content，tool 消息紧跟，工具结果包了 untrusted 标记
+    // 第二个请求：历史里的 assistant 带 tool_calls 与回填的 reasoning_content，tool 消息紧跟，工具结果包了 untrusted 框
     const second = captured[1]?.body.messages as Record<string, unknown>[]
     expect(second.map((m) => m.role)).toEqual(["system", "user", "assistant", "tool"])
     expect(second[2]).toMatchObject({
@@ -729,7 +729,7 @@ describe("FetchLowering", () => {
     })
     expect(second[3]).toMatchObject({ role: "tool", tool_call_id: "call_1" })
     expect(String(second[3]?.content)).toContain("5")
-    expect(String(second[3]?.content)).toContain('<untrusted source="tool:add">')
+    expect(String(second[3]?.content)).toMatch(/^<untrusted-[0-9a-f]{8} source="tool:add">\n/)
     expect(captured[1]?.body.tools).toHaveLength(1)
   })
 })

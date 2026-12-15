@@ -29,7 +29,7 @@ export interface BoundModelOptions {
   midConversationSystem?: boolean
   fetch?: typeof globalThis.fetch
   headers?: Record<string, string | null>
-  /** trust 标注（§14）：untrusted 内容包 <untrusted> 标记。缺省开；关掉是宿主自担风险 */
+  /** 信任框（untrusted / relayed / 用户位置的 system_note），见 `PiAiLoweringOptions.trustMarkers`。缺省开；关掉是宿主自担风险 */
   trustMarkers?: boolean
 }
 

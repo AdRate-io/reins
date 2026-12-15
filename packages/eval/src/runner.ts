@@ -78,6 +78,7 @@ export interface RunEvalOptions {
   onOutcome?: (outcome: EvalOutcome) => void
   /** 测试注入 */
   now?: () => number
+  /** 事件 id 工厂，缺省 uuidv7。必须带不可预测的随机熵：信任框的后缀由事件 id 算出（同 core `LoopConfig.newId` 的安全契约） */
   newId?: (at: number) => string
 }
 

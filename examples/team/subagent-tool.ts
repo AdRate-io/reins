@@ -100,8 +100,8 @@ export function expertTool(opts: ExpertToolOptions): Tool {
     },
     async execute({ task }, ctx): Promise<ToolResult> {
       const run = opts.agent.run({
-        // 任务是父模型写的，如实记在模型名下：actor model、来源 subagent.task、ref 指回父会话。
-        // 降级层只看 trust === "untrusted" 决定包不包标记，模型看到的字节与写成字符串 input 时相同
+        // 任务是父模型写的，如实记在模型名下：actor model（trust 缺省 model）、来源 subagent.task、ref 指回父会话。
+        // 降级层按 trust 定长相：model 信任的话进 relayed 框，子代理看得出这是转述的任务、不是用户本人说的
         input: [
           {
             type: "core.user_message",

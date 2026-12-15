@@ -32,7 +32,7 @@ import {
   SESSION_TITLE_MAX,
   sessionLineChars,
 } from "./rules.js"
-import { MIN_BODY_ROOM, q, shownSessionId, toolNameOf } from "./text.js"
+import { authorOf, MIN_BODY_ROOM, q, shownSessionId, toolNameOf } from "./text.js"
 
 /** 时间到分钟：`2026-12-01T09:00Z`；非法时间（超出 Date 范围）返回 undefined，行里不带时间 */
 export function minuteOf(at: number): string | undefined {
@@ -65,12 +65,9 @@ function bodyOf(text: string, limit: number, seq: number, recallable = true): { 
   }
 }
 
-/** 用户消息行的发言者：user 原样，其余带来源（分支任务、分支回复、老日志里的 asTool 任务等） */
+/** 用户消息行的发言者：user 原样，其余带来源（分支任务、分支回复、老日志里的 asTool 任务等）；口径只在 `authorOf` */
 function whoOf(row: Extract<TranscriptRow, { kind: "message" }>): string {
-  if (row.actor === "user") return "user"
-  return row.source !== undefined
-    ? `${row.actor}(${q(clipText(row.source, SESSION_DECISION_TEXT_MAX))})`
-    : row.actor
+  return authorOf(row.actor, row.source)
 }
 
 /**

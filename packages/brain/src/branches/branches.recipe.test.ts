@@ -4,6 +4,7 @@
  * brain 不能依赖 agent 包：测试里把 `createAgentHandler(def)` 的返回值命名为 `agent`，配方块里的 `agent.submit(...)` 因此逐字一致。
  */
 import {
+  type ContentPart,
   type Event,
   type EventLog,
   InMemoryEventLog,
@@ -14,6 +15,7 @@ import {
   type Tool,
   type ToolContext,
   type ToRequestInput,
+  textOfParts,
 } from "@reinsjs/core"
 import { callTool, ScriptedLowering, type ScriptedTurn, say } from "@reinsjs/core/testing"
 import {
@@ -457,10 +459,9 @@ const runsIn = async (log: EventLog, sessionId: string) =>
   (await raw(log, sessionId)).filter((e) => e.type === "core.tools_bound").length
 const statusOf = async (log: EventLog, sessionId: string) =>
   runStatusOf({ held: false, lastMarker: lastRunMarker(await raw(log, sessionId)) })
+/** 多段按 core `textOfParts` 拼（段间换行）：分支回复是"框架通知 + 原话"两段 */
 const textOf = (e: Event | undefined) =>
-  ((e?.payload as { content?: { text?: string }[] } | undefined)?.content ?? [])
-    .map((p) => p.text ?? "")
-    .join("")
+  textOfParts((e?.payload as { content?: ContentPart[] } | undefined)?.content ?? [])
 const lastRequestText = (lowering: ScriptedLowering, sessionId: string) =>
   lowering.requests
     .filter((r) => r.events[0]?.sessionId === sessionId)
@@ -483,7 +484,7 @@ describe("README 配方：handler 宿主的 branches 接线", () => {
     await h.settle()
     expect([...h.records.values()]).toEqual([{ id: BRANCH, parent: MAIN, owner: OWNER }])
     const replies = await bySource(h.log, MAIN, BRANCH_REPLY_SOURCE)
-    expect(replies.map(textOf)).toEqual([`[Reply from branch "${BRANCH}"]\nbranch says 0`])
+    expect(replies.map(textOf)).toEqual([`Reply from branch "${BRANCH}":\nbranch says 0`])
     // 投回那次 submit：主会话已跑完 → started
     const delivery = h.submits.find((s) => s.input.sessionId === MAIN)
     expect(delivery?.outcome.status).toBe("started")
@@ -539,7 +540,7 @@ describe("README 配方：handler 宿主的 branches 接线", () => {
     await branchGate.entered(2)
     // 停止的回复已投回主会话（主会话跑完 → 叫醒），主会话下一轮发了 branch_send
     expect((await bySource(h.log, MAIN, BRANCH_REPLY_SOURCE)).map(textOf)).toEqual([
-      `[Branch "${BRANCH}" was stopped by the user before finishing. It did not fail; the user chose to stop it. The user's intent may have changed; confirm it with the user before continuing.]`,
+      `Branch "${BRANCH}" was stopped by the user before finishing. It did not fail; the user chose to stop it. The user's intent may have changed; confirm it with the user before continuing.`,
     ])
     const send = h.submits.find((s) => s.input.sessionId === BRANCH && s.input.drafts.length > 0)
     expect(send?.input.wake).toBe("always")
@@ -648,7 +649,7 @@ describe("README 配方：handler 宿主的 branches 接线", () => {
     expect(lowering.requests.filter((r) => r.events[0]?.sessionId === MAIN)).toHaveLength(mainRequests)
     await (await h.post({ sessionId: MAIN, input: "continue" })).text()
     expect(lastRequestText(lowering, MAIN)).toContain(
-      `[Branch "${BRANCH}" was stopped together with this session when the user stopped the session. It did not fail. branch_send wakes it to continue from where it stopped.]`,
+      `Branch "${BRANCH}" was stopped together with this session when the user stopped the session. It did not fail. branch_send wakes it to continue from where it stopped.`,
     )
   })
 
@@ -705,7 +706,7 @@ describe("README 配方：handler 宿主的 branches 接线", () => {
     // 闸门工具落"结果未知"、不重放；分支结束后回复照常投回
     expect(await statusOf(log, BRANCH)).toMatchObject({ state: "done" })
     expect((await bySource(log, MAIN, BRANCH_REPLY_SOURCE)).map(textOf)).toEqual([
-      `[Reply from branch "${BRANCH}"]\nbranch resumed`,
+      `Reply from branch "${BRANCH}":\nbranch resumed`,
     ])
     expect(fresh.retries).toEqual([])
   })
@@ -776,10 +777,10 @@ describe("README 配方：handler 宿主的 branches 接线", () => {
     await fresh.settle()
     const replies = await bySource(log, MAIN, BRANCH_REPLY_SOURCE)
     expect(replies[0]?.provenance?.ref).toBe(`${BRANCH}#${done.seq}`)
-    expect(textOf(replies[0])).toBe(`[Reply from branch "${BRANCH}"]\nbranch 0`)
+    expect(textOf(replies[0])).toBe(`Reply from branch "${BRANCH}":\nbranch 0`)
     // 随后追加消息叫醒了分支，它的新回复也投回了
     expect(await bySource(log, BRANCH, BRANCH_MESSAGE_SOURCE)).toHaveLength(1)
-    expect(replies.map(textOf).at(-1)).toBe(`[Reply from branch "${BRANCH}"]\nbranch after note`)
+    expect(replies.map(textOf).at(-1)).toBe(`Reply from branch "${BRANCH}":\nbranch after note`)
   })
 
   it("主人格 branch_stop 停稳：结果回在调用里，主会话不多一条投回、不被叫醒；分支记 stoppedBy parent", async () => {
@@ -846,7 +847,7 @@ describe("README 配方：handler 宿主的 branches 接线", () => {
     await new Promise((r) => setTimeout(r, 5))
     const replies = await bySource(h.log, MAIN, BRANCH_REPLY_SOURCE)
     expect(replies.map(textOf)).toEqual([
-      `[Branch "${BRANCH}" was stopped at your request (branch_stop) before finishing.]`,
+      `Branch "${BRANCH}" was stopped at your request (branch_stop) before finishing.`,
     ])
     expect(h.submits.find((x) => x.input.sessionId === MAIN)?.input.wake).toBe("never")
     expect(lowering.requests.filter((r) => r.events[0]?.sessionId === MAIN)).toHaveLength(mainRequests)
@@ -907,7 +908,7 @@ describe("README 配方：handler 宿主的 branches 接线", () => {
     expect(h.stops).toEqual([{ sessionId: BRANCH, by: "cascade" }])
     expect(await statusOf(h.log, MAIN)).toMatchObject({ state: "done" })
     expect((await bySource(h.log, MAIN, BRANCH_REPLY_SOURCE)).map(textOf)).toEqual([
-      `[Branch "${BRANCH}" was stopped together with this session when the user stopped the session. It did not fail. branch_send wakes it to continue from where it stopped.]`,
+      `Branch "${BRANCH}" was stopped together with this session when the user stopped the session. It did not fail. branch_send wakes it to continue from where it stopped.`,
     ])
     expect(lowering.requests).toHaveLength(requests)
   })
@@ -991,7 +992,7 @@ describe("README 配方：handler 宿主的 branches 接线", () => {
     // 子代理只看到任务，看不到主会话
     expect(branchRequest?.events.map(textOf).join("\n")).not.toContain("check my plan")
     expect((await bySource(h.log, MAIN, BRANCH_REPLY_SOURCE)).map(textOf)).toEqual([
-      `[Reply from branch "${DELEGATED}"]\n85% off stacks below the floor`,
+      `Reply from branch "${DELEGATED}":\n85% off stacks below the floor`,
     ])
   })
 

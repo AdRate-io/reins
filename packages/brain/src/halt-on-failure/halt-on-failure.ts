@@ -14,7 +14,13 @@
  * TanStack 路径：适配器在 beforeTools 边界对整批一次性跑 beforeTool，那时同批都还没执行，本模块只看得见补跑时预置的失败
  * （刻意不对称清单）。
  */
-import type { Socket, Tool, ToolCallEvent, ToolResultEvent } from "@reinsjs/core"
+import {
+  quoteToolName,
+  type Socket,
+  type Tool,
+  type ToolCallEvent,
+  type ToolResultEvent,
+} from "@reinsjs/core"
 import { batchOf } from "../shared/batch.js"
 
 export const HALT_ON_FAILURE_SOCKET_NAME = "halt-on-failure"
@@ -28,11 +34,17 @@ export interface HaltOnFailureOptions {
   warn?: (message: string) => void
 }
 
-/** 拦下时给模型的说明；`name` / `id` 是最初失败或挂起的那个调用（不是前一个被拦的） */
+/**
+ * 拦下时给模型的说明；`name` / `id` 是最初失败或挂起的那个调用（不是前一个被拦的）。
+ * 拦截文字以框架口吻落 system 结果，模型给的工具名经 core `quoteToolName` 回显（换行与伪造内容进不了框架的话）
+ */
 export function haltedText(name: string, id: string, why: "failed" | "waiting"): string {
+  // 工具名与 toolCallId 都是模型给的，进框架口吻（system，不加框）前一律引号转义
+  const shown = quoteToolName(name)
+  const callId = quoteToolName(id)
   return why === "failed"
-    ? `An earlier call in this batch (${name}, ${id}) failed, so this call was not run. Handle that first, then call again if still needed.`
-    : `An earlier call in this batch (${name}, ${id}) is still waiting (for approval or a client result), so this call was not run. Once it has completed, call again if still needed.`
+    ? `An earlier call in this batch (${shown}, ${callId}) failed, so this call was not run. Handle that first, then call again if still needed.`
+    : `An earlier call in this batch (${shown}, ${callId}) is still waiting (for approval or a client result), so this call was not run. Once it has completed, call again if still needed.`
 }
 
 export function haltOnFailure(opts: HaltOnFailureOptions = {}): Socket {

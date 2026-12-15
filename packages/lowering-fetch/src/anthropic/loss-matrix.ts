@@ -5,7 +5,7 @@
  * tool_result 图片按模型能力处置。
  */
 
-import type { LandingSpec } from "@reinsjs/core"
+import { type LandingSpec, NOT_SYSTEM_TRUSTED_NOTE } from "@reinsjs/core"
 import { NOT_SENT } from "../chat/loss-matrix.js"
 import { RELAY_DIALECT_NOTE } from "../media.js"
 
@@ -28,8 +28,8 @@ export const ANTHROPIC_LOSS_MATRIX: Readonly<Record<string, readonly LandingSpec
     ),
     lossy(
       "user",
-      "moved after that batch of tool results (the order changes), untrusted content escaped, images / video / audio replaced with placeholder text because the model takes none of that kind, or an image reference whose blob is unavailable, or an image of an unsupported type logged before the type check, replaced with placeholder text",
-      "the user speaks up before all tool results are in / the content holds a </untrusted / it carries images / video / audio the model does not take / it carries an image reference whose blob is unavailable / it carries an image whose type is outside image/jpeg, png, gif, webp",
+      "moved after that batch of tool results (the order changes), a closing tag of the content's own trust frame escaped, images / video / audio replaced with placeholder text because the model takes none of that kind, or an image reference whose blob is unavailable, or an image of an unsupported type logged before the type check, replaced with placeholder text",
+      "the user speaks up before all tool results are in / the content holds the closing tag of its own frame / it carries images / video / audio the model does not take / it carries an image reference whose blob is unavailable / it carries an image whose type is outside image/jpeg, png, gif, webp",
     ),
     dropped(
       "none",
@@ -75,7 +75,7 @@ export const ANTHROPIC_LOSS_MATRIX: Readonly<Record<string, readonly LandingSpec
     ),
     lossy(
       "tool_result",
-      "untrusted content is escaped, or images / video / audio are replaced with placeholder text because the model takes none of that kind (or an image reference's blob is unavailable, or the image's type is outside image/jpeg, png, gif, webp), or the referenced tool is absent from this request's tool table and its definition is expanded into text",
+      "a closing tag of the result's own trust frame is escaped, or images / video / audio are replaced with placeholder text because the model takes none of that kind (or an image reference's blob is unavailable, or the image's type is outside image/jpeg, png, gif, webp), or the referenced tool is absent from this request's tool table and its definition is expanded into text",
     ),
     exact(
       "tool-reference",
@@ -85,24 +85,24 @@ export const ANTHROPIC_LOSS_MATRIX: Readonly<Record<string, readonly LandingSpec
     lossy(
       "tool-reference",
       "the reference block goes into the tool_result and the result's text segments move to a text block right after it in the same user message (a reference inside a tool_result cannot be mixed with text)",
-      "the result holds both reference parts and text segments (explanatory text, untrusted markers)",
+      "the result holds both reference parts and text segments; the moved text now sits in the user message, so it is framed as <system_note>",
     ),
   ],
   "core.system_note": [
     exact(
       "system",
       "a mid-conversation system message carrying the text; it is placed before the next assistant message, or at the very end",
-      "the model family supports mid-conversation system (Fable 5.x / Mythos 5.x / Opus 5 / Opus 5.5 / Opus 4.8 / Sonnet 5.5 / Haiku 5.5, or the host says so)",
-    ),
-    lossy(
-      "system",
-      "a mid-conversation system message, with the early close inside untrusted content escaped",
-      "a note the host marked untrusted holds a </untrusted",
+      "the model family supports mid-conversation system (Fable 5.x / Mythos 5.x / Opus 5 / Opus 5.5 / Opus 4.8 / Sonnet 5.5 / Haiku 5.5, or the host says so), the note is trusted as system and is not a directive",
     ),
     lossy(
       "user-role",
       "wrapped in a <system_note> tag and sent with the user role",
       "the model family does not support mid-conversation system, or the placement rules forbid it (the previous message is an assistant, or the note would be first), or the note is a directive the model must act on (SystemNotePayload.directive)",
+    ),
+    lossy(
+      "user-role",
+      NOT_SYSTEM_TRUSTED_NOTE,
+      "the upstream accepts mid-conversation system but the note is not trusted as system (a pin the model wrote, a handoff summary, a memory index that is untrusted by default); a body that is not system-trusted sits in its relayed / untrusted frame inside the tag",
     ),
   ],
   "core.compaction": [

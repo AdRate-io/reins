@@ -3,8 +3,10 @@
  *
  * 出口 `toModelMessages`：投影后的事件 → 交给 TanStack 适配器的 `providerMessages`，每条事件记一条落点。
  * TanStack 的 ModelMessage 只有 user / assistant / tool 三种角色、assistant 正文是单个字符串，所以：
- * - system_note 只能以 `<system_note kind=…>` 标签包住走 user 角色（lossy，与 lowering-pi 对不支持中途 system 的模型同一做法）
- * - compaction 摘要走 user 文本（lossy）
+ * - system_note 只能以 `<system_note kind=…>` 标签（core `systemNoteFrame`）包住走 user 角色（lossy，与降级层对不支持中途 system
+ *   的模型同一做法）；非 system 信任的说明本来就只该走 user 位置，内层按信任进 relayed / untrusted 框（core `presentNote`）
+ * - compaction 摘要走 user 文本（lossy），长相只经 core `presentCompaction`（只有 untrusted 时包框）
+ * - 用户消息与工具结果的长相只经 core `presentParts` 按片段信任定（各包不再自己判 trust）
  * - 同一响应里多段 model_text 合成一个字符串（lossy，只在多段时）
  * - thinking 只在签名来自同一 provider/model 时回放；无签名或来源不同一律不下发（dropped），
  *   因为多数厂商会拒收无签名的 thinking 块，让适配器崩掉比丢一段思考更糟
@@ -18,14 +20,16 @@ import {
   type CoreEvent,
   type Event,
   type EventDraft,
+  FRAME_ESCAPED_NOTE,
   type LandingRecord,
   type ModelRef,
-  markUntrusted,
-  markUntrustedText,
-  needsUntrustedMark,
+  NOT_SYSTEM_TRUSTED_NOTE,
+  presentCompaction,
+  presentNote,
+  presentParts,
   type ContentPart as ReinsPart,
+  systemNoteFrame,
   type ToolCallPayload,
-  untrustedSourceOf,
 } from "@reinsjs/core"
 import type { ModelMessage, ToolCall as TanstackToolCall } from "@tanstack/ai"
 import { fromTanstackContent, partAsText, placeholderNoteOf, toTanstackContent } from "./content.js"
@@ -33,7 +37,10 @@ import { fromTanstackContent, partAsText, placeholderNoteOf, toTanstackContent }
 export interface ToModelMessagesOptions {
   /** 当前请求的模型；thinking 签名只对同一来源回放 */
   model: ModelRef
-  /** trust 标注（§14）：untrusted 的内容包 <untrusted source=…>，与 lowering-pi 同一份 core 函数。缺省 true */
+  /**
+   * 信任框（core `presentParts` 的 `markers`）：relayed / untrusted 框与用户位置 system 片段的 `<system_note>`，与降级层同一份 core 函数。
+   * 缺省 true；false 时一律不加信任框，说明外层的 `<system_note kind>` 属于角色降级的框、照加
+   */
   trustMarkers?: boolean
 }
 
@@ -42,10 +49,12 @@ export interface LoweredMessages {
   landings: LandingRecord[]
 }
 
-/** 不支持中途 system 的模型：用标签框住，让模型知道这不是用户说的（与 lowering-pi 的 framedSystemNote 同形） */
-export function framedSystemNote(kind: string, text: string): string {
-  return `<system_note kind="${kind}">\n${text}\n</system_note>`
-}
+/** `<system_note kind="…">` 外框：core `systemNoteFrame` 的再导出（全库只此一种写法，本包不另写） */
+export { systemNoteFrame as framedSystemNote }
+
+/** TanStack 没有 system 角色：system 信任的说明也只能带标签走 user */
+const NO_SYSTEM_ROLE_NOTE =
+  "TanStack messages have no system role, so it is wrapped in a <system_note> tag and sent as user"
 
 export const COMPACTION_PREFIX = "[Summary of earlier conversation]\n"
 
@@ -64,7 +73,6 @@ interface AssistantGroup {
  */
 const DEFERRED_NOTE =
   "moved after that batch of tool results (tool results must immediately follow their call)"
-const ESCAPED_NOTE = "an early-closing </untrusted inside untrusted content was escaped"
 
 interface DeferredNote {
   msg: ModelMessage
@@ -81,19 +89,10 @@ export function toModelMessages(events: readonly Event[], opts: ToModelMessagesO
   /** 已下发 tool_call、还没见到结果的调用 id；非空时 user 角色说明要后移 */
   const awaiting = new Set<string>()
   const deferred: DeferredNote[] = []
-  const trustMarkers = opts.trustMarkers !== false
-  /** trust 标注：untrusted 的片段包上标记，事件本身不动；内容里有提前闭合被转义时 escaped=true（落点记 lossy） */
-  const content = (
-    e: Event,
-    parts: readonly ReinsPart[],
-  ): { parts: readonly ReinsPart[]; escaped: boolean } =>
-    trustMarkers && needsUntrustedMark(e)
-      ? markUntrusted(parts, untrustedSourceOf(e))
-      : { parts, escaped: false }
-  const text = (e: Event, s: string): { text: string; escaped: boolean } =>
-    trustMarkers && needsUntrustedMark(e)
-      ? markUntrustedText(s, untrustedSourceOf(e))
-      : { text: s, escaped: false }
+  /** 信任框开关：只交给 core 的呈现函数，事件本身不动；转义过本框闭合时呈现结果带 escaped（落点记 lossy） */
+  const present = { markers: opts.trustMarkers !== false }
+  /** 落点 note：各原因按出现顺序以 "; " 连接 */
+  const why = (...reasons: (string | false | undefined)[]): string => reasons.filter(Boolean).join("; ")
 
   const land = (e: Event, kind: LandingRecord["kind"], landing: string, note?: string) => {
     landings.push(
@@ -110,13 +109,13 @@ export function toModelMessages(events: readonly Event[], opts: ToModelMessagesO
     deferred.length = 0
   }
   /** user 角色的说明：工具结果还没到齐就先攒着 */
-  const note = (e: Event, msg: ModelMessage, landing: string, why: string) => {
+  const note = (e: Event, msg: ModelMessage, landing: string, reason: string) => {
     if (awaiting.size > 0) {
-      deferred.push({ msg, event: e, landing, note: why })
+      deferred.push({ msg, event: e, landing, note: reason })
       return
     }
     messages.push(msg)
-    land(e, "lossy", landing, why)
+    land(e, "lossy", landing, reason)
   }
   /** 新的 assistant 内容到来：这批调用的结果不会再来了（视图被切在了结果之前），后移的一切放出 */
   const settleAwaiting = () => {
@@ -156,7 +155,7 @@ export function toModelMessages(events: readonly Event[], opts: ToModelMessagesO
     switch (e.type) {
       case "core.user_message": {
         flush()
-        const c = content(e, e.payload.content)
+        const c = presentParts(e, e.payload.content, "user", present)
         const msg: ModelMessage = { role: "user", content: toTanstackContent(c.parts) }
         const refNote = placeholderNoteOf(c.parts)
         // 工具结果还没到齐就来了用户消息（续跑带新输入、进程死亡后再发）：后移到同批结果之后，与 lowering-pi 同一规则
@@ -165,19 +164,16 @@ export function toModelMessages(events: readonly Event[], opts: ToModelMessagesO
             msg,
             event: e,
             landing: "user",
-            note: [
+            note: why(
               "the user message sits between a tool call and its results",
-              c.escaped ? ESCAPED_NOTE : undefined,
+              c.escaped && FRAME_ESCAPED_NOTE,
               refNote,
-            ]
-              .filter(Boolean)
-              .join("; "),
+            ),
           })
           break
         }
         messages.push(msg)
-        if (c.escaped || refNote)
-          land(e, "lossy", "user", [c.escaped ? ESCAPED_NOTE : undefined, refNote].filter(Boolean).join("; "))
+        if (c.escaped || refNote) land(e, "lossy", "user", why(c.escaped && FRAME_ESCAPED_NOTE, refNote))
         else land(e, "exact", "user")
         break
       }
@@ -221,7 +217,7 @@ export function toModelMessages(events: readonly Event[], opts: ToModelMessagesO
 
       case "core.tool_result": {
         flush()
-        const c = content(e, e.payload.content)
+        const c = presentParts(e, e.payload.content, "tool_result", present)
         const refNote = placeholderNoteOf(c.parts)
         const msg: ModelMessage = {
           role: "tool",
@@ -235,16 +231,14 @@ export function toModelMessages(events: readonly Event[], opts: ToModelMessagesO
             e,
             "lossy",
             "tool-error-field",
-            [
+            why(
               "isError lands only in ModelMessage.error; whether the model is told is up to the adapter",
-              c.escaped ? ESCAPED_NOTE : undefined,
+              c.escaped && FRAME_ESCAPED_NOTE,
               refNote,
-            ]
-              .filter(Boolean)
-              .join("; "),
+            ),
           )
         } else if (c.escaped || refNote)
-          land(e, "lossy", "tool", [c.escaped ? ESCAPED_NOTE : undefined, refNote].filter(Boolean).join("; "))
+          land(e, "lossy", "tool", why(c.escaped && FRAME_ESCAPED_NOTE, refNote))
         else land(e, "exact", "tool")
         messages.push(msg)
         awaiting.delete(e.payload.toolCallId)
@@ -252,25 +246,34 @@ export function toModelMessages(events: readonly Event[], opts: ToModelMessagesO
         break
       }
 
-      case "core.system_note":
+      case "core.system_note": {
         flush()
+        // 内层按信任（system / principal 裸文本、model relayed 框、untrusted untrusted 框），外层 <system_note kind> 照加。
+        // 落点说明按信任分：非 system 信任的说明即使有 system 角色也不该进（与降级层同一规则），system 信任的只因 TanStack 没有 system 角色
+        const inner = presentNote(e, e.payload.text, present)
         note(
           e,
-          { role: "user", content: framedSystemNote(e.payload.kind, text(e, e.payload.text).text) },
+          { role: "user", content: systemNoteFrame(e.payload.kind, inner.text) },
           "user-role",
-          "TanStack messages have no system role, so it is wrapped in a <system_note> tag and sent as user",
+          why(
+            e.trust === "system" ? NO_SYSTEM_ROLE_NOTE : NOT_SYSTEM_TRUSTED_NOTE,
+            inner.escaped && FRAME_ESCAPED_NOTE,
+          ),
         )
         break
+      }
 
-      case "core.compaction":
+      case "core.compaction": {
         flush()
+        const summary = presentCompaction(e, e.payload.summary, present)
         note(
           e,
-          { role: "user", content: `${COMPACTION_PREFIX}${text(e, e.payload.summary).text}` },
+          { role: "user", content: `${COMPACTION_PREFIX}${summary.text}` },
           "user-text",
-          "the summary is rendered as user-role text",
+          why("the summary is rendered as user-role text", summary.escaped && FRAME_ESCAPED_NOTE),
         )
         break
+      }
 
       case "core.approval_request":
       case "core.approval_decision":
