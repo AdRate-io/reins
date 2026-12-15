@@ -1679,9 +1679,9 @@ reins 全家升到 v0.28.0（core 0.21.0 / brain 0.15.0 / store-pg 0.7.0 / agent
 
 ---
 
-# 下一版升级须知（草稿，2026-12-15 起累加；发版时补版本号后交给 AdRate）
+# 下一版升级须知（2026-12-15，reins 主动告知；已实施、待发布）
 
-> 按 AdRate 本机源码（2026-12-15）逐条对过：接法是 `createAgent` + handler + `pgStores`，装了 `approval()`（带 `ttlMs`）、`compact` / `memory` / `perception` / `pins` / `sessions` / `skills` / `spill` / `clock` / `lazyTools`，没装 `budget()`、`branches()`，不用 `asTool`。之后再动到 AdRate 用得到的地方，往这里补。
+> 下一版还会再收几项改动（compact 按你们设的上下文上限触发整理请求等），发布时间待定；做完会补进这一节，发布时补上版本号。下面按 AdRate 源码（2026-12-15）逐条对过：接法是 `createAgent` + handler + `pgStores`，装了 `approval()`（带 `ttlMs`）、`compact` / `memory` / `perception` / `pins` / `sessions` / `skills` / `spill` / `clock` / `lazyTools`，没装 `budget()`、`branches()`，不用 `asTool`。
 
 ## 会影响你们的
 
