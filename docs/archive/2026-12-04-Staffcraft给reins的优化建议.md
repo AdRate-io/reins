@@ -13,8 +13,8 @@
 | --- | --- | --- | --- |
 | 1 | Agent 能列出、翻读自己的会话 | core（抽取规则）+ brain（可选模块） | 已实施（2026-12-08），v0.26.0 已发布（2026-12-08） |
 | — | reins 主动告知：PRD 三-P1-4 fork 分身可用 | core（分叉点）+ brain（可选模块） | 已实施（2026-12-08），v0.26.0 已发布（2026-12-08） |
-| 2 | `asTool` 子 run 暂停后，只走 `submit` 的宿主叫不醒父会话 | core（awaiting 口径）+ ui-agui（中断帧标记） | 已实施（2026-12-12），v0.28.0 已发布（core 0.21.0、ui-agui 0.10.0）；**下一版随 asTool 移除作废**，见下方 12-15 告知 |
-| — | reins 主动告知：下一版两件破坏性改动（`forks()` 改名 `branches()`、移除 `asTool`） | brain + agent + core + server + ui-agui | 已实施（2026-12-15），待下一版发布 |
+| 2 | `asTool` 子 run 暂停后，只走 `submit` 的宿主叫不醒父会话 | core（awaiting 口径）+ ui-agui（中断帧标记） | 已实施（2026-12-12），v0.28.0 已发布（core 0.21.0、ui-agui 0.10.0）；**v0.29.0 随 asTool 移除作废**，见下方 12-15 告知 |
+| — | reins 主动告知：下一版两件破坏性改动（`forks()` 改名 `branches()`、移除 `asTool`） | brain + agent + core + server + ui-agui | 已实施（2026-12-15），v0.29.0 已发布（2026-12-16） |
 
 ---
 
@@ -207,9 +207,9 @@
 
 ---
 
-## reins 主动告知：下一版的五件破坏性改动（2026-12-15，第四、五件 12-16 补；已实施、待发布）
+## reins 主动告知：v0.29.0 的五件破坏性改动（2026-12-15，第四、五件 12-16 补；2026-12-16 已发布）
 
-> 下一版的改动已收齐（2026-12-16），发布时补上版本号。你们还没接 reins，提前告知是为了接入时直接按新名字、新接法写。
+> 已于 2026-12-16 发布（tag `v0.29.0`）：core 0.22.0、brain 0.16.0、agent 0.12.0、server 0.14.0、lowering-fetch 0.11.0、lowering-pi 0.7.0、ui-agui 0.11.0、adapter-tanstack-ai 0.7.0、store-pg 0.7.1、store-sqlite 0.5.1、eval 0.5.4、tools-mcp 0.5.4。你们还没接 reins，提前告知是为了接入时直接按新名字、新接法写。
 
 **1. `forks()` 改名 `branches()`。** 分支现在既可以是带着此刻认知的分身，也可以是按类定义的全新 agent，名字按含义改了：`forks({ dispatch })` → `branches({ dispatch })`，`fork_send` → `branch_send`，`ForkDispatch.forkToolCallId` → `BranchDispatch.startToolCallId`，`forkTaskOf` / `forkMessagesOf` → `branchTaskOf` / `branchMessagesOf`，`FORK_*_SOURCE` → `BRANCH_*_SOURCE`（存进日志的值不变，老会话里的 `fork_send` 照样认得）。升级前让会话停稳：新版本续跑时还挂着的 `fork_send` 调用会以"没执行"收尾。同版新增：`kinds` 给出 `delegate({ task, to })`（派一个只看到任务的全新 agent，`dispatch` 拿到 `agentKind`），`stop` 给出 `branch_stop`（主会话停自己开的分支），停止记录"谁停的"（`stoppedBy`），用户停的分支回报会写明"不是故障、用户意图可能变了"。整套接法见 brain README "Branches"。
 

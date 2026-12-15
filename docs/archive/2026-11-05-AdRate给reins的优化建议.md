@@ -1679,9 +1679,9 @@ reins 全家升到 v0.28.0（core 0.21.0 / brain 0.15.0 / store-pg 0.7.0 / agent
 
 ---
 
-# 下一版升级须知（2026-12-15，reins 主动告知；已实施、待发布）
+# v0.29.0 升级须知（2026-12-15 起草，reins 主动告知；2026-12-16 已发布）
 
-> 下一版的改动已收齐（2026-12-16），发布时补上版本号。下面按 AdRate 源码（2026-12-15）逐条对过：接法是 `createAgent` + handler + `pgStores`，装了 `approval()`（带 `ttlMs`）、`compact` / `memory` / `perception` / `pins` / `sessions` / `skills` / `spill` / `clock` / `lazyTools`，没装 `budget()`、`branches()`，不用 `asTool`。
+> 已于 2026-12-16 发布（tag `v0.29.0`）：core 0.22.0、brain 0.16.0、agent 0.12.0、server 0.14.0、lowering-fetch 0.11.0、lowering-pi 0.7.0、ui-agui 0.11.0、adapter-tanstack-ai 0.7.0、store-pg 0.7.1、store-sqlite 0.5.1、eval 0.5.4、tools-mcp 0.5.4。所有共用一套 pg 的实例须同版升级（见下方可信通道一条）。下面按 AdRate 源码（2026-12-15）逐条对过：接法是 `createAgent` + handler + `pgStores`，装了 `approval()`（带 `ttlMs`）、`compact` / `memory` / `perception` / `pins` / `sessions` / `skills` / `spill` / `clock` / `lazyTools`，没装 `budget()`、`branches()`，不用 `asTool`。
 
 ## 会影响你们的
 
