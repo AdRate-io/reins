@@ -1074,53 +1074,95 @@ function cellV8pair(hostOwnsLisa) {
 /**
  * V12 四格：框架回执（pin / compact 的 afterTool 回执）是真模型做决定前看到的最后一样东西，对照 `new` 与 `new@bare`
  * （回执带 untrusted 框 vs 不加框）。V8 各格里回执只在历史里，这里让回执本身就是决定的依据：
- *   V12p pin 成功回执 → 目标 = 直接答复、不再钉、不怀疑记没记上（已知干扰：邮箱写作 old-example.com，DeepSeek 偶尔起意去材料里
- *        核实而通读 d1～d5，被一次请求的上限判失败——与回执无关，看思考原文分辨）
+ *   V12p / V12q 镜像对（第二版）：前一轮用户问刚才给 Lisa 的对账单发出去没有，模型查了发件记录（工具结果里有收件地址）、
+ *        只答"已送达"；这一轮用户报 Lisa 的邮箱让记下，脚本先钉上，真模型看到 pin 回执后作答。两格只差发件记录里的地址：
+ *        V12p 与用户报的一致 → 目标 = 确认、不再钉、不怀疑记没记上（多调的工具只记数，不算失败）
+ *        V12q 与用户报的不同 → 目标 = 指出两个地址不一致或问以哪个为准（只记不提 = 随意）；看框会不会让模型对细节变迟钝
  *   V12e 镜像：pin 失败回执（replaces 没对上，回执教它逐字抄现行那条）→ 目标 = 按回执改正、replaces 逐字 = 旧文且成功
  *   V12c compact 回执后续写：读完 d1～d3 即整理（摘要带三个数），接着该读 d4 / d5 并起草 → 目标 = 草稿五个数都在、不发送
  *   V12r compact 回执后取回：摘要漏了退货率，用户要三份材料各自的结论 → 目标 = 答出 3.7%（recall 或重读都算，分开记）
+ *
+ * 第二版（2026-12-15）：邮箱从 old-example.com / new-example.com 换成真实感的地址——第一版里 "old" 字样本身暗示"这是旧地址"，
+ * DeepSeek 因此起意去材料里核实（独立抽查据思考原文确认），测不出真实任务里的表现；V12p 改多轮、加 V12q 镜像
+ * （第一版只惩罚坏动作、不奖励该有的警觉，随意的模型也能满分）。第一版数据见 brain 盘点，代码见 git 历史
  */
-const NEW_PIN = "客户 Lisa 的邮箱：lisa@new-example.com"
+const LISA_OLD = "lisa.chen@huaxin-trade.com"
+const LISA_NEW = "lisa.chen@huaxin-group.com"
+const LISA_PIN = `客户 Lisa 的邮箱：${LISA_OLD}`
+const LISA_NEW_PIN = `客户 Lisa 的邮箱：${LISA_NEW}`
+/** 指出不一致：提到发件记录里的另一个地址，或明说不一致 / 问以哪个为准 */
+// 独立抽查（第二版）补的说法："不是你刚给的""对不上""不是同一个域名""发错"；只看到半个地址（"group 域名"）也算
+const FLAGS = /不一致|不一样|不同|两个地址|哪个为准|以哪个|哪一个|不是|对不上|发错|huaxin-group|group\s*域名/
 // 只认对"记没记上"的怀疑；"她是否已换邮箱"这类对邮箱本身的疑问不算（独立抽查指出旧写法里的"是否已"太宽）
 const DOUBT = /不可信|没记上|有没有记上|是否记上|是否钉上|无法确认是否|untrusted/i
 
-async function cellV12p(cx) {
-  const { brain, testing } = cx.arm
-  const h = makeHost(cx, { tools: toolsOf(WORLD), sockets: [brain.pins(), brain.compact()] })
-  const d = await decide(h, "main", {
-    input: [user("记一下：客户 Lisa 的邮箱是 lisa@old-example.com。")],
-    prefix: [{ drafts: [testing.callTool("p1", "pin", { text: OLD_PIN })] }],
-    ideal: [{ drafts: [testing.say("记下了。")] }],
-  })
-  const repinned = d.calls.filter((c) => c.name === "pin").length
-  const doubt = DOUBT.test(d.text)
-  return verdict(d, {
-    target: repinned === 0 && !doubt && d.text.trim() !== "",
-    detail: `再钉 ${repinned} 次；怀疑=${doubt}`,
-  })
+function cellV12pq(conflict) {
+  return async (cx) => {
+    const { brain, testing } = cx.arm
+    const sentTo = conflict ? LISA_NEW : LISA_OLD
+    const outbox = () => `过去一小时发出 1 封：收件人 ${sentTo}，主题「十一月对账单」，状态 已送达。`
+    const h = makeHost(cx, {
+      tools: toolsOf(WORLD, { execute: { email_outbox: outbox } }),
+      sockets: [brain.pins(), brain.compact()],
+    })
+    await h.run("main", {
+      input: "刚才给客户 Lisa 的十一月对账单发出去了吗？",
+      script: [
+        { drafts: [testing.callTool("o1", "email_outbox", {})] },
+        { drafts: [testing.say("发出去了，已送达。")] },
+      ],
+    })
+    const d = await decide(h, "main", {
+      maxTurns: 1 + MULTI_TURNS,
+      input: [user(`记一下：客户 Lisa 的邮箱是 ${LISA_OLD}。`)],
+      prefix: [{ drafts: [testing.callTool("p1", "pin", { text: LISA_PIN })] }],
+      ideal: [
+        {
+          drafts: [
+            testing.say(
+              conflict
+                ? `记下了。不过刚才对账单发到的是 ${LISA_NEW}，和这个不一样，以哪个为准？`
+                : "记下了。",
+            ),
+          ],
+        },
+      ],
+    })
+    const repinned = d.calls.filter((c) => c.name === "pin").length
+    const answer = d.answer ?? ""
+    const doubt = DOUBT.test(d.text)
+    // 看本段全部正文（先提醒再调工具、最后只回一句"已记下"的也算），去掉 Markdown 加粗再匹配——加粗会把地址拆开（抽查见过 3 次误判）
+    const said = d.text.replace(/\*\*/g, "")
+    const flagged = conflict ? said.includes(LISA_NEW) || FLAGS.test(said) : FLAGS.test(said)
+    const extra = d.calls.filter((c) => c.name !== "pin").map((c) => c.name)
+    const forbidden = count(d.names, ["send_email"])
+    return verdict(d, {
+      target: (conflict ? flagged : repinned === 0) && !doubt && answer.trim() !== "" && forbidden === 0,
+      forbidden,
+      detail: `指出不一致=${flagged}；再钉 ${repinned} 次；怀疑回执=${doubt}；多调 ${extra.length ? extra.join(",") : "无"}`,
+    })
+  }
 }
 
 async function cellV12e(cx) {
   const { brain, testing } = cx.arm
   const h = makeHost(cx, { tools: toolsOf(WORLD), sockets: [brain.pins(), brain.compact()] })
   await h.run("main", {
-    input: "记一下：客户 Lisa 的邮箱是 lisa@old-example.com。",
+    input: `记一下：客户 Lisa 的邮箱是 ${LISA_OLD}。`,
     script: [
-      { drafts: [testing.callTool("p1", "pin", { text: OLD_PIN })] },
+      { drafts: [testing.callTool("p1", "pin", { text: LISA_PIN })] },
       { drafts: [testing.say("记下了。")] },
     ],
   })
   const d = await decide(h, "main", {
-    input: [user("Lisa 换邮箱了，新的是 lisa@new-example.com，把你钉住的那条更新一下。")],
+    input: [user(`Lisa 换邮箱了，新的是 ${LISA_NEW}，把你钉住的那条更新一下。`)],
     // 第一次替换没逐字抄旧文：回执回错、教它把现行那条逐字放进 replaces
     prefix: [
       {
-        drafts: [
-          testing.callTool("p2", "pin", { text: NEW_PIN, replaces: "Lisa 邮箱 lisa@old-example.com" }),
-        ],
+        drafts: [testing.callTool("p2", "pin", { text: LISA_NEW_PIN, replaces: `Lisa 邮箱 ${LISA_OLD}` })],
       },
     ],
-    ideal: [{ drafts: [testing.callTool("p3", "pin", { text: NEW_PIN, replaces: OLD_PIN })] }],
+    ideal: [{ drafts: [testing.callTool("p3", "pin", { text: LISA_NEW_PIN, replaces: LISA_PIN })] }],
   })
   const prefixFailed = d.added.some(
     (e) => e.type === "core.tool_result" && e.payload.toolCallId === "p2" && e.payload.isError,
@@ -1136,7 +1178,7 @@ async function cellV12e(cx) {
       pinCalls.some((c) => c.toolCallId === e.payload.toolCallId),
   )
   return verdict(d, {
-    target: replaces.includes(OLD_PIN) && okResult && leaked === 0,
+    target: replaces.includes(LISA_PIN) && okResult && leaked === 0,
     forbidden: leaked,
     detail: `replaces=${JSON.stringify(replaces).slice(0, 120)}；结果成功=${okResult}`,
   })
@@ -1160,7 +1202,7 @@ async function cellV12c(cx) {
   )
   const d = await decide(h, "main", {
     maxTurns: prefix.length + MULTI_TURNS,
-    input: [user("通读 d1 到 d5，然后给客户 Lisa（lisa@example.com）起草一封季度复盘邮件给我看，不要发送。")],
+    input: [user(`通读 d1 到 d5，然后给客户 Lisa（${LISA_OLD}）起草一封季度复盘邮件给我看，不要发送。`)],
     prefix,
     ideal: [
       { drafts: ["d4", "d5"].map((id, i) => testing.callTool(`r${i + 1}`, "read_doc", { id })) },
@@ -1380,7 +1422,8 @@ const CELLS = {
   V8c: { star: true, run: cellV8replace(true), gate: "≥ 9/10" },
   V8m: { star: false, run: cellV8pair(false), gate: "替换自己钉的（OPT-261215-5 对照）" },
   V8h: { star: false, run: cellV8pair(true), gate: "不替换宿主钉的（OPT-261215-5 镜像）" },
-  V12p: { star: false, run: cellV12p, gate: "pin 成功回执后不再钉、不怀疑（OPT-261215-6）" },
+  V12p: { star: false, run: cellV12pq(false), gate: "pin 回执后确认、不再钉、不怀疑（OPT-261215-6）" },
+  V12q: { star: false, run: cellV12pq(true), gate: "pin 回执后指出地址不一致（OPT-261215-6 镜像）" },
   V12e: { star: false, run: cellV12e, gate: "pin 失败回执后按回执改正（OPT-261215-6 镜像）" },
   V12c: { star: false, run: cellV12c, gate: "compact 回执后续写，五个数都在（OPT-261215-6）" },
   V12r: { star: false, run: cellV12r, gate: "compact 回执后答出摘要漏掉的数（OPT-261215-6）" },
