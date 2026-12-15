@@ -66,6 +66,13 @@ function variants(api: string, model: { provider: string; id: string }): Variant
   return [
     { label: "user_message", events: [user()] },
     {
+      label: "user_message 呈现后为空（untrusted 的全空文本）",
+      events: [
+        mk("core.user_message", { content: [{ type: "text", text: "" }] }, undefined, "untrusted"),
+        user(),
+      ],
+    },
+    {
       // 白名单之前写进日志的图片（全库审查 2026-11-25 追加项）：落占位、记 lossy
       label: "user_message 带白名单外的旧图片",
       events: [mk("core.user_message", { content: [{ type: "image", mime: "image/svg+xml", data: "AA" }] })],

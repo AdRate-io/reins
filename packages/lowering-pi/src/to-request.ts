@@ -35,6 +35,7 @@ import {
   unsupportedImageText,
 } from "@reinsjs/core"
 import {
+  EMPTY_USER_NOTE,
   IMAGE_OMITTED_NOTE,
   IMAGE_UNAVAILABLE_NOTE,
   IMAGE_UNSUPPORTED_NOTE,
@@ -334,6 +335,12 @@ export function eventsToContext(input: ToContextInput): { context: Context; land
         // 长相只经 core 呈现函数定（与 lowering-fetch 逐字一致）；事件本身不动
         const c = presentParts(e, e.payload.content, "user", present)
         const pc = toPiContent(c.parts, capabilities)
+        // 呈现后没有非空内容（全空文本，"空文本段不产出框"后 untrusted 的空消息也在此列）：不发、记 dropped——
+        // pi-ai 本来也会把空 user 消息整条丢掉，照实声明
+        if (!pc.content.some((p) => p.type !== "text" || p.text !== "")) {
+          land(e, "dropped", "none", EMPTY_USER_NOTE)
+          break
+        }
         const msg: Message = { role: "user", content: pc.content, timestamp: e.at }
         const mediaNote = pc.mediaNote
         // 工具结果还没到齐就来了用户消息：后移到同批结果之后，否则 tool_use 后面紧跟的不是 tool_result，厂商 400。

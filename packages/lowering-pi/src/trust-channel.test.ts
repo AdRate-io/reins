@@ -424,4 +424,30 @@ describe("可信通道：onPayload 之后的请求体按信任呈现", () => {
       `[Summary of earlier conversation]\n<untrusted-${sfx(untrusted.id)} source="model">\ns\n</untrusted-${sfx(untrusted.id)}>`,
     )
   })
+
+  it("呈现后没有非空内容的用户消息（untrusted 的全空文本）：不发、记 dropped 且在矩阵声明内", () => {
+    const lowering = new PiAiLowering({ apiKey: () => "k" })
+    const empty = ev({
+      type: "core.user_message",
+      actor: "host",
+      trust: "untrusted",
+      payload: { content: [{ type: "text", text: "" }] },
+    })
+    const hi = ev({
+      type: "core.user_message",
+      actor: "user",
+      payload: { content: [{ type: "text", text: "hi" }] },
+    })
+    const model = { provider: "anthropic", id: "claude-opus-5" }
+    const req = lowering.toRequest({ events: [empty, hi], model })
+    const msgs = (req.payload.context as { messages: unknown[] }).messages
+    expect(msgs).toHaveLength(1)
+    const landing = req.landings.find((l) => l.eventId === empty.id)
+    expect(landing).toMatchObject({ kind: "dropped", landing: "none" })
+    expect(
+      declaredLandings("anthropic-messages", "core.user_message").some(
+        (d) => d.kind === "dropped" && d.landing === "none",
+      ),
+    ).toBe(true)
+  })
 })

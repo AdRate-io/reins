@@ -83,6 +83,10 @@ const TOOL_CALL_ARGS = lossy(
 )
 
 /** 用户在工具结果回来之前插话（续跑带新 input、进程死亡后再发消息）：消息后移到同批结果之后，顺序有变 */
+/** 呈现后没有非空内容的用户消息：不发（pi-ai 也会整条丢掉空消息），与 lowering-fetch 同口径记 dropped */
+export const EMPTY_USER_NOTE = "the content is empty, so no empty message is sent"
+const USER_EMPTY = dropped("none", EMPTY_USER_NOTE)
+
 const USER_DEFERRED = lossy(
   "user",
   "a user message sitting between a tool_call and its tool_result is moved after that batch of results (tool results must immediately follow their call)",
@@ -132,6 +136,7 @@ export const LOSS_MATRIX: LossMatrix = {
       USER_DEFERRED,
       lossy("user", MEDIA_NOTE_ALL, MEDIA_WHEN),
       escapedIn("user"),
+      USER_EMPTY,
     ],
     "core.model_text": [exact("assistant-text")],
     "core.model_thinking": [
@@ -181,6 +186,7 @@ export const LOSS_MATRIX: LossMatrix = {
       USER_DEFERRED,
       lossy("user", MEDIA_NOTE_ALL, MEDIA_WHEN),
       escapedIn("user"),
+      USER_EMPTY,
     ],
     "core.model_text": [
       exact("assistant-message"),
