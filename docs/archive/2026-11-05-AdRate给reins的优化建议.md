@@ -1694,7 +1694,7 @@ reins 全家升到 v0.28.0（core 0.21.0 / brain 0.15.0 / store-pg 0.7.0 / agent
 
 - **可信通道：模型看到的每段话标明是谁说的**（core / lowering-fetch / brain / agent 都是 Breaking）。逐项对过你们的接法（DeepSeek Anthropic 兼容端点，这条线收中途 system）：
   - **长相变了，提示缓存前缀失效一次**：工具结果包在带后缀的框里（`<untrusted-xxxxxxxx source="tool:…">`，后缀取自事件 id），原来的 `<untrusted source=…>` 不再出现；停止、中断、审批拒绝、`approval({ ttlMs })` 过期拒绝这些由框架写的结果不再包框；`Unknown tool: x` 写成 `Unknown tool: "x"`。
-  - **模型写的 pin 和缺省 untrusted 的记忆索引从 system 角色挪到 user 位置**（带 `<system_note kind="pin">` 外框——记忆索引也是 pin——内层分别是 relayed / untrusted 框）——只有框架和宿主写的话才进 system 角色。真模型验证里 pin 的约束遵守与精确替换都持平或更好。
+  - **模型写的 pin 和缺省 untrusted 的记忆索引从 system 角色挪到 user 位置**（带 `<system_note kind="pin">` 外框——记忆索引也是 pin——内层分别是 relayed / untrusted 框）——只有框架和宿主写的话才进 system 角色。模型自己钉的 pin，relayed 框上写 `source="you"`（不写模块名），模型据此认出是自己钉的、可以用 `replaces` 替换；DeepSeek 上"整理后精确替换自己的 pin"从 20 次 9 次升到 19 次。真模型验证里 pin 的约束遵守与精确替换都持平或更好。
   - **审批拒绝带理由时**整条按审批人的话（principal）呈现，措辞不变。
   - **`recall` / `session_recall` 的表头**会写出被取回的用户消息是谁写的（真实用户写的不变）。
   - **`core.user_message` / `core.tool_result` 升到 v3**：旧实例读不了新事件，所有共用这套 pg 的实例须同版升级，不能新旧混跑。老会话照常读。
