@@ -39,7 +39,7 @@ export interface ToModelMessagesOptions {
   model: ModelRef
   /**
    * 信任框（core `presentParts` 的 `markers`）：relayed / untrusted 框与用户位置 system 片段的 `<system_note>`，与降级层同一份 core 函数。
-   * 缺省 true；false 时一律不加信任框，说明外层的 `<system_note kind>` 属于角色降级的框、照加
+   * 缺省 true；false 时一律不加信任框，说明外层的 `<system_note kind>` 是类别标签、不是信任框，照加
    */
   trustMarkers?: boolean
 }

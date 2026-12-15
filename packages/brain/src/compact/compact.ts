@@ -230,7 +230,7 @@ export function compact(opts: CompactOptions = {}): Socket {
         type: "core.system_note",
         actor: "system",
         payload: {
-          kind: "budget",
+          kind: "request",
           text: renderRequest(info),
           meta: { compactRequest: { ...info, at } },
           ...(directive ? { directive: true as const } : {}),

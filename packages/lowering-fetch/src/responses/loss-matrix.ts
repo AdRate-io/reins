@@ -75,12 +75,12 @@ export const RESPONSES_LOSS_MATRIX: Readonly<Record<string, readonly LandingSpec
   "core.system_note": [
     exact(
       "developer",
-      "a developer message anywhere in input",
+      "a developer message anywhere in input, the text wrapped in a <system_note kind> tag",
       "a reasoning model (or responses.systemRole = developer); the note is trusted as system and is not a directive",
     ),
     exact(
       "system",
-      "a system message anywhere in input",
+      "a system message anywhere in input, the text wrapped in a <system_note kind> tag",
       "a non-reasoning model (or responses.systemRole = system); the note is trusted as system and is not a directive",
     ),
     lossy(

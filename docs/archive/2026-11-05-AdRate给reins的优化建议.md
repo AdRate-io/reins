@@ -1701,6 +1701,11 @@ reins 全家升到 v0.28.0（core 0.21.0 / brain 0.15.0 / store-pg 0.7.0 / agent
   - **自定义 `newId` 必须带不可预测的随机熵**（缺省 uuidv7 即可）；你们没传，不受影响。
   - 你们没装 `branches()` / `handoff()`，分支回报与交接触发消息的形状变化不涉及；`scripts/agent-eval` 里手写的 v1 事件照常读。
 
+- **说明走 system 角色也带 `<system_note kind="…">` 标签；整理请求的类别改名 `request`**（2026-12-16 补，core / lowering-fetch / lowering-pi 是 Breaking）：
+  - 你们的 DeepSeek Anthropic 兼容端点收中途 system，`renderObjectContextNote` 写的对象上下文说明、暂停说明（`kind: "host"`、system 信任）原来以 system 角色只发正文，现在正文外多一层 `<system_note kind="host">…</system_note>`；感知读数同理（`kind="perception"`）。模型看得出这是哪类框架说明，宿主钉的 pin 也认得出是 pin（真模型对照：如实告诉用户"那条是系统钉的、改不了"从 0 升到全对）。提示缓存前缀在第一条这类说明之后失效一次（与可信通道同一次）。
+  - 你们的测试读的是事件正文（`agent-credits-pause.test.ts` 读 `input.events` 的 `payload.text`），不受影响；事件本身不变。
+  - compact 到线请模型整理的说明 kind 从 `budget` 改为 `request`；宿主输入入口（`input` / `pullInput` / `submit`）不再收 `kind: "budget"`。你们源码只写 `host`、不按 kind 识别整理请求，不受影响；旧会话里的 `budget` 照读。
+
 ## 不影响你们的（备查）
 
 `forks()` 改名 `branches()`、移除同步子代理 `asTool`、`routeBySession`、TanStack 适配器的改动。

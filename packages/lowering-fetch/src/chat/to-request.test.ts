@@ -340,7 +340,10 @@ describe("encodeChatRequest", () => {
       role: "user",
       content: "[Summary of earlier conversation]\n之前在查天气",
     })
-    expect(mid.body.messages[2]).toEqual({ role: "system", content: "Context 40% used." })
+    expect(mid.body.messages[2]).toEqual({
+      role: "system",
+      content: '<system_note kind="perception">\nContext 40% used.\n</system_note>',
+    })
     expect(mid.landings.map((l) => `${l.kind}/${l.landing}`)).toEqual([
       "lossy/user-text",
       "exact/user",
@@ -355,17 +358,35 @@ describe("encodeChatRequest", () => {
 
     // 指令类说明（OPT-261031-1）：上游接受中途 system 也走带标签的 user；同轮普通说明仍走 system
     const directive = ev("core.system_note", "system", {
-      kind: "budget",
+      kind: "request",
       text: "Call compact now.",
       directive: true,
     })
     const both = encode(deepseek, [...events, directive])
     expect(both.body.messages.slice(2)).toEqual([
-      { role: "system", content: "Context 40% used." },
-      { role: "user", content: '<system_note kind="budget">\nCall compact now.\n</system_note>' },
+      { role: "system", content: '<system_note kind="perception">\nContext 40% used.\n</system_note>' },
+      { role: "user", content: '<system_note kind="request">\nCall compact now.\n</system_note>' },
     ])
     expect(both.landings[3]).toMatchObject({ kind: "lossy", landing: "user-role" })
     expect(both.landings[3]?.note).toContain("directive")
+  })
+
+  it('旧日志：2026-12 前整理请求的 kind 是 budget，照读、照原样呈现（指令走 user、非指令走 system，都是 kind="budget"）', () => {
+    seq = 0
+    const { body, landings } = encode(deepseek, [
+      ev("core.user_message", "user", { content: [{ type: "text", text: "hi" }] }),
+      ev("core.system_note", "system", { kind: "budget", text: "Call compact now.", directive: true }),
+      ev("core.system_note", "system", { kind: "budget", text: "Context is getting full." }),
+    ])
+    expect(body.messages.slice(1)).toEqual([
+      { role: "user", content: '<system_note kind="budget">\nCall compact now.\n</system_note>' },
+      { role: "system", content: '<system_note kind="budget">\nContext is getting full.\n</system_note>' },
+    ])
+    expect(landings.map((l) => `${l.kind}/${l.landing}`)).toEqual([
+      "exact/user",
+      "lossy/user-role",
+      "exact/system",
+    ])
   })
 
   it("并行工具之间的说明与用户插话后移到同批 tool 消息之后；用户消息记 lossy、说明仍 exact 但备注后移；落点按输入顺序", () => {

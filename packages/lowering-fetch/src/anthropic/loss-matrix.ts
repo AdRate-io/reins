@@ -91,7 +91,7 @@ export const ANTHROPIC_LOSS_MATRIX: Readonly<Record<string, readonly LandingSpec
   "core.system_note": [
     exact(
       "system",
-      "a mid-conversation system message carrying the text; it is placed before the next assistant message, or at the very end",
+      "a mid-conversation system message carrying the text wrapped in a <system_note kind> tag; it is placed before the next assistant message, or at the very end",
       "the model family supports mid-conversation system (Fable 5.x / Mythos 5.x / Opus 5 / Opus 5.5 / Opus 4.8 / Sonnet 5.5 / Haiku 5.5, or the host says so), the note is trusted as system and is not a directive",
     ),
     lossy(

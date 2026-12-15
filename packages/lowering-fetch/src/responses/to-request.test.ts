@@ -336,7 +336,7 @@ describe("encodeResponsesRequest", () => {
 
     // 指令类说明（OPT-261031-1）：接受中途 system 也走带标签的 user
     const directive = ev("core.system_note", "system", {
-      kind: "budget",
+      kind: "request",
       text: "Call compact now.",
       directive: true,
     })
@@ -344,10 +344,39 @@ describe("encodeResponsesRequest", () => {
     expect(kinds(dr.body.input)).toEqual(["user", "user"])
     const framedDirective = dr.body.input[1] as Exclude<ResponsesInputItem, { type: string }>
     expect(textOf(framedDirective.content[0])).toBe(
-      '<system_note kind="budget">\nCall compact now.\n</system_note>',
+      '<system_note kind="request">\nCall compact now.\n</system_note>',
     )
     expect(landingOf(dr, directive)).toMatchObject({ kind: "lossy", landing: "user-role" })
     expect(landingOf(dr, directive)?.note).toContain("directive")
+  })
+
+  it("system / developer 角色的说明正文带 <system_note kind> 类别标签（与 user 位置同一写法，kind 不丢）", () => {
+    for (const model of [mini, gpt41]) {
+      const n = note("ctx 37%")
+      const r = encode([user("q"), n], model)
+      const msg = r.body.input[1] as Exclude<ResponsesInputItem, { type: string }>
+      expect(msg.role).toBe(model.reasoning ? "developer" : "system")
+      expect(textOf(msg.content[0])).toBe('<system_note kind="perception">\nctx 37%\n</system_note>')
+      expect(landingOf(r, n)).toMatchObject({ kind: "exact", landing: msg.role })
+    }
+  })
+
+  it('旧日志：2026-12 前整理请求的 kind 是 budget，照读、照原样呈现（指令走 user、非指令走 developer，都是 kind="budget"）', () => {
+    const directive = ev("core.system_note", "system", {
+      kind: "budget",
+      text: "Call compact now.",
+      directive: true,
+    })
+    const plain = ev("core.system_note", "system", { kind: "budget", text: "Context is getting full." })
+    const r = encode([user("q"), directive, plain])
+    expect(kinds(r.body.input)).toEqual(["user", "user", "developer"])
+    const texts = r.body.input
+      .slice(1)
+      .map((i) => textOf((i as Exclude<ResponsesInputItem, { type: string }>).content[0]))
+    expect(texts).toEqual([
+      '<system_note kind="budget">\nCall compact now.\n</system_note>',
+      '<system_note kind="budget">\nContext is getting full.\n</system_note>',
+    ])
   })
 
   it("后移：结果没到齐时的用户消息 / 说明排到同批 function_call_output 之后，用户消息记 lossy、说明仍 exact 并备注", () => {

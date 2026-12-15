@@ -2106,6 +2106,11 @@ describe("input 草稿数组（OnSet 建议 7）", () => {
       /payload.kind/,
     ],
     [
+      "system_note kind 是旧类别名 budget（只留在旧日志里照读，入口不收）",
+      [{ type: "core.system_note", actor: "host", payload: { kind: "budget", text: "t" } }],
+      "payload.kind must be perception, pin, request or host, got budget",
+    ],
+    [
       "tool_result 缺 toolCallId",
       [{ type: "core.tool_result", actor: "tool", payload: { name: "f", content: [] } }],
       /toolCallId/,
@@ -2169,6 +2174,21 @@ describe("input 草稿数组（OnSet 建议 7）", () => {
       ),
     ).rejects.toThrow(message)
     expect(await all(log)).toHaveLength(0)
+  })
+
+  it("system_note 四个类别（perception / pin / request / host）入口都收，原样落盘", async () => {
+    for (const kind of ["perception", "pin", "request", "host"] as const) {
+      const log = new InMemoryEventLog()
+      await drain(
+        runLoop(
+          baseConfig(new ScriptedLowering([{ drafts: [say("ok")] }]), log, {
+            input: [{ type: "core.system_note", actor: "host", payload: { kind, text: "n" } }],
+          }),
+        ),
+      )
+      const logged = (await all(log)).find((e) => e.type === "core.system_note" && e.actor === "host")
+      expect(logged?.payload, kind).toEqual({ kind, text: "n" })
+    }
   })
 
   it("合规的视频 / 音频片段（有无时长）原样落进 user_message", async () => {

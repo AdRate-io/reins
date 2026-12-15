@@ -264,8 +264,11 @@ export function encodeAnthropicRequest(input: AnthropicEncodeInput): {
     const last = messages[messages.length - 1]
     if (last && last.role !== "assistant") {
       for (const { item, moved } of pendingNotes) {
-        // 只有 system 信任的说明会进 pendingNotes，内层不加框，所以这里不会有转义
-        messages.push({ role: "system", content: [{ type: "text", text: item.text }] })
+        // 只有 system 信任的说明会进 pendingNotes，内层不加框，所以这里不会有转义；外层照样套类别标签，kind 不丢
+        messages.push({
+          role: "system",
+          content: [{ type: "text", text: systemNoteFrame(item.noteKind, item.text) }],
+        })
         land(
           landings,
           item.event,

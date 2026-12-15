@@ -328,7 +328,7 @@ describe("可信通道：缓存前缀稳定", () => {
 
 describe("可信通道：说明的角色只给 system 信任", () => {
   for (const api of APIS) {
-    it(`${api}：上游收中途 system 时 system 信任的说明走 system 角色（exact）；model 信任的走 user 并记 lossy + NOT_SYSTEM_TRUSTED_NOTE`, () => {
+    it(`${api}：上游收中途 system 时 system 信任的说明走 system 角色（exact）、正文带 <system_note kind> 类别标签；model 信任的走 user 并记 lossy + NOT_SYSTEM_TRUSTED_NOTE`, () => {
       const events = build([
         spec({
           type: "core.user_message",
@@ -345,6 +345,27 @@ describe("可信通道：说明的角色只给 system 信任", () => {
         }),
         spec({
           type: "core.system_note",
+          id: "n-host-pin",
+          actor: "host",
+          trust: "system",
+          payload: { kind: "pin", text: "Lisa's email: lisa@example.com" },
+        }),
+        spec({
+          type: "core.system_note",
+          id: "n-request",
+          actor: "system",
+          trust: "system",
+          payload: { kind: "request", text: "Please compact now." },
+        }),
+        spec({
+          type: "core.system_note",
+          id: "n-host",
+          actor: "host",
+          trust: "system",
+          payload: { kind: "host", text: "The user is on the Pro plan." },
+        }),
+        spec({
+          type: "core.system_note",
           id: "n-model",
           actor: "model",
           trust: "model",
@@ -355,10 +376,20 @@ describe("可信通道：说明的角色只给 system 信任", () => {
       const sys = req.landings.find((x) => x.eventId === "n-sys")
       const model = req.landings.find((x) => x.eventId === "n-model")
       expect(sys).toMatchObject({ kind: "exact", landing: "system" })
+      for (const id of ["n-host-pin", "n-request", "n-host"])
+        expect(req.landings.find((x) => x.eventId === id)).toMatchObject({ kind: "exact", landing: "system" })
       expect(model).toMatchObject({ kind: "lossy", landing: "user-role", note: NOT_SYSTEM_TRUSTED_NOTE })
       const seen = visibleTexts(api, (req.payload as { body: unknown }).body)
-      // system 角色里是裸文本（system 信任的内层不加框）；model 的进 relayed 框再套 <system_note kind>
-      expect(seen).toContain("[system] Context 40% used.")
+      // system 角色里内层不加框（system 信任），外层套类别标签——与 user 位置同一写法，kind 不丢；
+      // model 的进 relayed 框再套 <system_note kind>
+      expect(seen).toContain('[system] <system_note kind="perception">\nContext 40% used.\n</system_note>')
+      expect(seen).toContain(
+        '[system] <system_note kind="pin">\nLisa\'s email: lisa@example.com\n</system_note>',
+      )
+      expect(seen).toContain('[system] <system_note kind="request">\nPlease compact now.\n</system_note>')
+      expect(seen).toContain(
+        '[system] <system_note kind="host">\nThe user is on the Pro plan.\n</system_note>',
+      )
       expect(seen.join("\n")).toContain(
         `<system_note kind="pin">\n<relayed-${sfx("n-model")} source="you">\nKeep replies short.\n</relayed-${sfx("n-model")}>\n</system_note>`,
       )
@@ -368,10 +399,20 @@ describe("可信通道：说明的角色只给 system 信任", () => {
 
 describe("可信通道：trustMarkers: false", () => {
   for (const api of APIS) {
-    it(`${api}：一律不加信任框（含用户位置的 <system_note>），角色降级的 <system_note kind> 外框照加`, () => {
-      const events = build(specs())
+    it(`${api}：一律不加信任框（含用户位置的 <system_note>），说明的 <system_note kind> 类别标签照加（system 角色也带）`, () => {
+      const events = build([
+        ...specs(),
+        spec({
+          type: "core.system_note",
+          id: "ev-host-pin",
+          actor: "host",
+          trust: "system",
+          payload: { kind: "pin", text: "Reply in English." },
+        }),
+      ])
       const seen = visibleTexts(api, bodyOf(api, events, lowering(false))).join("\n")
       expect(seen).not.toMatch(/<untrusted-|<relayed-|<system_note>/)
+      expect(seen).toContain('[system] <system_note kind="pin">\nReply in English.\n</system_note>')
       expect(seen).toContain('<system_note kind="pin">\nKeep replies short.\n</system_note>')
       expect(seen).toContain('<system_note kind="pin">\n- /memories/q3.md: Q3 numbers\n</system_note>')
       expect(seen).toContain(

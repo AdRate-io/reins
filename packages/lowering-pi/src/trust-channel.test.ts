@@ -3,7 +3,7 @@
  * 期望值按方案的长相表手写（框的后缀取 core `frameSuffixOf`），以 `onPayload` 改写之后真正发出的请求体为准：
  * - 用户位置：system 片段进 `<system_note>`、model 进 relayed 框、untrusted 进 untrusted 框，principal 不加框；
  * - 工具结果位置：system 不加框；
- * - 说明：只有 system 信任的才进 system 角色，其余在 user 位置套 `<system_note kind>`；
+ * - 说明：只有 system 信任的才进 system 角色，其余走 user 位置；两种落点的正文都套 `<system_note kind>` 类别标签；
  * - compaction（trust model）与现行逐字节一致。
  */
 import {
@@ -137,7 +137,8 @@ function timeline(): Event[] {
 const EXPECTED = {
   summary: "[Summary of earlier conversation]\nThe user is drafting a report.",
   stopped: STOPPED,
-  perception: "Context <50% used.",
+  // system 角色里内层不加框（system 信任），外层套类别标签——与 user 位置同一写法
+  perception: '<system_note kind="perception">\nContext <50% used.\n</system_note>',
   reply: [
     '<system_note>\nReply from branch "b1":\n</system_note>',
     `<untrusted-${sfx("e7")} source="fork.reply">\n${BRANCH_WORDS}\n</untrusted-${sfx("e7")}>`,
@@ -320,6 +321,43 @@ describe("可信通道：onPayload 之后的请求体按信任呈现", () => {
         expect(bodies[0]).not.toContain("[[reins:system_note")
       })
 
+      it("system 信任的四类说明（perception / pin / request / host）走 system 角色，正文都带 <system_note kind>，落点 exact", async () => {
+        seq = 0
+        const notes = [
+          { kind: "perception", text: "Context 40% used." },
+          { kind: "pin", text: "Lisa's email: lisa@example.com" },
+          { kind: "request", text: "Please compact now." },
+          { kind: "host", text: "The user is on the Pro plan." },
+        ] as const
+        const events = [
+          ev({
+            type: "core.user_message",
+            actor: "user",
+            payload: { content: [{ type: "text", text: "q" }] },
+          }),
+          ...notes.map((p) => ev({ type: "core.system_note", actor: "host", trust: "system", payload: p })),
+        ]
+        const { fetch, bodies } = captureFetch(t.sse)
+        const lowering = new PiAiLowering({
+          apiKey: () => "k",
+          fetch,
+          requestOptions: () => ({ reasoningEffort: "medium" }),
+        })
+        const req = lowering.toRequest({ events, model: t.model })
+        for (const e of events.slice(1))
+          expect(req.landings.find((l) => l.eventId === e.id)).toMatchObject({
+            kind: "exact",
+            landing: t.systemRole,
+          })
+        await send(lowering, t.model, events)
+        const flat = t.parse(bodies[0] ?? "").map((m) => `${m.role}:${JSON.stringify(m.texts)}`)
+        for (const p of notes) {
+          const w = `${t.systemRole}:${JSON.stringify([`<system_note kind="${p.kind}">\n${p.text}\n</system_note>`])}`
+          expect(flat, w).toContain(w)
+        }
+        expect(bodies[0]).not.toContain("[[reins:system_note")
+      })
+
       it("落点：模型 pin 与 untrusted 索引记 lossy(user-role) 并用 core 同一句说明，且在矩阵声明内", () => {
         const lowering = new PiAiLowering({
           apiKey: () => "k",
@@ -358,7 +396,7 @@ describe("可信通道：onPayload 之后的请求体按信任呈现", () => {
         expect(bodies[1]).toBe(bodies[0])
       })
 
-      it("trustMarkers: false：不加任何信任框，非 system 信任说明的 <system_note kind> 外框照加", async () => {
+      it("trustMarkers: false：不加任何信任框，说明的 <system_note kind> 类别标签照加（system 角色也带）", async () => {
         const { fetch, bodies } = captureFetch(t.sse)
         const lowering = new PiAiLowering({
           apiKey: () => "k",

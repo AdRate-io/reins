@@ -154,7 +154,7 @@ export const LOSS_MATRIX: LossMatrix = {
     "core.system_note": [
       exact(
         "system",
-        "a mid-conversation system message carrying the text",
+        "a mid-conversation system message carrying the text wrapped in a <system_note kind> tag",
         "the model family supports mid-conversation system (Fable 5.x / Mythos 5.x / Opus 5 / Opus 5.5 / Opus 4.8 / Sonnet 5.5 / Haiku 5.5, or the host declares it in a ModelDefinition) and the note is system-trusted",
       ),
       NOT_SYSTEM_TRUSTED,
@@ -222,8 +222,16 @@ export const LOSS_MATRIX: LossMatrix = {
       escapedIn("function_call_output"),
     ],
     "core.system_note": [
-      exact("developer", "reasoning models take the developer role", "the note is system-trusted"),
-      exact("system", "non-reasoning models take the system role", "the note is system-trusted"),
+      exact(
+        "developer",
+        "reasoning models take the developer role, the text wrapped in a <system_note kind> tag",
+        "the note is system-trusted",
+      ),
+      exact(
+        "system",
+        "non-reasoning models take the system role, the text wrapped in a <system_note kind> tag",
+        "the note is system-trusted",
+      ),
       NOT_SYSTEM_TRUSTED,
       lossy(
         "user-role",

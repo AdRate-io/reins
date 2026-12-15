@@ -130,7 +130,7 @@ export const CHAT_LOSS_MATRIX: Readonly<Record<string, readonly LandingSpec[]>> 
   "core.system_note": [
     exact(
       "system",
-      "a mid-conversation system message",
+      "a mid-conversation system message, the text wrapped in a <system_note kind> tag",
       "the upstream accepts mid-conversation system (the default), the note is trusted as system and is not a directive",
     ),
     lossy(

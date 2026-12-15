@@ -52,8 +52,8 @@ export interface PiAiLoweringOptions {
   midSystemCacheBreakpoint?: MidSystemCacheBreakpoint
   /**
    * 信任框：按片段信任经 core 呈现函数加框（untrusted / relayed 带事件后缀的框、用户位置 system 片段的 `<system_note>`），
-   * 事件本身不动。缺省 true；传 false 不加任何信任框，是宿主自担提示注入风险（说明因信任不够走 user 位置时的
-   * `<system_note kind>` 外框照加）
+   * 事件本身不动。缺省 true；传 false 不加任何信任框，是宿主自担提示注入风险（说明外层的 `<system_note kind>`
+   * 类别标签照加，system 角色与 user 位置都套）
    */
   trustMarkers?: boolean
   /**

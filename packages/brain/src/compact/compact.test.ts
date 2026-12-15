@@ -1136,7 +1136,7 @@ describe("compact：到线请模型整理（OPT-261030-3 / OPT-261031-1）", () 
     expect(reqs).toHaveLength(3)
     expect(reqs[0]?.actor).toBe("system")
     expect(reqs[0]?.payload).toEqual({
-      kind: "budget",
+      kind: "request",
       text: renderCompactRequest({ usage: "70%", autoFoldAt: "85%", attempt: 1 }),
       meta: { compactRequest: { usage: "70%", autoFoldAt: "85%", attempt: 1, at: 0.65 } },
       directive: true,

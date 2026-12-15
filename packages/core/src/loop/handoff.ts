@@ -13,10 +13,10 @@
  * - 没有来源 id（模型自拟，含被工具结果里的注入诱导写的）记在交接决定者名下、单段、trust 按 actor 缺省；
  * - 摘要与自拟触发消息的 provenance 指回旧会话的 `core.handoff` 事件，审计分得清这句话从哪来。
  *
- * 摘要说明的 `payload.kind` 刻意仍是 `"host"`、不随 actor 改：kind 是说明的类别（"perception" / "pin" / "budget"
+ * 摘要说明的 `payload.kind` 刻意仍是 `"host"`、不随 actor 改：kind 是说明的类别（"perception" / "pin" / "request"
  * 之外的通用说明一律 host，工具表变化说明也是 actor system + kind host），不表示谁写的——谁写的只看 actor。
- * 另加 "handoff" 类别要扩 SystemNotePayload 闭集、升 schemaVersion 写 upcast，而降级层与脑子模块按 kind 的分支
- * 对它都该与 host 同样处理，换来的只是重复 actor + provenance 已经给出的信息。
+ * 另加 "handoff" 类别要扩 SystemNotePayload 闭集并同步入口白名单 `NOTE_KINDS`（读侧不校验 kind、不必升 schemaVersion），
+ * 而降级层与脑子模块按 kind 的分支对它都该与 host 同样处理，换来的只是重复 actor + provenance 已经给出的信息。
  *
  * 模型看到的长相按 trust 定（core `presentParts` / `presentNote`）：模型写的摘要与自拟触发消息进 relayed 框，
  * 复用的用户原话不加框、复用的分支回报照原来的片段信任呈现。

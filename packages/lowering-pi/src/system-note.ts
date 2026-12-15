@@ -10,14 +10,15 @@
  *   静态的 `SYSTEM_NOTE_MARK` 只是独立调用这些函数时的缺省值，此时由调用方保证用户文本不以它开头。
  *   只有 system 信任的说明会带标记（eventsToContext 判），所以这里的改写只会把框架与宿主的话抬成 system；
  *   模型写的 pin、handoff 摘要、缺省 untrusted 的记忆索引一律走下一档。
- * - 其余：以 core `systemNoteFrame` 的 <system_note kind> 标签包住、仍走 user 角色，有损矩阵记为 lossy(user-role)。
+ * - 其余：仍走 user 角色，有损矩阵记为 lossy(user-role)。
+ * 两种落点的正文都以 core `systemNoteFrame` 的 <system_note kind> 类别标签包住（标记加在标签之外，改写时只剥标记、不碰正文）。
  *
  * Anthropic 摆放规则（官方，违反即 400）：不能是首条；必须紧跟 user 轮（含 tool_result 的 user）；
  * 后接 assistant 或收尾；连续多条 system 视为一组。
  * OpenAI Responses：input 项里 developer / system 消息可出现在任意位置，无归位需求。
  */
 /**
- * 说明以 user 文本送达时的 `<system_note kind="…">` 外框：唯一写法在 core（`systemNoteFrame`），
+ * 说明正文的 `<system_note kind="…">` 类别标签（system 角色与 user 位置同一写法）：唯一写法在 core（`systemNoteFrame`），
  * 本包的公开名 `framedSystemNote` 只是它的再导出（两条降级线与 TanStack 长相一致靠这一份）
  */
 export { systemNoteFrame as framedSystemNote } from "@reinsjs/core"

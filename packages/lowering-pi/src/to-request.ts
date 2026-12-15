@@ -183,7 +183,7 @@ export interface ToContextInput {
   /**
    * 信任框（core `presentParts` / `presentNote` / `presentCompaction` 定长相）：untrusted 进 untrusted 框、model 进 relayed 框、
    * 用户位置的 system 片段进 `<system_note>`。缺省 true；false 映射成 `{ markers: false }`，一律不加信任框（宿主自担风险），
-   * 但非 system 信任的说明改走 user 位置时外层的 `<system_note kind>` 属于角色降级，照加
+   * 但说明外层的 `<system_note kind>` 是类别标签、不是信任框，system 角色与 user 位置都照加
    */
   trustMarkers?: boolean
   /**
@@ -197,7 +197,10 @@ interface MidSystemNote {
   msg: Message
   event: Event
   kind: SystemNotePayload["kind"]
-  /** 正文（不含标记）；只有 system 信任的说明走中途 system，正文原样 */
+  /**
+   * 内层（不含标记、不含类别标签）；只有 system 信任的说明走中途 system，内层原样。退回 user 时由
+   * `fallBackMisplacedNotes` 再套 `systemNoteFrame`——存已套标签的会套两层
+   */
   text: string
 }
 
@@ -481,9 +484,11 @@ export function eventsToContext(input: ToContextInput): { context: Context; land
         if (capabilities.midConversationSystem && e.payload.directive !== true && e.trust === "system") {
           const msg: Message = {
             role: "user",
-            content: markSystemNote(t.text, input.systemNoteMark),
+            // system 角色的正文也套类别标签（与 user 位置同一写法），kind 不丢
+            content: markSystemNote(systemNoteFrame(e.payload.kind, t.text), input.systemNoteMark),
             timestamp: e.at,
           }
+          // 存内层 t.text：归不了位退回 user 时 fallBackMisplacedNotes 自己再套 systemNoteFrame，存套过的会套两层
           if (isAnthropic) midSystemNotes.push({ msg, event: e, kind: e.payload.kind, text: t.text })
           note(e, msg, "exact", isAnthropic ? "system" : model.reasoning ? "developer" : "system")
         } else {

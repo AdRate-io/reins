@@ -417,6 +417,10 @@ describe("pullInput 中止与失败", () => {
     ["非法 actor", [{ type: "core.user_message", actor: "boss", payload: { content: [] } }]],
     ["未登记的 ext.*", [{ type: "ext.unknown", actor: "host", payload: {} }]],
     [
+      "system_note kind 是旧类别名 budget",
+      [{ type: "core.system_note", actor: "host", payload: { kind: "budget", text: "x" } }],
+    ],
+    [
       "壳字段 trust 拼错",
       [{ type: "core.user_message", actor: "host", trust: "trusted", payload: { content: [] } }],
     ],

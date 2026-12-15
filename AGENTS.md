@@ -263,7 +263,7 @@ pnpm changeset    # 改公开行为就加一条；发布前 pnpm changeset versi
 | MCP `optional: true` | 起步 `tools/list` 失败 → 空表 + 告警，run 照跑 |
 | skills 单份 SKILL.md 不合规 | 跳过该份、告警一次 |
 | lazy-tools `groupOf` / `collapsed` 给了未声明的组名 | 按不分组列出 / 忽略该名，各告警一次 |
-| `trustMarkers: false` | 不加信任框（角色降级的外框照加） |
+| `trustMarkers: false` | 不加信任框（说明的类别标签照加） |
 | `MemoryStore` 没有 `writeIf` | 编辑与单文件改名退回覆盖写，告警一次 |
 | handler `onEvent` 钩子抛错 | 只经 `warn` 报，不影响 run（挂住不返回会让会话永久 409） |
 | handler `onStop` 钩子抛错 | 只经 `warn` 报，不影响停止本身与应答 |
@@ -297,7 +297,7 @@ pnpm changeset    # 改公开行为就加一条；发布前 pnpm changeset versi
 ### 脑子模块（brain）
 
 - **compact 摘要附被折叠清单，`recall({ seq })` 逐字取回**；重排 seq 会让历史引用失效，关 `manifest` 必须一并换 `rules`（踩坑 8）。
-- **compact 缺省过 75%、80% 各请模型整理一次（`forced`）**，请求以带标签的 user 送达（踩坑 42）。
+- **compact 缺省过 75%、80% 各请模型整理一次（`forced`）**，请求以 user 送达（踩坑 42）。
 - **approval 放 sockets 末尾、先 `validate` 再判定；allow 不留事件**；缺省 byRisk 把未声明 risk 的工具当要问人。
 - **Socket 顺序有讲究**：haltOnFailure 最前；stopAfter 在 handoff 之后、compact / budget 之前；sessions 在 compact 之后；lazy 工具的来源要注册在 lazy-tools 之前。
 - **自带工具的模块见到同名外来工具整个不注册**，判定只走 `shared/own-tools.ts`，新模块照此接入。
@@ -313,7 +313,7 @@ pnpm changeset    # 改公开行为就加一条；发布前 pnpm changeset versi
 
 ### 降级层（lowering-pi / lowering-fetch）
 
-- **说明只有 system 信任才进 system 角色**，其余走 user、记 lossy。
+- **说明只有 system 信任且非 `directive` 才进 system 角色**，其余走 user、记 lossy；两种都套类别标签 `<system_note kind>`；Anthropic 线中途 system 不能首条、须紧跟 user。
 - **pi 版 `LoweredRequest.payload` 里的 system_note 是 user 角色，真发出去的才是 system**（在 `onPayload` 改写），照 payload 排查会查错方向。
 - **pi 版说明的内部标记每请求随机一枚**，独立调用进阶导出不传 `mark` 时退回静态标记、可被用户文本伪造。
 - **pi 版 `requestOptions` 整体覆盖不合并**，丢了 `reasoningEffort` 就不开 reasoning。
@@ -325,7 +325,6 @@ pnpm changeset    # 改公开行为就加一条；发布前 pnpm changeset versi
 - **Chat 线只有思考的一轮整条不发**（踩坑 51）；工具结果图片缺省上浮到同批 tool 之后（踩坑 39）。
 - ⚠️ **视频 / 音频走图片槽是中转站方言，绝不改成 `input_audio`**（踩坑 45）；图片 mime 白名单只走 core `isSupportedImageMime`。
 - ⚠️ **thinking / 加密推理项 / `fc_` 项 id 的回放判据是 provider + api + model 三者一致**，判签名不判正文（踩坑 37）。
-- **`directive: true` 的说明三条线都走带标签的 user**；Anthropic 线中途 system 不能首条、须紧跟 user。
 - **Anthropic 线缓存断点由本包打、块级 + 顶层封顶 4**；延迟加载的厂商规矩都在 encoder 里（踩坑 31）。
 - **Responses 线 `store: false` 强制**；`HttpError` 文案是 `"<status> <body>"`，`timeoutMs` 管空档不限总时长。
 

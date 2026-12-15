@@ -41,7 +41,7 @@ export type PresentPosition = "user" | "tool_result"
 export interface PresentOptions {
   /**
    * 是否加信任框，缺省 true。false（宿主关标记，自担风险）时所有片段一律不加框，含用户位置 system 档的 `<system_note>`；
-   * 说明因信任不够改走 user 位置时外层的 `<system_note kind>` 属于角色降级的框，照加（不归这里管）
+   * 说明外层的 `<system_note kind>` 是类别标签、不是信任框，两种角色都照加（不归这里管）
    */
   markers?: boolean
 }
@@ -126,8 +126,8 @@ function attr(s: string): string {
 }
 
 /**
- * `<system_note kind="…">` 外框的唯一写法（说明以 user 文本送达时，各降级线与 TanStack 都调它）。
- * 不给 kind 时是 `<system_note>`（用户位置上 system 信任片段的框）
+ * 说明正文的 `<system_note kind="…">` 类别标签的唯一写法：system 角色与 user 位置同一写法（各降级线、pi 版、TanStack 都调它），
+ * 角色只表示传输方式。不给 kind 时是 `<system_note>`（用户位置上 system 信任片段的框）
  */
 export function systemNoteFrame(kind: string | undefined, text: string): string {
   const open = kind === undefined ? "<system_note>" : `<system_note kind="${attr(kind)}">`
@@ -278,7 +278,7 @@ export function presentParts(
 
 /**
  * 说明（system_note）正文的长相：principal / system 不加框，model 进 relayed 框，untrusted 进 untrusted 框。
- * 只管内层；以 user 文本送达时外层的 `<system_note kind>` 由降级层再套 `systemNoteFrame`
+ * 只管内层；外层的 `<system_note kind>` 类别标签由降级层再套 `systemNoteFrame`（system 角色与 user 位置都套）
  */
 export function presentNote(e: Event, text: string, options: PresentOptions = {}): PresentedText {
   const kind = frameKindOf(e.trust, "note")

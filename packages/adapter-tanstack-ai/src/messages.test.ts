@@ -252,7 +252,7 @@ describe("toModelMessages", () => {
       ["lossy", "user-role", NOT_SYSTEM_TRUSTED_NOTE],
       ["lossy", "user-role", `${NOT_SYSTEM_TRUSTED_NOTE}; ${FRAME_ESCAPED_NOTE}`],
     ])
-    // 关掉信任框：内层不加框，外层 <system_note kind> 属于角色降级的框、照加
+    // 关掉信任框：内层不加框，外层 <system_note kind> 是类别标签、不是信任框，照加
     expect(toModelMessages([modelPin], { model: MODEL, trustMarkers: false }).messages[0]?.content).toBe(
       '<system_note kind="pin">\n先查库存\n</system_note>',
     )

@@ -142,7 +142,11 @@ function classifyInputItem(item: unknown): "part" | "draft" | undefined {
   return CONTENT_PART_TYPES.has(type) ? "part" : undefined
 }
 
-const NOTE_KINDS: ReadonlySet<string> = new Set(["perception", "pin", "budget", "host"])
+/**
+ * 宿主输入入口（`input` / `pullInput` / `submit`）收的说明类别。`budget` 是整理请求的旧类别名，只留在旧日志里照读，
+ * 入口不再收；Socket 的 `ctx.emit` 与库自己写的说明不经这里（受信代码，对 kind 不校验）
+ */
+const NOTE_KINDS: ReadonlySet<string> = new Set(["perception", "pin", "request", "host"])
 
 /** 内容片段数组的形状校验；单个片段的规则只在 `isContentPart`（tools.ts），与工具返回值同一口径 */
 function isContentPartList(x: unknown): boolean {
@@ -164,7 +168,7 @@ function corePayloadProblem(draft: EventDraft): string | undefined {
   }
   if (draft.type === "core.system_note") {
     if (typeof p.kind !== "string" || !NOTE_KINDS.has(p.kind))
-      return `payload.kind must be perception, pin, budget or host, got ${String(p.kind)}`
+      return `payload.kind must be perception, pin, request or host, got ${String(p.kind)}`
     return typeof p.text === "string" ? undefined : "payload.text must be a string"
   }
   return undefined

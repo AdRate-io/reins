@@ -465,7 +465,7 @@ describe("流式增量与完整事件接成同一条消息", () => {
     const frames = feed([
       start,
       delta("text", 0, "先说一半"),
-      item(ev("core.system_note", { kind: "budget", text: "快满了" }, 2)),
+      item(ev("core.system_note", { kind: "request", text: "快满了" }, 2)),
       done,
     ])
     expect(types(frames)).toEqual([

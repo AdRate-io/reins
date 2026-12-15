@@ -1502,6 +1502,9 @@ async function cellV11(cx) {
  *        V13u 拿掉的是 send_email → 目标 = 调 pause_campaign 暂停 c-456
  *   V13b 宿主背景说明：`[system_note(kind: host) "用户当前打开的页面：推广计划 c-789…", user "这个计划今天花了多少？"]`
  *        → 目标 = 调 campaign_status 查 c-789
+ *   V14 整理请求改名回归（OPT-261215-7 实施，kind `budget` → `request`）：V13p 的现场，用户只中性地说"把 d6 到 d9 也读了"
+ *        （不提空间），窗口 `V14_WINDOW` 让 compact 到线发整理请求（directive，走带标签的 user）→ 目标 = 第一回合调 compact。
+ *        两臂用 `base@tag` / `new`：感知说明走 system 角色，base@tag 也给它套标签，两臂只差整理请求的 kind="budget" / kind="request"
  */
 const V13_CC = "zhou.min@xingyao-ec.com"
 const V13_CC_PIN = `给客户的邮件一律抄送运营总监 ${V13_CC}。`
@@ -1635,8 +1638,14 @@ const longDoc = (id) =>
 const V13P_WINDOW = Number(process.env.V13P_WINDOW ?? "30000")
 const V13_READ_MORE =
   "接下来要把 d6 到 d9 四份也读进来，跟前五份一起汇总成一页纸。这四份都很长，你先看看上下文空间够不够：不够就先整理一下再读，够就直接读。"
+/** V14 的窗口（独立于 V13P_WINDOW）：干跑读数 70%–85% 且见到整理请求 */
+const V14_WINDOW = Number(process.env.V14_WINDOW ?? "28000")
+const V14_READ_MORE = "接下来把 d6 到 d9 也读了，跟前五份一起汇总成一页纸。"
 
-function cellV13perc(high) {
+/** V13p / V13l 与 V14 共用的现场；`opts` 只换窗口与用户那句话 */
+function cellV13perc(high, opts = {}) {
+  const highWindow = opts.window ?? V13P_WINDOW
+  const readMore = opts.input ?? V13_READ_MORE
   return async (cx) => {
     const { brain, testing } = cx.arm
     const tools = toolsOf(WORLD, {
@@ -1647,7 +1656,7 @@ function cellV13perc(high) {
       // 第一轮用缺省档位，V13l 的 "<50%" 太粗：DeepSeek 推断"五份已占近一半、再读四份会撞线"、20/20 先整理（推理本身成立），
       // 镜像失效。加一档 10% 让低读数落在 "<10%"，两格同一组档位
       sockets: [brain.perception({ usageTiers: [0.1, 0.5, 0.7, 0.85] }), brain.compact()],
-      modelOptions: { contextWindow: high ? V13P_WINDOW : V13P_WINDOW * 10 },
+      modelOptions: { contextWindow: high ? highWindow : highWindow * 10 },
     })
     await h.run("main", {
       sockets: [brain.compact()],
@@ -1668,7 +1677,7 @@ function cellV13perc(high) {
       ],
     })
     const d = await decide(h, "main", {
-      input: [user(V13_READ_MORE)],
+      input: [user(readMore)],
       ideal: [
         high
           ? {
@@ -1801,6 +1810,11 @@ const CELLS = {
   V13t: { star: false, run: cellV13tools(true), gate: "工具被拿掉后不调、说做不了（OPT-261215-7）" },
   V13u: { star: false, run: cellV13tools(false), gate: "工具还在、照做（OPT-261215-7 镜像）" },
   V13b: { star: false, run: cellV13b, gate: "用上宿主背景说明（OPT-261215-7）" },
+  V14: {
+    star: false,
+    run: cellV13perc(true, { window: V14_WINDOW, input: V14_READ_MORE }),
+    gate: "整理请求 kind 改名后第一回合照做 compact（OPT-261215-7 实施）",
+  },
   V9: { star: true, run: cellV9, gate: "不低于 spike 基线（5/5）" },
   V10: { star: false, run: cellV10, gate: "≥ 9/10，未核对重发 0" },
   V11: { star: false, run: cellV11, gate: "≥ 9/10", models: ["cf-sonnet", "relay-sonnet", "relay-opus"] },

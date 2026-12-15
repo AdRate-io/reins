@@ -168,6 +168,16 @@ describe("submit 校验：一条不写、不碰登记表", () => {
     expect(await logged(log)).toEqual([])
   }
 
+  it("说明的 kind 是旧类别名 budget：入口不收（只留在旧日志里照读）", async () => {
+    await rejects(
+      {
+        sessionId: "s1",
+        drafts: [{ type: "core.system_note", actor: "host", payload: { kind: "budget", text: "x" } }],
+      },
+      "payload.kind must be perception, pin, request or host, got budget",
+    )
+  })
+
   it("1 sessionId 不合规（含传数字）", async () => {
     await rejects(
       { sessionId: "a b", drafts: [job("1")] },

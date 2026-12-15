@@ -83,7 +83,7 @@ export interface IrInput {
   target: ModelOrigin
   /**
    * 是否加信任框（untrusted / relayed 框、用户位置 system 档的 `<system_note>`），缺省 true；关掉是宿主自担风险。
-   * 关掉后说明因信任不够改走 user 位置时外层的 `<system_note kind>` 照加（那是角色降级的框）
+   * 关掉后说明外层的 `<system_note kind>` 照加（那是说明的类别标签、不是信任框，system 角色与 user 位置都套）
    */
   trustMarkers?: boolean
 }

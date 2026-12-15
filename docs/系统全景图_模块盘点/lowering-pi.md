@@ -81,7 +81,7 @@
 
 ### 3.3 system_note 的两跳与 Anthropic 归位
 
-1. 第一跳在 `eventsToContext` 的 `core.system_note` 分支：内层先经 core `presentNote`（model relayed 框、untrusted untrusted 框、system / principal 原样）；`capabilities.midConversationSystem` 为真、说明不是 `directive`（指令类一律走下一档带标签的 user，OPT-261031-1）且事件 trust 是 system（可信通道：system 角色只给框架与宿主的话） → `markSystemNote(text, mark)` 前缀上本请求的随机标记（`PiAiLowering.toRequest` 每个请求生成一枚 `newSystemNoteMark()`，经 `PiLoweredPayload.systemNoteMark` 带到 `stream`）、以 **user** 消息进 Context，落点记 `exact`（Anthropic 记 `system`，OpenAI 按 `model.reasoning` 记 `developer` / `system`）；否则 → core `systemNoteFrame(kind, 内层)` 用 `<system_note kind="…">` 标签包住、仍走 user，记 `lossy` / `user-role`，理由按 directive → 不支持中途 system → 信任不够（`NOT_SYSTEM_TRUSTED_NOTE`）只写一条，转义过本框闭合再接 `FRAME_ESCAPED_NOTE`。
+1. 第一跳在 `eventsToContext` 的 `core.system_note` 分支：内层先经 core `presentNote`（model relayed 框、untrusted untrusted 框、system / principal 原样）；`capabilities.midConversationSystem` 为真、说明不是 `directive`（指令类一律走下一档带标签的 user，OPT-261031-1）且事件 trust 是 system（可信通道：system 角色只给框架与宿主的话） → `markSystemNote(systemNoteFrame(kind, 内层), mark)`：正文先套 `<system_note kind>` 类别标签（与 user 位置同一写法，2026-12-16 OPT-261215-7），再前缀上本请求的随机标记（`PiAiLowering.toRequest` 每个请求生成一枚 `newSystemNoteMark()`，经 `PiLoweredPayload.systemNoteMark` 带到 `stream`）、以 **user** 消息进 Context，落点记 `exact`（Anthropic 记 `system`，OpenAI 按 `model.reasoning` 记 `developer` / `system`）；否则 → core `systemNoteFrame(kind, 内层)` 用 `<system_note kind="…">` 标签包住、仍走 user，记 `lossy` / `user-role`，理由按 directive → 不支持中途 system → 信任不够（`NOT_SYSTEM_TRUSTED_NOTE`）只写一条，转义过本框闭合再接 `FRAME_ESCAPED_NOTE`。
    Anthropic 线收尾时 `fallBackMisplacedNotes` 用第二跳同一个 `midSystemSlotOf` 预判每条标记说明的落点：落点前一条不是 user 轮（上个 run 以纯文本收尾、新 run 只带说明；说明夹在两段 assistant 之间）就地换成带标签的 user、改记 `lossy` / `user-role`，与 lowering-fetch 同一取向。预判用的 body 排除 pi-ai 发出时会整条丢掉的纯空白 user（`droppedOnAnthropicWire`，复刻 pi-ai 0.85.1 `convertMessages`），否则会判出线上并不存在的前一条 user（全库审查 2026-11-25 #32 与返修 R1）。
 2. 第二跳在 `PiAiLowering.stream` 装的 `onPayload` 钩子 → `rewritePayload(api, …)` 分派。
 3. `rewriteOpenAIResponsesPayload`：Responses 的 `input` 项允许任意位置的 developer / system 消息，所以只做**原地替换**，无归位；角色按 `model.reasoning` 选 `developer` / `system`。没有标记消息时返回 `undefined`（= 请求体不变）。
@@ -145,14 +145,14 @@
 - **两处给 `retryable: true`：pi-ai 流在 done / error 之前结束，以及 error 事件里 pi-ai 自己报的"流提前结束"三句（`PI_STREAM_CUT_SHORT`，0.85.1 原文）；其余透传的上游错误不给** — 上游错误交 core 按状态码与文案兜底（`terminated` 等照旧被认出）。core 已不再认任何"stream ended before …"措辞：⚠️ 升级 pi-ai 时复核那三句（它自己的 `utils/retry.js` 用同一组字样），改了就会静默不再重试。
 - **Anthropic 块级 cache 断点满 4 个时静默放弃补顶层断点** — 为避 400；感知说明殿后的 `automatic` 断点处置只在网关与 DeepSeek 实测，直连官方未测。
 - **长相只经 core 呈现函数定，本包不判 trust、不拼框** — user_message 按用户位置、tool_result 按工具结果位置调 `presentParts`，说明内层 `presentNote` + 外框 `systemNoteFrame`，compaction `presentCompaction`；长相表、带后缀的框、转义规则与 `newId` 安全契约全文在 core 盘点「信任与呈现」。公开导出的 `framedSystemNote` 只是 core `systemNoteFrame` 的再导出，别在本包另写一份（与 fetch 三条线、TanStack 逐字一致靠这一份）。排查长相看 `onPayload` 之后真发出的请求体（`trust-channel.test.ts` 以它为准）：`payload` 里 system 信任的说明仍是带标记的 user。
-- **只有 system 信任的说明带本请求标记、经 `onPayload` 改写成 system / developer** — 条件是 `midConversationSystem && !directive && e.trust === "system"`；其余说明走 user 位置、`<system_note kind>` 里套按信任的内层。落 user-role 时理由只写一条，优先级 directive → 不支持中途 system → 信任不够（core `NOT_SYSTEM_TRUSTED_NOTE`，与 fetch 三条线同一句），转义过再接 `FRAME_ESCAPED_NOTE`。Anthropic 线 `fallBackMisplacedNotes` 退回 user 的只会是 system 信任的说明（内层原样）。凡收中途 system 的型号上，模型写的 pin、handoff 摘要、缺省 untrusted 的记忆索引因此从 system 角色挪到了 user 位置。
+- **只有 system 信任的说明带本请求标记、经 `onPayload` 改写成 system / developer** — 条件是 `midConversationSystem && !directive && e.trust === "system"`；其余说明走 user 位置、`<system_note kind>` 里套按信任的内层。落 user-role 时理由只写一条，优先级 directive → 不支持中途 system → 信任不够（core `NOT_SYSTEM_TRUSTED_NOTE`，与 fetch 三条线同一句），转义过再接 `FRAME_ESCAPED_NOTE`。Anthropic 线 `fallBackMisplacedNotes` 退回 user 的只会是 system 信任的说明（内层原样）；`midSystemNotes` 存的是内层、退回时才套 `systemNoteFrame`——存成已套标签的会套两层。两种落点的正文都带 `<system_note kind>`，`onPayload` 改写只剥标记、不碰正文。凡收中途 system 的型号上，模型写的 pin、handoff 摘要、缺省 untrusted 的记忆索引因此从 system 角色挪到了 user 位置。
 - **有损矩阵与信任有关的格（`loss-matrix.test.ts` 断言实际落点必在声明内、无死条目）** — 各档长相本身记 exact（`FRAMED_BY_TRUST` 说明）；relayed / untrusted 框里转义过本框闭合的，user / tool_result / function_call_output / user-role / user-text 各有一格 lossy（`escapedIn`，note 是 core `FRAME_ESCAPED_NOTE`）——旧表只在 system 格声明了转义，用户消息、工具结果、摘要里转义时其实是漏报；非 system 信任的说明一格 lossy(user-role)；呈现后没有非空内容的用户消息（untrusted 的全空文本："空文本段不产出框"之后什么都不剩）不发、记 dropped——pi-ai 本来也会整条丢掉空 user 消息，照实声明。注意本包对 principal 的空文本同样 dropped（pi-ai 丢），fetch 的 Chat 线则仍发 `""`。
 
 ### fail-open 例外（本包相关行）
 
 | 场景 | 放行语义 | 理由 |
 | --- | --- | --- |
-| `trustMarkers: false` | 不给任何片段加信任框（untrusted / relayed 框、用户位置的 `<system_note>`）；非 system 信任的说明改走 user 位置时外层 `<system_note kind>` 照加，system 角色仍只给 system 信任的说明 | 宿主自担风险（例如已在别处处理注入） |
+| `trustMarkers: false` | 不给任何片段加信任框（untrusted / relayed 框、用户位置的 `<system_note>`）；说明外层的 `<system_note kind>` 类别标签照加（system 角色与 user 位置都带），system 角色仍只给 system 信任的说明 | 宿主自担风险（例如已在别处处理注入） |
 
 ### 刻意不对称（本包相关行）
 

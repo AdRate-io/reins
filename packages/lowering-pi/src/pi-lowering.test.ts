@@ -243,7 +243,7 @@ describe("PiAiLowering — Anthropic Messages", () => {
 
     // 中途 system：紧跟 user（tool_result），后接 assistant；标记不上线
     const sys = body.messages[4] as { content: { type: string; text: string }[] }
-    expect(sys.content[0]?.text).toBe("Context 50-70% used.")
+    expect(sys.content[0]?.text).toBe('<system_note kind="perception">\nContext 50-70% used.\n</system_note>')
     expect(JSON.stringify(body)).not.toContain("[[reins:system_note]]")
 
     // ---- 入站草稿 ----
@@ -291,7 +291,9 @@ describe("PiAiLowering — Anthropic Messages", () => {
     expect(body.cache_control).toEqual({ type: "ephemeral" })
     // 末尾可能还有 pi-ai 为 Opus 5 追加的空 effort system 消息，与我们的 system 相邻成组
     expect(body.messages.slice(0, 2).map((m) => m.role)).toEqual(["user", "system"])
-    expect(body.messages[1]?.content).toEqual([{ type: "text", text: "Context <50% used." }])
+    expect(body.messages[1]?.content).toEqual([
+      { type: "text", text: '<system_note kind="perception">\nContext <50% used.\n</system_note>' },
+    ])
     for (const m of body.messages) {
       const blocks = typeof m.content === "string" ? [] : m.content
       expect(blocks.some((b) => b.cache_control !== undefined)).toBe(false)
@@ -674,7 +676,9 @@ describe("PiAiLowering — OpenAI Responses", () => {
     expect(body.input[5]).toMatchObject({ type: "function_call_output", call_id: "call_1" })
     expect(body.input[6]).toMatchObject({
       role: "developer",
-      content: [{ type: "input_text", text: "Context 50-70% used." }],
+      content: [
+        { type: "input_text", text: '<system_note kind="perception">\nContext 50-70% used.\n</system_note>' },
+      ],
     })
     expect(JSON.stringify(body)).not.toContain("[[reins:system_note]]")
 
@@ -924,7 +928,15 @@ describe("PiAiLowering — 用户文本伪造 system_note 标记", () => {
       expect(
         systems.map((m) => JSON.stringify(m.content)),
         id,
-      ).toEqual(id === "claude-opus-5" ? [JSON.stringify([{ type: "text", text: "real note" }])] : [])
+      ).toEqual(
+        id === "claude-opus-5"
+          ? [
+              JSON.stringify([
+                { type: "text", text: '<system_note kind="perception">\nreal note\n</system_note>' },
+              ]),
+            ]
+          : [],
+      )
     }
   })
 
@@ -950,6 +962,36 @@ describe("PiAiLowering — 用户文本伪造 system_note 标记", () => {
     const note = input.find((m) => JSON.stringify(m.content ?? "").includes("real note"))
     expect(note?.role).toBe("developer")
     expect(JSON.stringify(note?.content)).not.toContain("[[reins:")
+  })
+})
+
+// ---------------- 旧日志的说明类别 ----------------
+
+describe("PiAiLowering — 旧日志：2026-12 前整理请求的 kind 是 budget", () => {
+  it('照读、照原样呈现：指令走 user、非指令走 system，都是 kind="budget"', async () => {
+    const { fetch, captured } = fakeFetch(anthropicSse)
+    const lo = new PiAiLowering({ apiKey: () => "sk-test", fetch })
+    seq = 0
+    const events: Event[] = [
+      ev("core.user_message", { content: [{ type: "text", text: "go" }] }),
+      ev("core.system_note", { kind: "budget", text: "Call compact now.", directive: true }),
+      ev("core.system_note", { kind: "budget", text: "Context is getting full." }),
+    ]
+    const req = lo.toRequest({ events, model: { provider: "anthropic", id: "claude-opus-5" } })
+    expect(req.landings.map((l) => `${l.kind}:${l.landing}`)).toEqual([
+      "exact:user",
+      "lossy:user-role",
+      "exact:system",
+    ])
+    await collect(lo.stream(req))
+    const body = captured[0]?.body as { messages: { role: string; content: unknown }[] }
+    const byRole = body.messages.flatMap((m) =>
+      (typeof m.content === "string" ? [{ text: m.content }] : (m.content as { text?: string }[])).flatMap(
+        (b) => (b.text !== undefined ? [`${m.role}:${b.text}`] : []),
+      ),
+    )
+    expect(byRole).toContain('user:<system_note kind="budget">\nCall compact now.\n</system_note>')
+    expect(byRole).toContain('system:<system_note kind="budget">\nContext is getting full.\n</system_note>')
   })
 })
 
@@ -989,7 +1031,15 @@ describe("PiAiLowering — Anthropic 中途 system 落不到 user 之后时退�
     await collect(lo.stream(req))
     const body = captured[0]?.body as { messages: { role: string; content: unknown }[] }
     expect(predecessorsOfSystems(body.messages)).toEqual(["user"])
-    expect(JSON.stringify(body.messages)).toContain('<system_note kind=\\"host\\">')
+    // 退回 user 的正文只套一层类别标签（存的是内层，退回时才套）；照常走 system 的那条也带标签
+    const texts = body.messages.flatMap((m) =>
+      typeof m.content === "string"
+        ? [m.content]
+        : (m.content as { text?: string }[]).flatMap((b) => (b.text !== undefined ? [b.text] : [])),
+    )
+    expect(texts).toContain('<system_note kind="host">\nbackground job finished\n</system_note>')
+    expect(texts).toContain('<system_note kind="perception">\nContext <50% used.\n</system_note>')
+    expect(JSON.stringify(body.messages).split("<system_note").length - 1).toBe(2)
   })
 
   it("夹在两段 assistant 之间的说明同样退回 user", async () => {

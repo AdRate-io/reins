@@ -89,7 +89,7 @@ describe("eventsToIr", () => {
         }),
         ev("core.model_text", "model", { text: "ok" }),
         ev("core.tool_call", "model", { toolCallId: "b", name: "t", args: {} }),
-        ev("core.system_note", "system", { kind: "budget", text: "n" }),
+        ev("core.system_note", "system", { kind: "request", text: "n" }),
       ],
     })
     expect(shape(items)).toEqual([

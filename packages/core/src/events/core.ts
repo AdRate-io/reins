@@ -71,11 +71,20 @@ export interface ToolStartedPayload {
 // ---- 脑子注入 ----
 
 /**
- * 脑子/宿主注入给模型看的说明。"模型可见 ⟺ 已记录"，所以感知、钉住提示、预算提醒都是事件。
+ * 脑子/宿主注入给模型看的说明。"模型可见 ⟺ 已记录"，所以感知、钉住提示、整理请求都是事件。
  * 降级时按模型族落到中途 system 或 user 角色（S1 结论），两种落点都在有损矩阵声明。
  */
 export interface SystemNotePayload {
-  kind: "perception" | "pin" | "budget" | "host"
+  /**
+   * 说明的类别，按用途分、不按话题分：
+   * - `perception`：感知读数；
+   * - `pin`：钉住的笔记；
+   * - `request`：框架请模型做一件具体的事（如 compact 到线的整理请求）；
+   * - `host`：宿主的话（及其余通用说明，如工具表变化、交接摘要）；
+   * - `budget`：只出现在旧日志——整理请求 2026-12 前的类别名，读侧照收、照原样呈现，宿主输入入口拒收。
+   * 降级层把它写进 `<system_note kind="…">` 标签，两种角色都对模型可见
+   */
+  kind: "perception" | "pin" | "request" | "host" | "budget"
   text: string
   /**
    * 注入者附带的结构化数据（如感知的各档位读数），**不进模型上下文**：降级层只翻译 text。

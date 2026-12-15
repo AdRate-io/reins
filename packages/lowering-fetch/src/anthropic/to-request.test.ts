@@ -317,7 +317,10 @@ describe("encodeAnthropicRequest — 中途 system 摆放（S1）", () => {
     const r = encode([user("hi"), n], opus, { systemPrompt: "s" })
     expect(r.body.messages).toEqual([
       { role: "user", content: [{ type: "text", text: "hi" }] },
-      { role: "system", content: [{ type: "text", text: "ctx 37%" }] },
+      {
+        role: "system",
+        content: [{ type: "text", text: '<system_note kind="perception">\nctx 37%\n</system_note>' }],
+      },
     ])
     expect(r.body.cache_control).toEqual({ type: "ephemeral" })
     expect(landingOf(r, n)).toMatchObject({ kind: "exact", landing: "system" })
@@ -383,7 +386,7 @@ describe("encodeAnthropicRequest — 中途 system 摆放（S1）", () => {
   it("指令类说明（directive，OPT-261031-1）：支持中途 system 也以 <system_note> 并进 user；同轮的感知说明仍走 system、排在其后", () => {
     const perceptionNote = note("Context 78% used.")
     const request = ev("core.system_note", "system", {
-      kind: "budget",
+      kind: "request",
       text: "Call compact now.",
       directive: true,
     })
@@ -393,11 +396,28 @@ describe("encodeAnthropicRequest — 中途 system 摆放（S1）", () => {
     const toolUser = r.body.messages[2]?.content ?? []
     expect(toolUser.map((b) => b.type)).toEqual(["tool_result", "text"])
     expect((toolUser[1] as { text: string }).text).toBe(
-      '<system_note kind="budget">\nCall compact now.\n</system_note>',
+      '<system_note kind="request">\nCall compact now.\n</system_note>',
     )
     expect(landingOf(r, request)).toMatchObject({ kind: "lossy", landing: "user-role" })
     expect(landingOf(r, request)?.note).toContain("directive")
     expect(landingOf(r, perceptionNote)).toMatchObject({ kind: "exact", landing: "system" })
+  })
+
+  it('旧日志：2026-12 前整理请求的 kind 是 budget，照读、照原样呈现（指令并进 user、非指令走 system，都是 kind="budget"）', () => {
+    const directive = ev("core.system_note", "system", {
+      kind: "budget",
+      text: "Call compact now.",
+      directive: true,
+    })
+    const plain = ev("core.system_note", "system", { kind: "budget", text: "Context is getting full." })
+    const r = encode([user("go"), directive, plain])
+    expect(roles(r.body.messages)).toEqual(["user", "system"])
+    expect((r.body.messages[0]?.content[1] as { text: string } | undefined)?.text).toBe(
+      '<system_note kind="budget">\nCall compact now.\n</system_note>',
+    )
+    expect((r.body.messages[1]?.content[0] as { text: string } | undefined)?.text).toBe(
+      '<system_note kind="budget">\nContext is getting full.\n</system_note>',
+    )
   })
 
   it("untrusted 说明（收中途 system 的型号上）：不进 system 角色，以 <system_note kind> 包 untrusted 框走 user，记 lossy(user-role)；只转义本框的闭合", () => {
@@ -800,7 +820,9 @@ describe("run 输入批 [宿主背景说明, 用户任务]（输入多条草稿�
     const r = encode([user("q"), text("a"), bg, user("任务")])
     expect(roles(r.body.messages)).toEqual(["user", "assistant", "user", "system"])
     expect((r.body.messages[2]?.content[0] as { text: string } | undefined)?.text).toBe("任务")
-    expect((r.body.messages[3]?.content[0] as { text: string } | undefined)?.text).toBe("背景")
+    expect((r.body.messages[3]?.content[0] as { text: string } | undefined)?.text).toBe(
+      '<system_note kind="host">\n背景\n</system_note>',
+    )
     expect(landingOf(r, bg)).toMatchObject({ kind: "exact", landing: "system" })
     expect(landingOf(r, bg)?.note).toContain("moved to just after the next user message")
   })
@@ -831,7 +853,9 @@ describe("run 进行中拉到的输入批 [宿主背景说明, 用户消息]（�
     expect(roles(r.body.messages)).toEqual(["user", "assistant", "user", "system"])
     expect(r.body.messages[2]?.content.map((b) => b.type)).toEqual(["tool_result", "text"])
     expect((r.body.messages[2]?.content[1] as { text: string } | undefined)?.text).toBe("新消息")
-    expect((r.body.messages[3]?.content[0] as { text: string } | undefined)?.text).toBe("背景")
+    expect((r.body.messages[3]?.content[0] as { text: string } | undefined)?.text).toBe(
+      '<system_note kind="host">\n背景\n</system_note>',
+    )
     expect(landingOf(r, bg)).toMatchObject({ kind: "exact", landing: "system" })
   })
 
