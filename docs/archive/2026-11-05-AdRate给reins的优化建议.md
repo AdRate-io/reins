@@ -1676,3 +1676,23 @@ reins 全家升到 v0.28.0（core 0.21.0 / brain 0.15.0 / store-pg 0.7.0 / agent
 - **`session_search`**：`search` 只回命中位置，取数在宿主 `agentSessionService.searchReadableFrom`：范围与 `canRead` 同一判定（同团队同创建人、两者未删）+ 标题非空，**发起会话自身排第一**（上下文被整理后本会话早先的内容只能靠搜索找回），总数封顶 `SESSION_SEARCH_MAX_SESSIONS`；在独立事务里 `SET LOCAL statement_timeout = '2s'` 后调 `pgSearchSessionEvents`（`postgresJsClient` 拒收事务对象，包了一个只有 `query` 的薄 client，与其内部同一写法），整次另传 3 秒的 `AbortSignal`；返回 `sessions` 元数据补分组表头。两条可选索引没建：正式服 `EXPLAIN ANALYZE`（单人 84 个会话）单批 4～6 ms，观察耗时，持续超过 500 ms 再加 `PG_SEARCH_ORDER_INDEX_SQL`。侧边栏搜索仍用自有实现（要按会话聚合命中数、带标题命中、套定时任务折叠）。
 - **记忆并发写保护**：线上直接把 `PgMemoryStore` 交给 `memory()`，自动生效；eval 的记忆包装层原先没转发 `writeIf`，升级后看到你们的告警才补上——告警文案把「wrapper 要转发」写进去很有用。
 - **eval**：新增两个正向夹具（eval 支持了预置历史会话与固定时钟）：只给关键词找历史会话（30 个标题不含关键词的会话，答案在第二页）、定时任务「昨日 GMV Max 日报」（时钟固定 UTC 12-10 03:00，账户洛杉矶时区，正确日期 12-08）。DeepSeek（中转站）两轮全量都是 3/3；全量回放 46 个夹具 44～45 个通过，未过的两条升级前就不稳定，与本次升级无关。
+
+---
+
+# 下一版升级须知（草稿，2026-12-15 起累加；发版时补版本号后交给 AdRate）
+
+> 按 AdRate 本机源码（2026-12-15）逐条对过：接法是 `createAgent` + handler + `pgStores`，装了 `approval()`（带 `ttlMs`）、`compact` / `memory` / `perception` / `pins` / `sessions` / `skills` / `spill` / `clock` / `lazyTools`，没装 `budget()`、`branches()`，不用 `asTool`。之后再动到 AdRate 用得到的地方，往这里补。
+
+## 会影响你们的
+
+- **系统提示会变一次**：`approval()` 的常驻规则删掉 "Do not repeat the call while it is waiting"；`ttlMs` 不再往系统提示追加过期规则（`APPROVAL_EXPIRY_RULE` 导出已删，过期被拒的结果里仍告诉模型可以重新发起）。升级后每个会话第一次请求的提示缓存前缀失效一次。暂停中的会话照常续跑：你们的续跑状态带模型与 pending 工具摘要，只比这两样，不比系统提示。
+- **审批规则求值抛错**：模型看到的拒绝文本不再带异常原文，只说 `policy <id> threw while being evaluated and is treated as a denial`；原文仍经 `onError` / 告警交给你们。
+- **可重放工具被中止时不再记"执行失败"**：被用户停止时落"做了一半"那句（按停止来源）；断线、丢租约等其它中止不落结果，调用留作 pending，下一个 run 补跑。前端若按 `Tool execution failed` 字样判断过什么，要改。
+- **停止多记"谁停的"**：`run_paused` 与 `pgRunStates` 的停止结局多一个可选字段 `stoppedBy`（user / host / parent / cascade），经 HTTP 停的恒为 user。只是新增字段。
+- **`sessions()` 的输出**：会话记录里的停止行写明谁停的（`run stopped by the user` 等）；宿主搜索源返回畸形数据时，`session_search` 改回 `SEARCH_MALFORMED_TEXT`，不再说"稍后再试"。
+- **HTTP 审批结论按白名单重建**：只留 `toolCallId` / `approved` / `by` / `reason`（`reason` 须为字符串），带 `sessionId` 的条目回 400。你们前端只发这几个字段，不受影响，列在这里备查。
+
+## 不影响你们的（备查）
+
+`forks()` 改名 `branches()`、移除同步子代理 `asTool`、`budget()` 缺省暂停码区分 `reins.budget_context`、`routeBySession`、TanStack 适配器的改动。
+

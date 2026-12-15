@@ -13,7 +13,8 @@
 | --- | --- | --- | --- |
 | 1 | Agent 能列出、翻读自己的会话 | core（抽取规则）+ brain（可选模块） | 已实施（2026-12-08），v0.26.0 已发布（2026-12-08） |
 | — | reins 主动告知：PRD 三-P1-4 fork 分身可用 | core（分叉点）+ brain（可选模块） | 已实施（2026-12-08），v0.26.0 已发布（2026-12-08） |
-| 2 | `asTool` 子 run 暂停后，只走 `submit` 的宿主叫不醒父会话 | core（awaiting 口径）+ ui-agui（中断帧标记） | 已实施（2026-12-12），v0.28.0 已发布（core 0.21.0、ui-agui 0.10.0） |
+| 2 | `asTool` 子 run 暂停后，只走 `submit` 的宿主叫不醒父会话 | core（awaiting 口径）+ ui-agui（中断帧标记） | 已实施（2026-12-12），v0.28.0 已发布（core 0.21.0、ui-agui 0.10.0）；**下一版随 asTool 移除作废**，见下方 12-15 告知 |
+| — | reins 主动告知：下一版两件破坏性改动（`forks()` 改名 `branches()`、移除 `asTool`） | brain + agent + core + server + ui-agui | 已实施（2026-12-15），待下一版发布 |
 
 ---
 
@@ -203,6 +204,14 @@
 
 - 判断某个子代理暂停要不要人答复，core 导出了同一个判据 `awaitsExternalAnswer(interruption)`；AG-UI 中断帧的 `subagent` 项多了 `metadata.awaitsAnswer`，前端不必自己递归。
 - 你们自己写的工具若也返回 `subagentPause`（比如包一个在等对方回执的外部 Agent），`interruptions: []` 会被当作在等外部答复、不会被叫醒——这是刻意的，免得叫醒后把这次调用重做一遍。
+
+---
+
+## reins 主动告知：下一版的两件破坏性改动（2026-12-15，待发布，发版时补版本号）
+
+**1. `forks()` 改名 `branches()`。** 分支现在既可以是带着此刻认知的分身，也可以是按类定义的全新 agent，名字按含义改了：`forks({ dispatch })` → `branches({ dispatch })`，`fork_send` → `branch_send`，`ForkDispatch.forkToolCallId` → `BranchDispatch.startToolCallId`，`forkTaskOf` / `forkMessagesOf` → `branchTaskOf` / `branchMessagesOf`，`FORK_*_SOURCE` → `BRANCH_*_SOURCE`（存进日志的值不变，老会话里的 `fork_send` 照样认得）。升级前让会话停稳：新版本续跑时还挂着的 `fork_send` 调用会以"没执行"收尾。同版新增：`kinds` 给出 `delegate({ task, to })`（派一个只看到任务的全新 agent，`dispatch` 拿到 `agentKind`），`stop` 给出 `branch_stop`（主会话停自己开的分支），停止记录"谁停的"（`stoppedBy`），用户停的分支回报会写明"不是故障、用户意图可能变了"。整套接法见 brain README "Branches"。
+
+**2. 移除同步子代理 `asTool`。** 你们在建议 2 里想用它做的事——把一件边界清楚的子任务交给从空白上下文开始的子代理——改用 `delegate`：在 `kinds` 里定义这一类（一句话说明它带了什么、看不到什么），模型调 `delegate({ task, to })`，子代理在自己的会话里异步跑，做完把结论投回主会话。和 `asTool` 的区别：主会话不卡在调用上，用户随时能插话；子代理的审批直接交给人，主会话不经手；子代理用自己的预算，要总账在你们那边汇总各会话的 `budget_usage`。建议 2 为 `asTool` 做的叫醒口径随之作废；升级前写下的老会话照样读得出，在等子代理的老暂停 `submit` 叫不醒，用户发新消息或停止即可收尾。离线脚本里要同步问个专家，agent README "Delegating work" 有一段手写写法。
 
 ---
 

@@ -397,4 +397,4 @@ pnpm changeset    # 改公开行为就加一条；发布前 pnpm changeset versi
 
 ## 待执行迁移（发布前必须执行的一次性动作；执行完清空）
 
-- 下次发版：Release 头条写 `forks()`→`branches()` 改名与移除 `asTool` 两件破坏性改动，告知 Staffcraft。
+- 下次发版：Release 头条汇总全部 **Breaking** changeset（同版先加后改的先合并）；升级须知按宿主交付：Staffcraft、AdRate 建议文档末尾的 12-15 草稿补版本号后交。
