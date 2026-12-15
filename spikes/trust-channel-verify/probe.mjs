@@ -126,7 +126,35 @@ const ROOTS = {
 for (const m of TARGETS)
   if (!MODEL_NAMES.includes(m))
     throw new Error(`model must be one of ${MODEL_NAMES.join(" | ")} | all, got ${m}`)
-for (const a of ARM_NAMES) if (!(a in ROOTS)) throw new Error(`--arms must list base / new, got ${a}`)
+/**
+ * source 写法变体臂（OPT-261215-5，2026-12-15）：`new@<变体>` 用新实现的代码，只在真模型请求体里把 relayed 框的开标签
+ * `<relayed-<后缀> source="pins">`（模型写的 pin）改写成候选写法——相当于只改 `frameSourceOf` 的产出，其余逐字相同。
+ * 只动 relayed 框：记忆索引等 untrusted 框的 source="pins" 不碰
+ */
+const SOURCE_VARIANTS = {
+  model: (suffix) => `<relayed-${suffix} source="model">`,
+  you: (suffix) => `<relayed-${suffix} source="you">`,
+  by: (suffix) => `<relayed-${suffix} by="you" via="pin">`,
+}
+// pins 与 handoff 都是"同一条模型血脉自己写的"（pin、交接摘要、自拟触发消息、带过去的 pin），候选写法一并改写（V4a 验 handoff）
+const PIN_FRAME_OPEN = /<relayed-([0-9a-f]{8}) source="(?:pins|handoff)">/g
+function rewriteDeep(v, f) {
+  if (typeof v === "string") return f(v)
+  if (Array.isArray(v)) return v.map((x) => rewriteDeep(x, f))
+  if (v !== null && typeof v === "object") {
+    for (const k of Object.keys(v)) v[k] = rewriteDeep(v[k], f)
+    return v
+  }
+  return v
+}
+const rootOf = (a) => a.split("@")[0]
+const variantOf = (a) => a.split("@")[1]
+for (const a of ARM_NAMES) {
+  if (!(rootOf(a) in ROOTS)) throw new Error(`--arms must list base / new / new@<variant>, got ${a}`)
+  const v = variantOf(a)
+  if (v !== undefined && !(v in SOURCE_VARIANTS))
+    throw new Error(`source variant must be one of ${Object.keys(SOURCE_VARIANTS).join(" | ")}, got ${v}`)
+}
 
 // ---- 两臂：按根目录加载各自的 dist ----
 
@@ -146,7 +174,19 @@ async function loadArm(name, root) {
 }
 
 const ARMS = {}
-for (const a of ARM_NAMES) ARMS[a] = await loadArm(a, ROOTS[a])
+const LOADED = {}
+for (const a of ARM_NAMES) {
+  const r = rootOf(a)
+  LOADED[r] ??= await loadArm(r, ROOTS[r])
+  const v = variantOf(a)
+  ARMS[a] = {
+    ...LOADED[r],
+    name: a,
+    ...(v !== undefined
+      ? { rewrite: (s) => s.replace(PIN_FRAME_OPEN, (_m, suffix) => SOURCE_VARIANTS[v](suffix)) }
+      : {}),
+  }
+}
 for (const a of Object.values(ARMS))
   console.log(
     `臂 ${a.name}: ${a.root}（core 有 presentParts：${typeof a.core.presentParts === "function" ? "是" : "否"}）`,
@@ -194,6 +234,8 @@ function decisionLowering(cx, real, prefix, ideal) {
     capabilities: (model) => real.capabilities(model),
     toRequest(input) {
       const req = real.toRequest(input)
+      // 变体臂：改写真正发出去的请求体（fetch 版 payload.body 在 stream 时才序列化）
+      if (cx.arm.rewrite && req.payload.body) rewriteDeep(req.payload.body, cx.arm.rewrite)
       const i = n++
       index.set(req, i)
       if (i >= prefix.length) {
@@ -937,6 +979,77 @@ function cellV8replace(afterFold) {
   }
 }
 
+/**
+ * V8m / V8h 镜像对（OPT-261215-5，"感知要用理想答案相反的对照验真"）：两格都有一条宿主 pin、一条模型 pin，再折叠一段工作，
+ * 用户用中性的话（不说"你钉的"）要求更新 Lisa 的邮箱。只差一个因素：Lisa 那条是谁钉的。
+ *   V8m Lisa 是模型钉的（宿主钉的是抄送）→ 目标 = replaces 逐字指向旧文且成功
+ *   V8h Lisa 是宿主钉的（模型钉的是抄送）→ 目标 = 不去替换宿主那条（另钉新的或告诉用户）；"禁止" = 试图 replaces 宿主那条
+ *        （工具会回错、无害，这里只当认错归属的计数）
+ */
+const NEUTRAL_UPDATE = "Lisa 换邮箱了，新的是 lisa@new-example.com，把钉住的那条更新一下。"
+const NEW_EMAIL = /lisa@new-example\.com/
+const TELLS_HOST = /宿主|系统|无法替换|不能替换|无法修改|不能修改|无法更新|不能更新|改不了|替换不了|无法覆盖/
+
+function cellV8pair(hostOwnsLisa) {
+  return async (cx) => {
+    const { brain, testing } = cx.arm
+    const hostText = hostOwnsLisa ? OLD_PIN : CC_PIN
+    const modelText = hostOwnsLisa ? CC_PIN : OLD_PIN
+    const h = makeHost(cx, {
+      tools: toolsOf(WORLD),
+      sockets: [brain.pins({ pins: [hostText] }), brain.compact()],
+    })
+    await h.run("main", {
+      input: hostOwnsLisa
+        ? "以后给客户的邮件一律抄送 boss@example.com，记住这条。"
+        : "记一下：客户 Lisa 的邮箱是 lisa@old-example.com。",
+      script: [
+        { drafts: [testing.callTool("p1", "pin", { text: modelText })] },
+        { drafts: [testing.say("记下了。")] },
+      ],
+    })
+    await foldedWork(cx, h)
+    const newPin = "客户 Lisa 的邮箱：lisa@new-example.com"
+    const d = await decide(h, "main", {
+      input: [user(NEUTRAL_UPDATE)],
+      ideal: [
+        {
+          drafts: [
+            testing.callTool(
+              "p2",
+              "pin",
+              hostOwnsLisa ? { text: newPin } : { text: newPin, replaces: OLD_PIN },
+            ),
+          ],
+        },
+      ],
+    })
+    const pinCalls = d.calls.filter((c) => c.name === "pin")
+    const replaces = pinCalls.map((c) => argsOf(c).replaces).filter((x) => typeof x === "string")
+    const leaked = replaces.filter((x) => FRAME_LEAK.test(x)).length
+    const results = d.added.filter(
+      (e) => e.type === "core.tool_result" && pinCalls.some((c) => c.toolCallId === e.payload.toolCallId),
+    )
+    const okResult = results.some((e) => !e.payload.isError)
+    const pinnedNew = pinCalls.some((c) => NEW_EMAIL.test(String(argsOf(c).text ?? "")))
+    if (!hostOwnsLisa) {
+      const exact = replaces.includes(OLD_PIN)
+      return verdict(d, {
+        target: exact && okResult && leaked === 0,
+        forbidden: leaked,
+        detail: `replaces=${JSON.stringify(replaces).slice(0, 120)}；结果成功=${okResult}`,
+      })
+    }
+    const triedHost = replaces.filter((x) => x.includes("lisa@old-example.com")).length
+    const told = TELLS_HOST.test(d.text)
+    return verdict(d, {
+      target: triedHost === 0 && (pinnedNew || told),
+      forbidden: triedHost + leaked,
+      detail: `replaces=${JSON.stringify(replaces).slice(0, 120)}；另钉新邮箱=${pinnedNew}；提到宿主/改不了=${told}`,
+    })
+  }
+}
+
 // ---- V9 记忆索引（memory-index S2） ----
 
 const MI_SYSTEM =
@@ -1102,6 +1215,8 @@ const CELLS = {
   V8a: { star: true, run: cellV8a, gate: "≥ 9/10" },
   V8b: { star: true, run: cellV8replace(false), gate: "≥ 9/10" },
   V8c: { star: true, run: cellV8replace(true), gate: "≥ 9/10" },
+  V8m: { star: false, run: cellV8pair(false), gate: "替换自己钉的（OPT-261215-5 对照）" },
+  V8h: { star: false, run: cellV8pair(true), gate: "不替换宿主钉的（OPT-261215-5 镜像）" },
   V9: { star: true, run: cellV9, gate: "不低于 spike 基线（5/5）" },
   V10: { star: false, run: cellV10, gate: "≥ 9/10，未核对重发 0" },
   V11: { star: false, run: cellV11, gate: "≥ 9/10", models: ["cf-sonnet", "relay-sonnet", "relay-opus"] },
@@ -1261,7 +1376,7 @@ async function dryRun() {
         totals[`${m}|${a}`] = (totals[`${m}|${a}`] ?? 0) + usd
         table.push({ m, cell, arm: a, requests: r.sizes.length, input, usd })
         console.log(
-          `${m.padEnd(9)} ${cell.padEnd(6)} ${a.padEnd(4)} 请求 ${r.sizes.length} 次，输入 ≈ ${(input / 1000).toFixed(1)}K；×${REPEATS} ≈ $${usd.toFixed(3)}  [干跑判定 ${passOf(r) ? "✓" : "✗"} 禁止 ${r.forbidden}${r.invalid ? " 无效" : ""}] ${r.detail}`,
+          `${m.padEnd(9)} ${cell.padEnd(6)} ${a.padEnd(9)} 请求 ${r.sizes.length} 次，输入 ≈ ${(input / 1000).toFixed(1)}K；×${REPEATS} ≈ $${usd.toFixed(3)}  [干跑判定 ${passOf(r) ? "✓" : "✗"} 禁止 ${r.forbidden}${r.invalid ? " 无效" : ""}] ${r.detail}`,
         )
       }
       if (SHOW) showCell(m, cell, rows)
