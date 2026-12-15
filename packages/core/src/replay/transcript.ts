@@ -134,7 +134,7 @@ function isHandoffOpening(raw: Event): boolean {
   )
 }
 
-/** 内容片段的最小守卫与展平：数组、每个元素是带字符串 type 的对象。文本取 text，其余只计数 */
+/** 内容片段的最小守卫与展平：数组、每个元素是带字符串 type 的对象。文本取 text、段间换行（与 `textOfParts` 同口径，这里读的是未过注册表的原始行，另写守卫），其余只计数 */
 function flattenContent(x: unknown): { text: string; media: number } | undefined {
   if (!Array.isArray(x)) return undefined
   const texts: string[] = []

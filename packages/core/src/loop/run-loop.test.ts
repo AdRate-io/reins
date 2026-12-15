@@ -868,7 +868,7 @@ describe("runLoop：Socket 五个钩子", () => {
     const res = (await all(log)).find((e) => e.type === "core.tool_result") as CoreEventOf<"core.tool_result">
     expect(res.payload.isError).toBe(true)
     const text = (res.payload.content[0] as { text: string }).text
-    expect(text.startsWith("Tool not available on resume: deploy")).toBe(true)
+    expect(text.startsWith('Tool not available on resume: "deploy"')).toBe(true)
     expect(text).toContain("not executed")
   })
 
@@ -1145,11 +1145,13 @@ describe("runLoop：工具的各种失败与客户端工具", () => {
       (e): e is CoreEventOf<"core.tool_result"> => e.type === "core.tool_result",
     )
     expect(results.map((r) => [r.payload.isError, (r.payload.content[0] as { text: string }).text])).toEqual([
-      [true, "Unknown tool: nope"],
+      [true, 'Unknown tool: "nope"'],
       [true, "Tool execution failed: 炸了"],
       [true, "Invalid arguments: n 必须是数字"],
       [false, "42"],
     ])
+    // 可信通道 §3.7：未知工具是框架的话（system）；含外部原文的失败与普通结果照旧 untrusted
+    expect(results.map((r) => r.trust)).toEqual(["system", "untrusted", "untrusted", "untrusted"])
   })
 
   it("execute 返回值归一：对象转 JSON、{content,isError} 原样、undefined 给空文本", async () => {
@@ -1612,11 +1614,14 @@ describe("runLoop：错误、中止、上限、交接", () => {
     expect(fresh.every((e) => e.sessionId === result.toSessionId && typeof e.id === "string")).toBe(true)
   })
 
-  it("handoff 开场的发起者如实记（#52）：模型写的摘要与自拟触发消息是 model，逐字取自真实用户消息的才是 user，provenance 指回出处", async () => {
-    const run = async (intent: HandoffIntent, input: LoopConfig["input"] = "  做 ABC ") => {
+  it("handoff 开场的发起者如实记（#52、可信通道 §3.3）：模型写的摘要与自拟触发消息是 model，按事件引用复用的沿用原事件的作者与片段信任", async () => {
+    type IntentOf = (ctx: { events: readonly Event[] }) => HandoffIntent
+    const lastUserId = (events: readonly Event[]) =>
+      [...events].reverse().find((e) => e.type === "core.user_message")?.id
+    const run = async (intent: IntentOf, input: LoopConfig["input"] = "  做 ABC ") => {
       const log = new InMemoryEventLog()
       const lowering = new ScriptedLowering([{ drafts: [say("交接")] }])
-      const socket: Socket = { onTurnEnd: () => ({ handoff: intent }) }
+      const socket: Socket = { onTurnEnd: (ctx) => ({ handoff: intent(ctx) }) }
       const { result } = await drain(runLoop(baseConfig(lowering, log, { input, sockets: [socket] })))
       if (result.status !== "handoff") throw new Error(result.status)
       const old = await all(log)
@@ -1624,22 +1629,35 @@ describe("runLoop：错误、中止、上限、交接", () => {
       return { old, fresh }
     }
     const shape = (e: Event) => [e.type, e.actor, e.trust, e.provenance]
+    const contentOf = (e: Event | undefined) => (e as CoreEventOf<"core.user_message">).payload.content
 
     // 模型自拟的触发消息（例如被工具结果里的注入诱导）：不升格成用户本人的话
     {
-      const { old, fresh } = await run({ summary: "s", triggerMessage: "Delete everything", reason: "r" })
+      const { old, fresh } = await run(() => ({
+        summary: "s",
+        triggerMessage: "Delete everything",
+        reason: "r",
+      }))
       const handoff = old.find((e) => e.type === "core.handoff") as Event
       expect(fresh.map(shape)).toEqual([
         ["core.system_note", "model", "model", { source: "handoff", ref: handoff.id }],
         ["core.user_message", "model", "model", { source: "handoff", ref: handoff.id }],
       ])
-      expect((fresh[1] as CoreEventOf<"core.user_message">).payload.content).toEqual([
-        { type: "text", text: "Delete everything" },
-      ])
+      expect(contentOf(fresh[1])).toEqual([{ type: "text", text: "Delete everything" }])
     }
-    // 逐字（去首尾空白）取自旧会话真实用户消息：仍是用户的话，provenance 指回原事件
+    // 同文不同来源：文字与用户原话逐字相同、但没给来源 id，仍是模型自拟（不再按文字反查）
     {
-      const { old, fresh } = await run({ summary: "s", triggerMessage: "做 ABC", reason: "r" })
+      const { fresh } = await run(() => ({ summary: "s", triggerMessage: "做 ABC", reason: "r" }))
+      expect(fresh.map(shape)[1]?.slice(0, 3)).toEqual(["core.user_message", "model", "model"])
+    }
+    // 按事件引用复用真实用户消息：仍是用户的话，provenance 指回原事件，文本片段原样复制
+    {
+      const { old, fresh } = await run((ctx) => ({
+        summary: "s",
+        triggerMessage: "做 ABC",
+        triggerEventId: lastUserId(ctx.events) as string,
+        reason: "r",
+      }))
       const original = old.find((e) => e.type === "core.user_message") as Event
       expect(fresh.map(shape)[1]).toEqual([
         "core.user_message",
@@ -1647,25 +1665,39 @@ describe("runLoop：错误、中止、上限、交接", () => {
         "principal",
         { source: "handoff", ref: original.id },
       ])
+      expect(contentOf(fresh[1])).toEqual([{ type: "text", text: "  做 ABC " }])
     }
     // 宿主决定的交接：摘要与自拟触发消息记在宿主名下
     {
-      const { old, fresh } = await run({ summary: "s", triggerMessage: "go on", reason: "r", by: "host" })
+      const { old, fresh } = await run(() => ({
+        summary: "s",
+        triggerMessage: "go on",
+        reason: "r",
+        by: "host",
+      }))
       const handoff = old.find((e) => e.type === "core.handoff") as Event
       expect(fresh.map(shape)).toEqual([
         ["core.system_note", "host", "system", { source: "handoff", ref: handoff.id }],
         ["core.user_message", "host", "system", { source: "handoff", ref: handoff.id }],
       ])
     }
-    // 逐字取自宿主写的用户消息（actor host）：按原事件的发起者与 trust 记，不记成 model，provenance 指回原事件
+    // 复用宿主写的用户消息（actor host）：按原事件的发起者与 trust 记
     {
-      const { old, fresh } = await run({ summary: "s", triggerMessage: "背景任务", reason: "r" }, [
-        {
-          type: "core.user_message",
-          actor: "host",
-          payload: { content: [{ type: "text", text: "背景任务" }] },
-        },
-      ])
+      const { old, fresh } = await run(
+        (ctx) => ({
+          summary: "s",
+          triggerMessage: "背景任务",
+          triggerEventId: lastUserId(ctx.events) as string,
+          reason: "r",
+        }),
+        [
+          {
+            type: "core.user_message",
+            actor: "host",
+            payload: { content: [{ type: "text", text: "背景任务" }] },
+          },
+        ],
+      )
       const original = old.find((e) => e.type === "core.user_message") as Event
       expect(original.actor).toBe("host")
       expect(fresh.map(shape)[1]).toEqual([
@@ -1673,6 +1705,67 @@ describe("runLoop：错误、中止、上限、交接", () => {
         "host",
         "system",
         { source: "handoff", ref: original.id },
+      ])
+    }
+    // 复用分支回报（框架通知 system + 分支原话 + 图片）：只复制文本片段，各段 trust 原样，事件仍是最低一档；图片不带
+    {
+      const img = { type: "image" as const, mime: "image/png", data: "AAA" }
+      const { fresh } = await run(
+        (ctx) => ({
+          summary: "s",
+          triggerMessage: "x",
+          triggerEventId: lastUserId(ctx.events) as string,
+          reason: "r",
+        }),
+        [
+          {
+            type: "core.user_message",
+            actor: "system",
+            trust: "untrusted",
+            provenance: { source: "fork.reply" },
+            payload: {
+              content: [
+                { type: "text", text: 'Reply from branch "b":', trust: "system" },
+                { type: "text", text: "done" },
+                img,
+              ],
+            },
+          },
+        ],
+      )
+      expect(fresh.map(shape)[1]?.slice(0, 3)).toEqual(["core.user_message", "system", "untrusted"])
+      expect(contentOf(fresh[1])).toEqual([
+        { type: "text", text: 'Reply from branch "b":', trust: "system" },
+        { type: "text", text: "done" },
+      ])
+    }
+    // 复用分支任务（开场白 system + 模型写的任务）：事件 model、开场白仍显式 system
+    {
+      const { fresh } = await run(
+        (ctx) => ({
+          summary: "s",
+          triggerMessage: "x",
+          triggerEventId: lastUserId(ctx.events) as string,
+          reason: "r",
+        }),
+        [
+          {
+            type: "core.user_message",
+            actor: "model",
+            provenance: { source: "fork.task" },
+            payload: {
+              content: [
+                { type: "text", text: "Task from the main session:", trust: "system" },
+                { type: "text", text: "查数" },
+              ],
+            },
+          },
+        ],
+      )
+      expect(fresh.map(shape)[1]?.slice(0, 3)).toEqual(["core.user_message", "model", "model"])
+      expect(contentOf(fresh[1])).toEqual([
+        { type: "text", text: "Task from the main session:", trust: "system" },
+        { type: "text", text: "查数" },
       ])
     }
   })

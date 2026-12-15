@@ -185,7 +185,7 @@ describe("配方：只读 MCP 工具进 lazy-tools 菜单，写工具不给模�
     expect(textOf(failed)).toContain("Upstream error 40001: advertiser not authorized")
     // 写工具不在绑定表里：调用是"未知工具"，不会打到服务器
     expect(resultOf(events, "c4").payload.isError).toBe(true)
-    expect(textOf(resultOf(events, "c4"))).toContain("Unknown tool: ad_create")
+    expect(textOf(resultOf(events, "c4"))).toContain('Unknown tool: "ad_create"')
     expect(warnings).toEqual([])
     await mcp.close()
   })

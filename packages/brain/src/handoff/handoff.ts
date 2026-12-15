@@ -3,7 +3,7 @@
  *
  * 交接的机械部分在 core 循环里（T9）：`onTurnEnd` 返回 `{ handoff }` → 旧会话 append `core.handoff`，
  * 新会话 seq 1 = `system_note(kind=host, 摘要)`、之后是脑子带来的开场事件、最后 `user_message(触发消息)`
- * （形状与发起者由 core `handoffOpeningDrafts` 定：摘要记在模型名下，触发消息逐字是用户原话才记为用户），
+ * （形状与发起者由 core `handoffOpeningDrafts` 定：摘要记在模型名下，模型没给触发消息时复用视图里最后一条用户消息、按事件引用沿用它的作者与片段信任），
  * 调 `cfg.onHandoff(from, to)`，返回 `handoff` 态；续跑新会话由宿主再起一次 runLoop。本模块只让模型能用它（宪法一）：
  *
  * 1. **工具** `handoff({ summary, nextSteps, triggerMessage?, reason? })`，静态贡献 + 规则提示 `HANDOFF_RULES`（说明与规则按 carryPins 取 `handoffToolDescription` / `handoffRules`）。
@@ -34,7 +34,7 @@ import type {
   ToolResultDraft,
   TurnContext,
 } from "@reinsjs/core"
-import { isModelOutput, supersededIds } from "@reinsjs/core"
+import { isModelOutput, supersededIds, textOfParts } from "@reinsjs/core"
 import { isSnapshotPin } from "../pins/pins.js"
 import { batchEventsOf, mergeEvents } from "../shared/batch.js"
 import { ownsTool, ownToolsGuard } from "../shared/own-tools.js"
@@ -159,26 +159,32 @@ export function carriedPins(ctx: TurnContext, extra: readonly Event[] = []): Eve
   return out
 }
 
-/** 模型当前可见的最后一条用户消息的文字；没有则 undefined */
-export function lastVisibleUserMessage(events: readonly Event[]): string | undefined {
+/**
+ * 模型当前可见的最后一条用户消息：事件 id 与文字（文本片段经 core `textOfParts` 拼接、去首尾空白）；没有或没有文字则 undefined。
+ * 带 id 是为了交接复用它时按事件引用（可信通道 §3.3）：同一句话可能出自用户也可能出自分支回报，按文字反查会认错作者
+ */
+export function lastVisibleUserMessage(
+  events: readonly Event[],
+): { eventId: string; text: string } | undefined {
   for (let i = events.length - 1; i >= 0; i--) {
     const e = events[i] as Event
     if (e.type !== "core.user_message") continue
-    const text = (e as CoreEventOf<"core.user_message">).payload.content
-      .map((p) => (p.type === "text" ? p.text : ""))
-      .join("")
-      .trim()
-    return text.length > 0 ? text : undefined
+    const text = textOfParts((e as CoreEventOf<"core.user_message">).payload.content).trim()
+    return text.length > 0 ? { eventId: e.id, text } : undefined
   }
   return undefined
 }
 
 /**
- * 交接的触发消息：模型给了就用它，否则取视图里最后一条用户消息。回执与轮末意图都调它，说法一致
+ * 交接的触发消息：模型给了就用它（自拟，没有来源 id），否则取视图里最后一条用户消息（带来源 id）。回执与轮末意图都调它，说法一致
  * （批里不会有新的用户消息：起步与中途拉取的输入都在问模型之前落）
  */
-function triggerMessageOf(ctx: TurnContext, args: HandoffArgs): string | undefined {
-  return args.triggerMessage ?? lastVisibleUserMessage(ctx.events)
+function triggerMessageOf(
+  ctx: TurnContext,
+  args: HandoffArgs,
+): { text: string; eventId?: string } | undefined {
+  if (args.triggerMessage !== undefined) return { text: args.triggerMessage }
+  return lastVisibleUserMessage(ctx.events)
 }
 
 /**
@@ -306,12 +312,13 @@ export function handoff(opts: HandoffOptions = {}): Socket {
    */
   function intentOf(ctx: TurnContext, args: HandoffArgs): HandoffIntent {
     const pins = carryPins ? carriedPins(ctx, batchEventsOf(ctx)) : []
-    const triggerMessage = triggerMessageOf(ctx, args)
+    const trigger = triggerMessageOf(ctx, args)
     return {
       summary: composeHandoffNote(args),
       reason: args.reason ?? DEFAULT_HANDOFF_REASON,
       by: "model",
-      ...(triggerMessage !== undefined ? { triggerMessage } : {}),
+      ...(trigger !== undefined ? { triggerMessage: trigger.text } : {}),
+      ...(trigger?.eventId !== undefined ? { triggerEventId: trigger.eventId } : {}),
       ...(pins.length > 0 ? { opening: pins } : {}),
     }
   }

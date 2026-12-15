@@ -5,9 +5,10 @@
  *
  * 发起者如实记（宪法二：事件带真实发起者；全库审查 2026-11-25 #52）：
  * - 摘要是交接决定者写的：`intent.by`（缺省 model），不再一律记成宿主说明——模型写的摘要不该拿 system 信任；
- * - 触发消息逐字（去首尾空白）取自旧会话一条用户消息时，按原事件的发起者与 trust 记（用户的仍是用户、宿主写的仍是宿主、
- *   上一次交接里模型自拟的仍是模型），provenance 指回原事件；否则是交接决定者自拟的（模型被工具结果里的注入诱导写的
- *   也在此列），记在它名下；
+ * - 触发消息复用旧会话一条 user_message 时（`intent.triggerEventId`，可信通道 §3.3）**按事件引用**：只复制它的文本片段
+ *   （落盘形状原样，含各段 trust）与事件 actor / trust，provenance 指回原事件；不带图片等媒体（新会话不能引用旧会话的 blob）。
+ *   不按文字反查：同一句话可能出自用户、也可能出自分支回报，按文字认会把分支的话记成用户的；
+ * - 没有来源 id（模型自拟，含被工具结果里的注入诱导写的）记在交接决定者名下、单段、trust 按 actor 缺省；
  * - 摘要与自拟触发消息的 provenance 指回旧会话的 `core.handoff` 事件，审计分得清这句话从哪来。
  *
  * 摘要说明的 `payload.kind` 刻意仍是 `"host"`、不随 actor 改：kind 是说明的类别（"perception" / "pin" / "budget"
@@ -15,9 +16,10 @@
  * 另加 "handoff" 类别要扩 SystemNotePayload 闭集、升 schemaVersion 写 upcast，而降级层与脑子模块按 kind 的分支
  * 对它都该与 host 同样处理，换来的只是重复 actor + provenance 已经给出的信息。
  *
- * 模型看到的字节不变：降级层按事件类型落角色、只看 `trust === "untrusted"` 包标记，不读 actor。
+ * 模型看到的长相按 trust 定（core `presentParts` / `presentNote`）：模型写的摘要与自拟触发消息进 relayed 框，
+ * 复用的用户原话不加框、复用的分支回报照原来的片段信任呈现。
  */
-import type { Event, Provenance } from "../events/base.js"
+import type { ContentPart, Event, Provenance } from "../events/base.js"
 import type { CoreEventOf } from "../events/core.js"
 import type { EventDraft } from "../events/create.js"
 import type { HandoffIntent } from "./types.js"
@@ -25,17 +27,9 @@ import type { HandoffIntent } from "./types.js"
 /** 交接开场事件 provenance 的来源名（与 brain handoff 模块带过去的 pin 同名） */
 export const HANDOFF_PROVENANCE_SOURCE = "handoff"
 
-/** 用户消息的文字（文本片段拼接、去首尾空白），与 brain `lastVisibleUserMessage` 同一取法 */
-function userTextOf(e: CoreEventOf<"core.user_message">): string {
-  return e.payload.content
-    .map((p) => (p.type === "text" ? p.text : ""))
-    .join("")
-    .trim()
-}
-
 /**
  * @param handoffEvent 旧会话刚写下的 `core.handoff`（摘要与自拟触发消息的出处）
- * @param timeline 旧会话完整时间线（找触发消息逐字出自哪条用户消息；取最近的一条）
+ * @param timeline 旧会话完整时间线（按 `intent.triggerEventId` 找触发消息的来源事件）
  */
 export function handoffOpeningDrafts(
   intent: HandoffIntent,
@@ -54,28 +48,35 @@ export function handoffOpeningDrafts(
     ...(intent.opening ?? []),
   ]
   if (intent.triggerMessage === undefined) return opening
-  const wanted = intent.triggerMessage.trim()
-  let source: CoreEventOf<"core.user_message"> | undefined
-  for (let i = timeline.length - 1; i >= 0; i--) {
-    const e = timeline[i] as Event
-    if (e.type !== "core.user_message") continue
-    const u = e as CoreEventOf<"core.user_message">
-    if (userTextOf(u) === wanted) {
-      source = u
-      break
-    }
-  }
-  const content = [{ type: "text" as const, text: intent.triggerMessage }]
+  const source = sourceOf(intent.triggerEventId, timeline)
+  const texts = source?.payload.content.filter(
+    (p): p is Extract<ContentPart, { type: "text" }> => p.type === "text",
+  )
   opening.push(
-    source
+    source && texts && texts.length > 0
       ? {
           type: "core.user_message",
           actor: source.actor,
           trust: source.trust,
-          payload: { content },
+          payload: { content: texts },
           provenance: { source: HANDOFF_PROVENANCE_SOURCE, ref: source.id },
         }
-      : { type: "core.user_message", actor: by, payload: { content }, provenance: fromHandoff },
+      : {
+          type: "core.user_message",
+          actor: by,
+          payload: { content: [{ type: "text", text: intent.triggerMessage }] },
+          provenance: fromHandoff,
+        },
   )
   return opening
+}
+
+/** 按 id 找来源 user_message；找不到（id 不是本会话的 user_message）按模型自拟处理 */
+function sourceOf(
+  id: string | undefined,
+  timeline: readonly Event[],
+): CoreEventOf<"core.user_message"> | undefined {
+  if (id === undefined) return undefined
+  const e = timeline.find((x) => x.id === id)
+  return e?.type === "core.user_message" ? (e as CoreEventOf<"core.user_message">) : undefined
 }

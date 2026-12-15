@@ -85,6 +85,8 @@ import {
   isClientTool,
   isContentPart,
   normalizeToolOutput,
+  quoteToolName,
+  settleToolOutput,
   toolResultTrust,
 } from "./tools.js"
 import { toolsBoundDrafts } from "./tools-bound.js"
@@ -461,13 +463,7 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
             : tool !== undefined && isReplayable(tool)
               ? texts.inProgress
               : outcomeUnknownText(tool, startedAt)
-        return {
-          type: "core.tool_result",
-          actor: "tool",
-          parentId: call.id,
-          provenance: { source: name },
-          payload: { toolCallId, name, content: [{ type: "text", text }], isError: true },
-        }
+        return frameworkResult(call.id, call.payload, text)
       }),
     )
   }
@@ -1395,14 +1391,30 @@ function abortedMidBatch(signal: AbortSignal | undefined, batch: MutableToolBatc
  * 还压着、要与回执同批落的取预生成 id（BUG-261212-3）
  */
 function notExecutedResult(callId: string, payload: ToolCallEvent["payload"], text: string): ToolResultDraft {
+  return frameworkResult(callId, payload, text)
+}
+
+/**
+ * 循环自己写的工具结果（停止、中断、结果未知、拦截、审批拒绝等）的唯一出口（可信通道 §3.7）：isError、事件 trust 缺省 system——
+ * 这是框架的话，工具结果位置不加框。文案里回显模型给的工具名一律经 `quoteToolName`。
+ * 含外部原文的失败（`Invalid arguments` / `Tool execution failed`）不走这里，照旧 untrusted。
+ * `trust` 只有审批人写了理由的拒绝传 principal（整条是审批人的话）
+ */
+function frameworkResult(
+  parentId: string,
+  call: { toolCallId: string; name: string },
+  text: string,
+  trust: Trust = "system",
+): ToolResultDraft {
   return {
     type: "core.tool_result",
     actor: "tool",
-    parentId: callId,
-    provenance: { source: payload.name },
+    parentId,
+    trust,
+    provenance: { source: call.name },
     payload: {
-      toolCallId: payload.toolCallId,
-      name: payload.name,
+      toolCallId: call.toolCallId,
+      name: call.name,
       content: [{ type: "text", text }],
       isError: true,
     },
@@ -1657,7 +1669,7 @@ function withResultTrust(input: EventDraft, tools: readonly Tool[]): EventDraft 
  * 需要审批 / 客户端执行的工具必须走 Socket 静态 `tools`（2026-11-25 定案，全景图核心设计决策）。
  */
 const toolUnavailableOnResumeText = (name: string): string =>
-  `Tool not available on resume: ${name} is not in the current tool list (it may have been offered only for the turn in which it was called, or removed since), so the call was not executed. Call a currently available tool instead.`
+  `Tool not available on resume: ${quoteToolName(name)} is not in the current tool list (it may have been offered only for the turn in which it was called, or removed since), so the call was not executed. Call a currently available tool instead.`
 
 /**
  * 逐个处理工具调用：beforeTool → 审批判定 → 校验 → 执行 → afterTool → append tool_result。
@@ -1699,6 +1711,7 @@ async function* executeToolCalls(
     const { toolCallId, name } = call.payload
     if (toolCallId === truncatedCallId) continue
     const tool = ctx.tools.find((t) => t.name === name)
+    /** 含外部原文的失败（入参校验、工具抛错）：缺省 untrusted，原文与框架的话同在一段、不拆（方案 §2） */
     const errorResult = (text: string): ToolResultDraft => ({
       type: "core.tool_result",
       actor: "tool",
@@ -1706,17 +1719,25 @@ async function* executeToolCalls(
       provenance: { source: name },
       payload: { toolCallId, name, content: [{ type: "text", text }], isError: true },
     })
+    /** 循环自己的话（停止、拦截、拒绝等）：system */
+    const framework = (text: string, trust?: Trust): ToolResultDraft =>
+      frameworkResult(call.id, call.payload, text, trust)
 
     // 中断不重放（D2）：开始动手后中断、没留下结果的不可重放调用，不再执行，落"结果未知"让模型先查再定。
     // 工具不在表里时判不出能不能重放，按不可重放处理（fail-closed）
     if (started.has(toolCallId) && (tool === undefined || !isReplayable(tool))) {
-      yield* await settle(errorResult(outcomeUnknownText(tool, started.get(toolCallId))))
+      yield* await settle(framework(outcomeUnknownText(tool, started.get(toolCallId))))
       continue
     }
 
     const decided = decisions.get(toolCallId)
     if (decided && !decided.approved) {
-      yield* await append([errorResult(`Approval denied${decided.reason ? `: ${decided.reason}` : ""}`)])
+      // 无理由是框架的话；带理由整条是审批人的话（principal，措辞不变）——审批人不一定是会话主人，宿主在 authorizeSession 里把关
+      yield* await append([
+        decided.reason
+          ? framework(`Approval denied: ${decided.reason}`, "principal")
+          : framework("Approval denied"),
+      ])
       continue
     }
 
@@ -1724,7 +1745,7 @@ async function* executeToolCalls(
     // 交给管线只会被 approval 之类判成"unknown tool"（还会在已批准的调用上再落一条拒绝结论），模型又以为自己调错了名字。
     // 多半是 beforeModel 补丁当轮临时加的（补跑先于任何模型轮、补丁没生效），也可能已被撤掉或名字本就是编的，文案按"现在不可用"说（全景图决策「补丁工具不跨暂停」）
     if (!tool && batch.resumed) {
-      yield* await settle(errorResult(toolUnavailableOnResumeText(name)))
+      yield* await settle(framework(toolUnavailableOnResumeText(name)))
       continue
     }
 
@@ -1759,16 +1780,17 @@ async function* executeToolCalls(
       // 策略求值异常视为 deny（OPT-261125-1）：按 block 落 isError，已有的批准也盖不过（block 永远不能被批准略过）。
       // 冒泡的话 run 不写终结事件、调用留作 pending，之后每个 run 补跑都撞同一个错。原因只进模型不可见的 core.error
       ctx.emit({ type: "core.error", actor: "system", payload: socketHookError(thrown, { toolCallId }) })
-      yield* await settle(errorResult(BEFORE_TOOL_FAILED_TEXT))
+      yield* await settle(framework(BEFORE_TOOL_FAILED_TEXT))
       continue
     }
     if (typeof verdict === "object" && "block" in verdict) {
-      yield* await settle(errorResult(`Tool call blocked: ${verdict.block}`))
+      // block 文字来自 Socket（宿主或 brain 代码），算框架的话
+      yield* await settle(framework(`Tool call blocked: ${verdict.block}`))
       continue
     }
 
     if (!tool) {
-      yield* await settle(errorResult(`Unknown tool: ${name}`))
+      yield* await settle(framework(`Unknown tool: ${quoteToolName(name)}`))
       continue
     }
 
@@ -1815,7 +1837,7 @@ async function* executeToolCalls(
             detail: { phase: "needsApproval", toolCallId },
           },
         })
-        yield* await settle(errorResult(APPROVAL_CHECK_FAILED_TEXT))
+        yield* await settle(framework(APPROVAL_CHECK_FAILED_TEXT))
         continue
       }
       if (need) {
@@ -1877,25 +1899,27 @@ async function* executeToolCalls(
     try {
       summary.executed++
       const out = await tool.execute(args, toolCtx)
-      const normalized = tool.toModelOutput ? { content: tool.toModelOutput(out) } : normalizeToolOutput(out)
+      // toModelOutput 的产出与 execute 返回值过同一道形状校验（不合规整体转 JSON 文本）
+      const normalized = normalizeToolOutput(tool.toModelOutput ? tool.toModelOutput(out) : out)
+      // 信任边界：按工具资格截断片段信任、整理成落盘形状（工具声明的 resultTrust 只用于成功结果）
+      const settled = settleToolOutput(tool, normalized)
       result = {
         type: "core.tool_result",
         actor: "tool",
         parentId: call.id,
         provenance: { source: name },
-        // 工具声明的结果 trust（如 skill_read 的 system）只用于成功结果；isError 结果与执行抛错仍是缺省 untrusted
-        ...withTrust(toolResultTrust(tool, normalized.isError ?? false)),
-        payload: { toolCallId, name, content: normalized.content, isError: normalized.isError ?? false },
+        trust: settled.trust,
+        payload: { toolCallId, name, content: settled.content, isError: settled.isError },
       }
     } catch (err) {
       if (!replayable && cfg.signal?.aborted) {
         // 感知 signal 的不可重放工具被中止掐断（如 MCP 把 ctx.signal 传给 callTool）：写请求可能已经到了上游，落"结果未知"而不是"失败"
-        result = errorResult(outcomeUnknownText(tool, started.get(toolCallId)))
+        result = framework(outcomeUnknownText(tool, started.get(toolCallId)))
       } else if (replayable && isStopped(cfg.signal)) {
         // 可重放工具被停止掐断（fork / branch_* 经 throwIfAborted 抛 signal.reason、把 signal 传给 fetch 的只读工具）：
         // 落停止口径的"做了一半"，不落"执行失败"——故障字样会盖过停止者的决定（12-14 实验）。
         // 就地落：可重放工具没有 tool_started，交给 settleStopped 会被收成"没执行"
-        result = errorResult(stopTextsOf(cfg.signal?.reason).inProgress)
+        result = framework(stopTextsOf(cfg.signal?.reason).inProgress)
       } else if (replayable && cfg.signal?.aborted) {
         // 可重放工具被非停止中止掐断（丢租约、断线）：不落结果，调用留作 pending，下个 run 按既有口径补跑。
         // 先落工具抛错前经 ctx.emit 发出的留痕（只有 settle 会 flush，直接 break 会静默丢掉）；补跑时可能再留一份，接受
@@ -1919,7 +1943,7 @@ async function* executeToolCalls(
           actor: "system",
           payload: socketHookError({ phase: "afterTool", index, socket: s, error }, { toolCallId }),
         })
-        result = errorResult(AFTER_TOOL_FAILED_TEXT)
+        result = framework(AFTER_TOOL_FAILED_TEXT)
         break
       }
     }

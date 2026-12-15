@@ -402,7 +402,7 @@ describe("lazyTools() 与 runLoop 集成", () => {
     expect(blocked.payload.isError).toBe(true)
     expect(textOf(blocked)).toContain('Tool "ads_disable" is on the on-request list but not loaded yet.')
     expect(textOf(blocked)).toContain(`${TOOL_FIND_TOOL_NAME}({ names: ["ads_disable"] })`)
-    expect(textOf(resultOf(events, "c2"))).toContain("Unknown tool: ghost")
+    expect(textOf(resultOf(events, "c2"))).toContain('Unknown tool: "ghost"')
     // 没有任何成功的取回：下一轮仍然藏着
     expect(names(lowering.requests[1]?.tools)).toEqual(["greet", TOOL_FIND_TOOL_NAME])
   })

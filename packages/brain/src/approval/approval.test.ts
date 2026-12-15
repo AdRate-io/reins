@@ -475,7 +475,7 @@ describe("approval × runLoop", () => {
     expect(executed).toEqual([])
     const events = await all(log)
     const text = textOf(resultOf(events, "c1"))
-    expect(text.startsWith("Tool not available on resume: deploy")).toBe(true)
+    expect(text.startsWith('Tool not available on resume: "deploy"')).toBe(true)
     expect(text).toContain("not executed")
     // 只有宿主那条批准，没有 approval.unknown_tool 补的拒绝
     expect(decisionsOf(events).map((d) => d.payload.by)).toEqual(["boss"])

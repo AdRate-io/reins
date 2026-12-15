@@ -156,6 +156,12 @@ export interface HandoffIntent {
   summary: string
   /** 触发交接的那条用户消息，新会话据此续做 */
   triggerMessage?: string
+  /**
+   * 触发消息复用旧会话哪条 user_message（事件 id；可信通道 §3.3）。给了就按 id 在旧会话完整历史里找它，新会话的触发消息
+   * 只复制它的文本片段（各段 trust 原样）与事件 actor / trust；不给（模型自拟）时触发消息记在 `by` 名下。
+   * 不再按文字反查——同文不同来源会认错作者
+   */
+  triggerEventId?: string
   reason: string
   /** 谁决定交接：模型（默认，经 handoff 工具）或宿主 */
   by?: "model" | "host"

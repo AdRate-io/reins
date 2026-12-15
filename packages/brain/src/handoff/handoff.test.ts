@@ -21,6 +21,7 @@ import {
   carriedPins,
   composeHandoffNote,
   handoff,
+  lastVisibleUserMessage,
   parseHandoffArgs,
   unfinishedHandoffArgs,
 } from "./handoff.js"
@@ -191,6 +192,41 @@ describe("handoff × runLoop", () => {
     ])
     // runLoop 只 yield 本会话的事件：新会话开场只在日志里，经 toSessionId 读（#55）
     expect(events.every((e) => e.sessionId === SESSION)).toBe(true)
+  })
+
+  it("模型给的触发消息与用户原话逐字相同也记在模型名下（可信通道 §3.3：按事件引用，不按文字反查）", async () => {
+    const log = new InMemoryEventLog()
+    const lowering = new ScriptedLowering([
+      { drafts: [doHandoff("h1", { ...ARGS, triggerMessage: "把库迁移到 pg，必须保留旧表" })] },
+    ])
+    const { result } = await drain(runLoop(config(lowering, log)))
+    if (result.status !== "handoff") throw new Error(result.status)
+    const last = (await all(log, result.toSessionId)).at(-1) as Event
+    expect([last.type, last.actor, last.trust]).toEqual(["core.user_message", "model", "model"])
+  })
+
+  it("lastVisibleUserMessage：返回事件 id 与文字（多段按换行拼、去首尾空白），没有文字则 undefined", () => {
+    const msg = (id: string, content: unknown[]) =>
+      ({
+        id,
+        type: "core.user_message",
+        actor: "user",
+        trust: "principal",
+        payload: { content },
+      }) as unknown as Event
+    expect(
+      lastVisibleUserMessage([
+        msg("u1", [{ type: "text", text: "old" }]),
+        msg("u2", [
+          { type: "text", text: " a", trust: "system" },
+          { type: "image", mime: "image/png", data: "A" },
+          { type: "text", text: "b " },
+        ]),
+      ]),
+    ).toEqual({ eventId: "u2", text: "a\nb" })
+    expect(
+      lastVisibleUserMessage([msg("u1", [{ type: "image", mime: "image/png", data: "A" }])]),
+    ).toBeUndefined()
   })
 
   it("显式 triggerMessage 与 reason 生效；nextSteps 可为空则不排'下一步'段", async () => {

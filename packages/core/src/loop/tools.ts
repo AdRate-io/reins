@@ -2,7 +2,7 @@
  * 工具相关的纯函数：给模型看的声明、执行结果归一化。与循环解耦，便于适配器（TanStack / pi）复用。
  */
 import type { ContentPart, Trust } from "../events/base.js"
-import { isTrust } from "../events/trust.js"
+import { capTrust, isTrust, normalizeTrust } from "../events/trust.js"
 import type { ToolSpec } from "../lowering/types.js"
 import { isImageRef } from "./media-refs.js"
 import type { Tool, ToolResult } from "./types.js"
@@ -15,6 +15,32 @@ import type { Tool, ToolResult } from "./types.js"
 export function toolResultTrust(tool: Tool | undefined, isError: boolean): Trust | undefined {
   if (!tool || tool.resultTrust === undefined || isError) return undefined
   return tool.resultTrust
+}
+
+/** 框架文案回显工具名时的截断长度（字符） */
+const QUOTED_TOOL_NAME_MAX = 64
+
+/**
+ * 框架文案里回显模型给的工具名的唯一写法（可信通道 §3.7）：截到 64 字符后 `JSON.stringify`。
+ * 框架结果不加框（工具结果位置的 system），名字里的换行与伪造内容原样拼进去就会以框架口吻出现；加引号转义后它只是一个字符串
+ */
+export function quoteToolName(name: string): string {
+  return JSON.stringify(name.length > QUOTED_TOOL_NAME_MAX ? `${name.slice(0, QUOTED_TOOL_NAME_MAX)}…` : name)
+}
+
+/**
+ * 工具输出进日志前的信任边界（可信通道 §3.1，真源索引）：`execute` 返回值或 `toModelOutput` 产出归一后，按工具资格
+ * （`toolResultTrust(...) ?? "untrusted"`）截断片段信任（`capTrust`），再整理成落盘形状（`normalizeTrust`）。
+ * 返回的 trust 是该结果事件该落的 trust。runLoop 与 TanStack 适配器都调它，之后 `afterTool` 看到的就是落盘形状
+ */
+export function settleToolOutput(
+  tool: Tool | undefined,
+  result: ToolResult,
+): { trust: Trust; content: ContentPart[]; isError: boolean } {
+  const isError = result.isError ?? false
+  const ceiling = toolResultTrust(tool, isError) ?? "untrusted"
+  const settled = normalizeTrust(ceiling, capTrust(ceiling, result.content))
+  return { trust: settled.trust, content: settled.parts, isError }
 }
 
 /**
