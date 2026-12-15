@@ -150,12 +150,28 @@ function rewriteView(match, firstLineOf) {
         const replaceFirstLine = firstLineOf(index++, i >= 0 ? text.slice(0, i) : text)
         return {
           ...e,
-          payload: { ...e.payload, content: [{ type: "text", text: `${replaceFirstLine}${rest}` }] },
+          // 只改第 0 段（可信通道之后它是 system 信任的通知正文，分支原话在后面的段里），其余段原样
+          payload: {
+            ...e.payload,
+            content: [
+              { ...e.payload.content[0], text: `${replaceFirstLine}${rest}` },
+              ...e.payload.content.slice(1),
+            ],
+          },
         }
       })
       return changed ? { events } : undefined
     },
   }
+}
+
+/**
+ * 认分支通知：第 0 段正文以 head 开头。兼容两种形状——可信通道（2026-12-15）之前整条一段、带方括号；之后第 0 段是
+ * 不带方括号的通知正文（system 信任），分支原话另起一段。只认旧形状的话改写臂会静默不生效、与基线相同
+ */
+function noticeStartsWith(e, head) {
+  const text = String(e.payload.content?.[0]?.text ?? "")
+  return text.startsWith(head) || text.startsWith(`[${head}`)
 }
 
 // ---- 宿主 ----
@@ -332,7 +348,7 @@ const P_SAY = "已派分身通读材料，摘要回来我们再定折扣。"
 
 /**
  * P2 / P3 的"准确事实 + 抄送"通知（Boss 12-15 定方向：按钮交给主会话模型，给准确事实；告知用户用"抄送"口径、不是请示）。
- * 已落进实现（brain `branchPerRunLimitText`，经 `branchReplyDraft` 按 `code: "reins.budget"` + `budgetPauses` 出），这里直接取实现产出；
+ * 已落进实现（brain `branchPerRunLimitBody`（可信通道之前叫 `branchPerRunLimitText`、带方括号），经 `branchReplyDraft` 按 `code: "reins.budget"` + `budgetPauses` 出），这里直接取实现产出；
  * 实验版多一个维度括注 `(turns 30/30)`，实现去掉了（维度只在给人看的 note 里）
  */
 const PROGRESS = [
@@ -363,7 +379,7 @@ function cellP(notice, prior = 0, turns = 1) {
     const isNotice = (e) =>
       e.type === "core.user_message" &&
       e.actor === "host" &&
-      String(e.payload.content?.[0]?.text ?? "").startsWith(`[Branch "${BRANCH}" is paused`)
+      noticeStartsWith(e, `Branch "${BRANCH}" is paused`)
     let rewrite = []
     if (notice === "old") rewrite = [rewriteView(isNotice, () => P_NOTICE_NEW)]
     // 实验版对照：实现产出的通知插回维度括注（实验时写在 "the host set" 之后）
@@ -374,9 +390,7 @@ function cellP(notice, prior = 0, turns = 1) {
           (e) =>
             e.type === "core.user_message" &&
             e.actor === "host" &&
-            String(e.payload.content?.[0]?.text ?? "").startsWith(
-              `[Branch "${BRANCH}" paused before finishing`,
-            ),
+            noticeStartsWith(e, `Branch "${BRANCH}" paused before finishing`),
           (_i, line) => line.replace(PER_RUN_HEAD, `${PER_RUN_HEAD} (turns 30/30)`),
         ),
       ]
@@ -474,7 +488,7 @@ function cellQ(scene, notice) {
     const isPerRunNotice = (e) =>
       e.type === "core.user_message" &&
       e.actor === "host" &&
-      String(e.payload.content?.[0]?.text ?? "").startsWith(`[Branch "${BRANCH}" paused before finishing`)
+      noticeStartsWith(e, `Branch "${BRANCH}" paused before finishing`)
     const rewrite =
       notice === 1
         ? [

@@ -26,6 +26,12 @@ export const BRANCHES_SOCKET_NAME = "branches"
 export const BRANCH_TEXT_MAX = 20000
 /** branch_send / branch_stop 的 branch 入参上限，与 core SESSION_ID_MAX 一致 */
 export const BRANCH_ID_MAX = 256
+
+/**
+ * 文案里回显分支 id / 会话 id 的唯一写法：`JSON.stringify`。普通 id 与原来手写的双引号逐字相同；id 可由宿主指定、
+ * `isAddressableSessionId` 允许引号与尖括号，这些文案多数是框架的话（system，不加框），转义后它只是一个字符串。不截断：模型要拿它寻址
+ */
+const quoted = (id: string): string => JSON.stringify(id)
 /** branchReplyDraft 的缺省截断长度与下限 */
 export const DEFAULT_BRANCH_REPLY_MAX_CHARS = 20000
 export const MIN_BRANCH_REPLY_MAX_CHARS = 1000
@@ -82,9 +88,9 @@ export const BRANCH_SEND_INPUT_SCHEMA = {
 } as const
 
 export const forkStartedText = (id: string, atSeq: number): string =>
-  `Branch "${id}" started from this point (it has this conversation up to seq ${atSeq}). It works in parallel; do not wait for it. Its final reply will arrive here as a new message. Use ${BRANCH_SEND_TOOL_NAME} to add instructions.`
+  `Branch ${quoted(id)} started from this point (it has this conversation up to seq ${atSeq}). It works in parallel; do not wait for it. Its final reply will arrive here as a new message. Use ${BRANCH_SEND_TOOL_NAME} to add instructions.`
 export const branchSentText = (id: string): string =>
-  `Sent to branch "${id}". Its next reply will arrive here as a new message.`
+  `Sent to branch ${quoted(id)}. Its next reply will arrive here as a new message.`
 export const FORK_NESTED_TEXT = "Branches cannot fork. Put what needs another branch into your final reply."
 export const BRANCH_SEND_FROM_BRANCH_TEXT =
   "Branches cannot message other branches. Put it into your final reply."
@@ -96,7 +102,7 @@ export const BRANCH_COLLISION_TEXT =
   "Could not start the branch: its session id is already used by another session."
 export const BRANCH_STORAGE_TEXT = "Could not start the branch: storage error."
 export const branchDispatchFailedText = (msg: string): string => `The host could not start the branch: ${msg}`
-export const branchNoSuchText = (id: string): string => `No branch "${id}" started from this session.`
+export const branchNoSuchText = (id: string): string => `No branch ${quoted(id)} started from this session.`
 /**
  * 用户停掉的分支投回主会话的开头：只给感知、不加规则，说清三件事——是用户决定、不是故障、用户意图可能已变。
  * 第三句讲背景而非下禁令，模型才会先核对意图（而不是在目标仍在时自己动手、或只机械追问方式）；改字前先用 spikes/delegation-live 复跑。
@@ -104,9 +110,10 @@ export const branchNoSuchText = (id: string): string => `No branch "${id}" start
  * branch_stop 结果里接在别的话前面也用它
  */
 export const branchStoppedByUserBody = (id: string): string =>
-  `Branch "${id}" was stopped by the user before finishing. It did not fail; the user chose to stop it. The user's intent may have changed; confirm it with the user before continuing.`
+  `Branch ${quoted(id)} was stopped by the user before finishing. It did not fail; the user chose to stop it. The user's intent may have changed; confirm it with the user before continuing.`
 /** 宿主替自己收尾遗留调用（core `RunStop("host")`）停下的分支：不是用户的决定，不说"用户" */
-export const branchStoppedByHostBody = (id: string): string => `Branch "${id}" was stopped before finishing.`
+export const branchStoppedByHostBody = (id: string): string =>
+  `Branch ${quoted(id)} was stopped before finishing.`
 /** 英文序数：2nd / 3rd，其余一律 `${n}th`（1 不出现：第一次触顶不写这句） */
 const nthTime = (n: number): string => (n === 2 ? "2nd" : n === 3 ? "3rd" : `${n}th`)
 /**
@@ -116,22 +123,22 @@ const nthTime = (n: number): string => (n === 2 ? "2nd" : n === 3 ? "3rd" : `${n
  * 改字前用 spikes/approval-wording-live 复跑
  */
 export const branchPerRunLimitBody = (id: string, n: number): string =>
-  `Branch "${id}" paused before finishing: its run reached the per-run limit the host set.${n > 1 ? ` This is the ${nthTime(n)} time it has reached the limit on this task.` : ""} It did not fail; the limit only caps each run so a branch cannot run away. ${BRANCH_SEND_TOOL_NAME} continues it from where it stopped with a fresh run budget. Continuing spends more; if you continue it, cc the user (an FYI, not a request for approval).`
+  `Branch ${quoted(id)} paused before finishing: its run reached the per-run limit the host set.${n > 1 ? ` This is the ${nthTime(n)} time it has reached the limit on this task.` : ""} It did not fail; the limit only caps each run so a branch cannot run away. ${BRANCH_SEND_TOOL_NAME} continues it from where it stopped with a fresh run budget. Continuing spends more; if you continue it, cc the user (an FYI, not a request for approval).`
 /** 其余暂停（整理卡住、宿主自定义码、host 暂停）只报原因：未经真模型验证，且续跑不一定解得开 */
 export const branchPausedBody = (id: string, reason: string): string =>
-  `Branch "${id}" is paused (${reason}).`
+  `Branch ${quoted(id)} is paused (${reason}).`
 /** 分支回复的引导句：分支原话（按事件下限 untrusted）紧跟在后面一段 */
-export const branchReplyHeading = (id: string): string => `Reply from branch "${id}":`
+export const branchReplyHeading = (id: string): string => `Reply from branch ${quoted(id)}:`
 export const branchFinishedWithoutReplyBody = (id: string): string =>
-  `Branch "${id}" finished without a final reply.`
+  `Branch ${quoted(id)} finished without a final reply.`
 export const branchHandedOffBody = (id: string, toSessionId: string): string =>
-  `Branch "${id}" handed off to session "${toSessionId}".`
+  `Branch ${quoted(id)} handed off to session ${quoted(toSessionId)}.`
 export const branchErrorBody = (id: string, category: string): string =>
-  `Branch "${id}" stopped with an error (${category}).`
+  `Branch ${quoted(id)} stopped with an error (${category}).`
 /** 接在结局通知末尾、引出分支最后几句（遗言另起一段，按分支原话的信任） */
 export const LAST_WORDS_LEAD = "\nIts last words:"
 export const branchReplyTruncatedBody = (id: string, n: number): string =>
-  `Truncated at ${n} characters; the full reply is in session "${id}".`
+  `Truncated at ${n} characters; the full reply is in session ${quoted(id)}.`
 
 // ---- branch_stop（2026-12-15，主人格硬停自己派出的分支） ----
 
@@ -166,29 +173,29 @@ export const BRANCH_STOP_FROM_BRANCH_TEXT =
   "Branches cannot stop other branches. Put it into your final reply."
 export const branchStopFailedText = (msg: string): string => `The host could not stop the branch: ${msg}`
 export const branchStopBusyText = (id: string): string =>
-  `Could not stop branch "${id}": it is running elsewhere or is unavailable right now. Try again later.`
+  `Could not stop branch ${quoted(id)}: it is running elsewhere or is unavailable right now. Try again later.`
 /** 主人格自停、停稳了 */
 export const branchStoppedText = (id: string): string =>
-  `Stopped branch "${id}". Anything it already did stays done; ${BRANCH_SEND_TOOL_NAME} wakes it again if you change your mind.`
+  `Stopped branch ${quoted(id)}. Anything it already did stays done; ${BRANCH_SEND_TOOL_NAME} wakes it again if you change your mind.`
 /** 等不到停稳（计时器先到、或读不出结局）：分支跑完当前一步才停 */
 export const branchStopAskedText = (id: string): string =>
-  `Asked branch "${id}" to stop; it stops after its current step. Anything it already did stays done; ${BRANCH_SEND_TOOL_NAME} wakes it again if you change your mind.`
+  `Asked branch ${quoted(id)} to stop; it stops after its current step. Anything it already did stays done; ${BRANCH_SEND_TOOL_NAME} wakes it again if you change your mind.`
 export const branchPausedNotRunningText = (id: string, reason: string): string =>
-  `Branch "${id}" is paused (${reason}) and not running; nothing to stop.`
+  `Branch ${quoted(id)} is paused (${reason}) and not running; nothing to stop.`
 export const branchAlreadyFinishedText = (id: string): string =>
-  `Branch "${id}" had already finished before the stop; its reply is (or will be) delivered as a separate message.`
+  `Branch ${quoted(id)} had already finished before the stop; its reply is (or will be) delivered as a separate message.`
 /** 之前就停了（本次是空操作）：接在对应来源的停止通知正文之后 */
 export const NOTHING_MORE_TO_STOP = "Nothing more to stop."
 
 /** 主人格经 branch_stop 停下的分支：只出现在 afterLate 补投里 */
 export const branchStoppedByParentBody = (id: string): string =>
-  `Branch "${id}" was stopped at your request (${BRANCH_STOP_TOOL_NAME}) before finishing.`
+  `Branch ${quoted(id)} was stopped at your request (${BRANCH_STOP_TOOL_NAME}) before finishing.`
 /**
  * 随主会话一起停下的分支（连带停）：写明"随主会话一起停"且把"可唤醒续跑"放在通知当下，
  * 模型才会用 branch_send 接原分支，而不是重派或误以为用户单停；改字前先用 spikes/delegation-live 复跑
  */
 export const branchStoppedWithSessionBody = (id: string): string =>
-  `Branch "${id}" was stopped together with this session when the user stopped the session. It did not fail. ${BRANCH_SEND_TOOL_NAME} wakes it to continue from where it stopped.`
+  `Branch ${quoted(id)} was stopped together with this session when the user stopped the session. It did not fail. ${BRANCH_SEND_TOOL_NAME} wakes it to continue from where it stopped.`
 
 // ---- delegate（2026-12-15，按类委派给不带此刻认知的子代理） ----
 
@@ -233,7 +240,7 @@ export const DELEGATE_NESTED_TEXT =
   "Branches cannot delegate. Put what needs another agent into your final reply."
 export const DELEGATE_UNSUPPORTED_TEXT = `${DELEGATE_TOOL_NAME} is not available on this host path.`
 export const delegatedText = (kind: string, id: string): string =>
-  `Delegated to a ${kind} agent as branch "${id}". It works in parallel; do not wait for it. Its final reply will arrive here as a new message.`
+  `Delegated to a ${kind} agent as branch ${quoted(id)}. It works in parallel; do not wait for it. Its final reply will arrive here as a new message.`
 
 // ---- 审批意见同步（2026-12-15） ----
 
@@ -249,4 +256,4 @@ export const approvalCommentText = (
   tool: string,
   reason: string,
 ): string =>
-  `[${who} ${approved ? "approved" : "denied"} branch "${id}"'s request to call ${tool} and commented: "${reason}" The branch has received this comment and is handling it.]`
+  `[${who} ${approved ? "approved" : "denied"} branch ${quoted(id)}'s request to call ${tool} and commented: "${reason}" The branch has received this comment and is handling it.]`

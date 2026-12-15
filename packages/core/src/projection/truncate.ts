@@ -127,7 +127,6 @@ export const defaultThresholdSummary: ThresholdSummarizer = (removed, ctx) => {
   return lines.join("\n")
 }
 
-/** 信任由弱到强。兜底摘要的 trust 取 system 与被并入旧摘要里最弱的一档 */
 /**
  * 兜底摘要的 trust：旧摘要原文会被并入（缺省摘要逐字带入，自定义摘要函数也拿得到），所以取 system 与它们里最弱的一档。
  * compact 模块的摘要是模型写的（actor model、trust model），并入后整条按 model 落——框架的事实陈述随之降一档，

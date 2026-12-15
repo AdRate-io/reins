@@ -168,8 +168,12 @@ export interface ReinsMiddlewareOptions {
    * 用户位置的 system 片段进 `<system_note>`。缺省开；关掉是宿主自担提示注入风险
    */
   trustMarkers?: boolean
-  /** 测试注入 */
+  /** 测试注入：时间工厂 */
   now?: () => number
+  /**
+   * 事件 id 工厂（缺省 uuidv7）。必须带不可预测的随机熵：信任框的后缀由事件 id 算出，外部内容猜得到 id 就能写出闭合标签
+   * （同 core `LoopConfig.newId` 的安全契约）。确定性 id 只用于测试
+   */
   newId?: (at: number) => string
 }
 

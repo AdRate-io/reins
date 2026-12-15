@@ -166,6 +166,9 @@ function userContent(
   return { content: out, omitted, relayed, unavailable, badMime }
 }
 
+/** 呈现后为空的用户消息不发时的落点说明 */
+const EMPTY_USER_NOTE = "the content is empty after trust framing, so no empty message is sent"
+
 /**
  * tool 消息只收文本：文本段以换行拼接。媒体两种处置——模型收该类型且开着上浮时原位留指路文字、本体收进 `media`
  * 交给上浮，否则换占位。占位原因分两种记：`unsupported` 是模型不收这类视频 / 音频（`mediaOmitted`），
@@ -305,6 +308,12 @@ export function encodeChatRequest(input: ChatEncodeInput): {
     switch (item.kind) {
       case "user": {
         const c = userContent(item.parts, capabilities)
+        // 呈现后没有内容（非 principal 的空文本：空文本段不产出框）：空数组 content 上游多半 400、进日志后每轮重放卡死，
+        // 与另两条线同口径不发、记 dropped。principal 的空文本仍是 ""（改动前的行为）
+        if (Array.isArray(c.content) && c.content.length === 0) {
+          land(landings, item.event, "dropped", "none", EMPTY_USER_NOTE)
+          break
+        }
         messages.push({ role: "user", content: c.content })
         const lossy = item.deferred || item.escaped || c.omitted.size > 0 || c.unavailable || c.badMime
         land(

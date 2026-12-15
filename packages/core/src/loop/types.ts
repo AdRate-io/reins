@@ -156,11 +156,13 @@ export interface HandoffIntent {
   /** 缺省由循环生成 */
   toSessionId?: string
   summary: string
-  /** 触发交接的那条用户消息，新会话据此续做 */
+  /** 新会话据此续做的那句话（触发消息的文字）。只给它不给 `triggerEventId` 时，它是交接决定者 `by` 自己的话 */
   triggerMessage?: string
   /**
    * 触发消息复用旧会话哪条 user_message（事件 id；可信通道 §3.3）。给了就按 id 在旧会话完整历史里找它，新会话的触发消息
-   * 只复制它的文本片段（各段 trust 原样）与事件 actor / trust；不给（模型自拟）时触发消息记在 `by` 名下。
+   * 只复制它的文本片段（各段 trust 原样）与事件 actor / trust；不给时触发消息记在 `by` 名下——`by: "host"` 即 system 信任，
+   * 模型看到的是框架口吻（用户位置的 `<system_note>`）。**宿主要复用用户或外部来的消息必须传它的 id**
+   * （brain `lastVisibleUserMessage` 返回 `{ eventId, text }`），把原文当 `triggerMessage` 直接传会把别人的话抬成宿主的话。
    * 不再按文字反查——同文不同来源会认错作者
    */
   triggerEventId?: string

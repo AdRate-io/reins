@@ -95,6 +95,14 @@ function variants(api: string, model: { provider: string; id: string }): Variant
   return [
     { label: "user_message", events: [user()] },
     {
+      // 非 principal 的空文本呈现后没有内容：不发、记 dropped（空数组 content 上游多半 400）
+      label: "user_message 呈现后为空",
+      events: [
+        mk("core.user_message", { content: [{ type: "text", text: "" }] }, { trust: "untrusted" }),
+        user(),
+      ],
+    },
+    {
       label: "user_message 带图片",
       events: [mk("core.user_message", { content: [{ type: "text", text: "看" }, image] })],
     },

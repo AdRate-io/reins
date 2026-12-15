@@ -80,6 +80,11 @@ export const CHAT_LOSS_MATRIX: Readonly<Record<string, readonly LandingSpec[]>> 
       "moved after that batch of tool results (the order changes), a closing tag of the content's own trust frame escaped, images / video / audio replaced with placeholder text because the model takes none of that kind, or an image reference whose blob is unavailable, or an image of an unsupported type logged before the type check, replaced with placeholder text",
       "the user speaks up before all tool results are in / the content holds the closing tag of its own frame / it carries images / video / audio the model does not take / it carries an image reference whose blob is unavailable / it carries an image whose type is outside image/jpeg, png, gif, webp",
     ),
+    dropped(
+      "none",
+      "the content is empty after trust framing, so no empty message is sent",
+      "the message is not from the principal and its text is empty, so nothing is left after trust framing",
+    ),
   ],
   "core.model_text": [
     exact("assistant-content"),
