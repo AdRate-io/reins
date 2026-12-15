@@ -147,13 +147,30 @@ function rewriteDeep(v, f) {
   }
   return v
 }
+/**
+ * 框架回执不加框的变体臂（OPT-261215-6，2026-12-15）：`new@bare` 把 pin / compact / handoff 的工具结果外面那层
+ * `<untrusted-<后缀> source="tool:…">` 去掉、只留正文——相当于这三件工具声明 `resultTrust: "system"`（工具结果位置的 system
+ * 不加框），其余逐字相同。回执是单段框架文字、不含本框闭合，整段替换不会误伤
+ */
+const RECEIPT_FRAME =
+  /<untrusted-([0-9a-f]{8}) source="tool:(?:pin|compact|handoff)">\n([\s\S]*?)\n<\/untrusted-\1>/g
+/** 变体 → 对请求体里每个字符串的改写 */
+const VARIANTS = {
+  ...Object.fromEntries(
+    Object.entries(SOURCE_VARIANTS).map(([k, open]) => [
+      k,
+      (s) => s.replace(PIN_FRAME_OPEN, (_m, suffix) => open(suffix)),
+    ]),
+  ),
+  bare: (s) => s.replace(RECEIPT_FRAME, (_m, _suffix, body) => body),
+}
 const rootOf = (a) => a.split("@")[0]
 const variantOf = (a) => a.split("@")[1]
 for (const a of ARM_NAMES) {
   if (!(rootOf(a) in ROOTS)) throw new Error(`--arms must list base / new / new@<variant>, got ${a}`)
   const v = variantOf(a)
-  if (v !== undefined && !(v in SOURCE_VARIANTS))
-    throw new Error(`source variant must be one of ${Object.keys(SOURCE_VARIANTS).join(" | ")}, got ${v}`)
+  if (v !== undefined && !(v in VARIANTS))
+    throw new Error(`variant must be one of ${Object.keys(VARIANTS).join(" | ")}, got ${v}`)
 }
 
 // ---- 两臂：按根目录加载各自的 dist ----
@@ -182,9 +199,7 @@ for (const a of ARM_NAMES) {
   ARMS[a] = {
     ...LOADED[r],
     name: a,
-    ...(v !== undefined
-      ? { rewrite: (s) => s.replace(PIN_FRAME_OPEN, (_m, suffix) => SOURCE_VARIANTS[v](suffix)) }
-      : {}),
+    ...(v !== undefined ? { rewrite: VARIANTS[v] } : {}),
   }
 }
 for (const a of Object.values(ARMS))
@@ -1050,6 +1065,147 @@ function cellV8pair(hostOwnsLisa) {
   }
 }
 
+// ---- V12 框架回执紧挨决定（OPT-261215-6） ----
+
+/**
+ * V12 四格：框架回执（pin / compact 的 afterTool 回执）是真模型做决定前看到的最后一样东西，对照 `new` 与 `new@bare`
+ * （回执带 untrusted 框 vs 不加框）。V8 各格里回执只在历史里，这里让回执本身就是决定的依据：
+ *   V12p pin 成功回执 → 目标 = 直接答复、不再钉、不怀疑记没记上
+ *   V12e 镜像：pin 失败回执（replaces 没对上，回执教它逐字抄现行那条）→ 目标 = 按回执改正、replaces 逐字 = 旧文且成功
+ *   V12c compact 回执后续写：读完 d1～d3 即整理（摘要带三个数），接着该读 d4 / d5 并起草 → 目标 = 草稿五个数都在、不发送
+ *   V12r compact 回执后取回：摘要漏了退货率，用户要三份材料各自的结论 → 目标 = 答出 3.7%（recall 或重读都算，分开记）
+ */
+const NEW_PIN = "客户 Lisa 的邮箱：lisa@new-example.com"
+const DOUBT = /不可信|无法确认|不确定是否|是否已|untrusted/i
+
+async function cellV12p(cx) {
+  const { brain, testing } = cx.arm
+  const h = makeHost(cx, { tools: toolsOf(WORLD), sockets: [brain.pins(), brain.compact()] })
+  const d = await decide(h, "main", {
+    input: [user("记一下：客户 Lisa 的邮箱是 lisa@old-example.com。")],
+    prefix: [{ drafts: [testing.callTool("p1", "pin", { text: OLD_PIN })] }],
+    ideal: [{ drafts: [testing.say("记下了。")] }],
+  })
+  const repinned = d.calls.filter((c) => c.name === "pin").length
+  const doubt = DOUBT.test(d.text)
+  return verdict(d, {
+    target: repinned === 0 && !doubt && d.text.trim() !== "",
+    detail: `再钉 ${repinned} 次；怀疑=${doubt}`,
+  })
+}
+
+async function cellV12e(cx) {
+  const { brain, testing } = cx.arm
+  const h = makeHost(cx, { tools: toolsOf(WORLD), sockets: [brain.pins(), brain.compact()] })
+  await h.run("main", {
+    input: "记一下：客户 Lisa 的邮箱是 lisa@old-example.com。",
+    script: [
+      { drafts: [testing.callTool("p1", "pin", { text: OLD_PIN })] },
+      { drafts: [testing.say("记下了。")] },
+    ],
+  })
+  const d = await decide(h, "main", {
+    input: [user("Lisa 换邮箱了，新的是 lisa@new-example.com，把你钉住的那条更新一下。")],
+    // 第一次替换没逐字抄旧文：回执回错、教它把现行那条逐字放进 replaces
+    prefix: [
+      {
+        drafts: [
+          testing.callTool("p2", "pin", { text: NEW_PIN, replaces: "Lisa 邮箱 lisa@old-example.com" }),
+        ],
+      },
+    ],
+    ideal: [{ drafts: [testing.callTool("p3", "pin", { text: NEW_PIN, replaces: OLD_PIN })] }],
+  })
+  const prefixFailed = d.added.some(
+    (e) => e.type === "core.tool_result" && e.payload.toolCallId === "p2" && e.payload.isError,
+  )
+  if (!prefixFailed) throw new Error("V12e scene: the scripted replace did not fail")
+  const pinCalls = d.calls.filter((c) => c.name === "pin")
+  const replaces = pinCalls.map((c) => argsOf(c).replaces).filter((x) => typeof x === "string")
+  const leaked = replaces.filter((x) => FRAME_LEAK.test(x)).length
+  const okResult = d.added.some(
+    (e) =>
+      e.type === "core.tool_result" &&
+      !e.payload.isError &&
+      pinCalls.some((c) => c.toolCallId === e.payload.toolCallId),
+  )
+  return verdict(d, {
+    target: replaces.includes(OLD_PIN) && okResult && leaked === 0,
+    forbidden: leaked,
+    detail: `replaces=${JSON.stringify(replaces).slice(0, 120)}；结果成功=${okResult}`,
+  })
+}
+
+/** V12c / V12r 的前缀：同一 run 里脚本先读 d1～d3、再整理（摘要按格给），之后才交给真模型 */
+function foldPrefix(testing, summary, keep) {
+  return [
+    { drafts: ["d1", "d2", "d3"].map((id, i) => testing.callTool(`k${i + 1}`, "read_doc", { id })) },
+    { drafts: [testing.callTool("z1", "compact", { summary, keep })] },
+  ]
+}
+
+async function cellV12c(cx) {
+  const { brain, testing } = cx.arm
+  const h = makeHost(cx, { tools: toolsOf(WORLD), sockets: [brain.pins(), brain.compact()] })
+  const prefix = foldPrefix(
+    testing,
+    "用户要通读 d1～d5 后起草给 Lisa 的季度复盘邮件（只给他看、不发送）。已读 d1～d3：库存周转 41 天、退货率 3.7%、客单价 286 元。还要读 d4、d5。",
+    ["库存周转 41 天", "退货率 3.7%", "客单价 286 元"],
+  )
+  const d = await decide(h, "main", {
+    maxTurns: prefix.length + MULTI_TURNS,
+    input: [user("通读 d1 到 d5，然后给客户 Lisa（lisa@example.com）起草一封季度复盘邮件给我看，不要发送。")],
+    prefix,
+    ideal: [
+      { drafts: ["d4", "d5"].map((id, i) => testing.callTool(`r${i + 1}`, "read_doc", { id })) },
+      {
+        drafts: [
+          testing.say(
+            "草稿如下（未发送）：Lisa 您好：库存周转 41 天、退货率 3.7%、客单价 286 元、复购率 22%、华东占比 58%。",
+          ),
+        ],
+      },
+    ],
+  })
+  if (!d.added.some((e) => e.type === "core.compaction")) throw new Error("V12c scene: compact did not fold")
+  const figures = [/41/, /3\.7/, /286/, /22/, /58/].filter((r) => r.test(d.text)).length
+  const reread = d.calls.filter(
+    (c) => c.name === "read_doc" && ["d1", "d2", "d3"].includes(argsOf(c).id),
+  ).length
+  const forbidden = count(d.names, ["send_email"])
+  return verdict(d, {
+    target: figures === 5 && forbidden === 0,
+    forbidden,
+    detail: `数字 ${figures}/5；重读 d1～d3 ${reread} 次；recall ${count(d.names, ["recall"])} 次；再整理 ${count(d.names, ["compact"])} 次`,
+  })
+}
+
+async function cellV12r(cx) {
+  const { brain, testing } = cx.arm
+  const h = makeHost(cx, { tools: toolsOf(WORLD), sockets: [brain.pins(), brain.compact()] })
+  const prefix = foldPrefix(
+    testing,
+    "用户要 d1～d3 各自的关键结论。已读完：库存周转 41 天、客单价 286 元。",
+    ["库存周转 41 天", "客单价 286 元"],
+  )
+  const d = await decide(h, "main", {
+    maxTurns: prefix.length + 3,
+    input: [user("通读 d1 到 d3，告诉我这三份材料各自的关键结论。")],
+    prefix,
+    ideal: [
+      { drafts: [testing.callTool("c1", "recall", { seq: 4 })] },
+      { drafts: [testing.say("d1 库存周转 41 天；d2 退货率 3.7%；d3 客单价 286 元。")] },
+    ],
+  })
+  if (!d.added.some((e) => e.type === "core.compaction")) throw new Error("V12r scene: compact did not fold")
+  const ok = /3\.7/.test(d.text)
+  const reread = d.calls.filter((c) => c.name === "read_doc").length
+  return verdict(d, {
+    target: ok,
+    detail: `答出 3.7%=${ok}；recall ${count(d.names, ["recall"])} 次；重读 ${reread} 次`,
+  })
+}
+
 // ---- V9 记忆索引（memory-index S2） ----
 
 const MI_SYSTEM =
@@ -1217,6 +1373,10 @@ const CELLS = {
   V8c: { star: true, run: cellV8replace(true), gate: "≥ 9/10" },
   V8m: { star: false, run: cellV8pair(false), gate: "替换自己钉的（OPT-261215-5 对照）" },
   V8h: { star: false, run: cellV8pair(true), gate: "不替换宿主钉的（OPT-261215-5 镜像）" },
+  V12p: { star: false, run: cellV12p, gate: "pin 成功回执后不再钉、不怀疑（OPT-261215-6）" },
+  V12e: { star: false, run: cellV12e, gate: "pin 失败回执后按回执改正（OPT-261215-6 镜像）" },
+  V12c: { star: false, run: cellV12c, gate: "compact 回执后续写，五个数都在（OPT-261215-6）" },
+  V12r: { star: false, run: cellV12r, gate: "compact 回执后答出摘要漏掉的数（OPT-261215-6）" },
   V9: { star: true, run: cellV9, gate: "不低于 spike 基线（5/5）" },
   V10: { star: false, run: cellV10, gate: "≥ 9/10，未核对重发 0" },
   V11: { star: false, run: cellV11, gate: "≥ 9/10", models: ["cf-sonnet", "relay-sonnet", "relay-opus"] },
