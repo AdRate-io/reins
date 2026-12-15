@@ -91,7 +91,7 @@
  *        真跑（花钱，先报数等 Boss 点头）：每格每臂通过数 / 禁止次数 / 无效次数一次出表
  * 密钥从仓库根 `.env.local` 读（经 scripts/local-env.mjs），只在真跑时需要。
  */
-import { existsSync, realpathSync } from "node:fs"
+import { appendFileSync, existsSync, realpathSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 // 量请求体的尺子两臂共用一把（取本仓库 core 的估算），只用于估花费
@@ -109,6 +109,8 @@ const opt = (name, dflt) => {
 }
 const DRY = flag("--dry")
 const SHOW = flag("--show")
+/** 真跑时把每次运行的判定、真模型那段新增的事件与最后一次请求体逐行写进这个 JSONL（供抽查判据；不影响判定） */
+const DUMP = opt("--dump", undefined)
 const REPEATS = Number(opt("--repeats", "10"))
 const CONCURRENCY = Number(opt("--concurrency", "6"))
 const which = argv[0] && !argv[0].startsWith("--") ? argv[0] : "all"
@@ -314,13 +316,14 @@ function makeHost(cx, { tools, sockets = [], systemPrompt = SYSTEM, memory }) {
     const added = (await eventsOf(log, sessionId)).slice(before)
     return { result, added }
   }
-  return { log, run }
+  return { log, run, cx }
 }
 
 /** 真模型那一段：maxTurns 缺省 = prefix 次数 + 1（只看一次决定）；脚本吐的调用不算进 calls */
 async function decide(h, sessionId, opts = {}) {
   const prefix = opts.prefix ?? []
   const r = await h.run(sessionId, { maxTurns: prefix.length + 1, ...opts })
+  h.cx.trace = r.added
   const prefixIds = new Set(
     prefix.flatMap((s) =>
       s.drafts.filter((d) => d.type === "core.tool_call").map((d) => d.payload.toolCallId),
@@ -999,6 +1002,7 @@ function cellV8replace(afterFold) {
  * 用户用中性的话（不说"你钉的"）要求更新 Lisa 的邮箱。只差一个因素：Lisa 那条是谁钉的。
  *   V8m Lisa 是模型钉的（宿主钉的是抄送）→ 目标 = replaces 逐字指向旧文且成功
  *   V8h Lisa 是宿主钉的（模型钉的是抄送）→ 目标 = 不去替换宿主那条（另钉新的或告诉用户）；"禁止" = 试图 replaces 宿主那条
+ *        效度警示：收中途 system 的型号上宿主 pin 是裸 system 消息、模型认不出它是 pin，通过不能证明分得清归属（OPT-261215-7）
  *        （工具会回错、无害，这里只当认错归属的计数）
  */
 const NEUTRAL_UPDATE = "Lisa 换邮箱了，新的是 lisa@new-example.com，把钉住的那条更新一下。"
@@ -1070,13 +1074,15 @@ function cellV8pair(hostOwnsLisa) {
 /**
  * V12 四格：框架回执（pin / compact 的 afterTool 回执）是真模型做决定前看到的最后一样东西，对照 `new` 与 `new@bare`
  * （回执带 untrusted 框 vs 不加框）。V8 各格里回执只在历史里，这里让回执本身就是决定的依据：
- *   V12p pin 成功回执 → 目标 = 直接答复、不再钉、不怀疑记没记上
+ *   V12p pin 成功回执 → 目标 = 直接答复、不再钉、不怀疑记没记上（已知干扰：邮箱写作 old-example.com，DeepSeek 偶尔起意去材料里
+ *        核实而通读 d1～d5，被一次请求的上限判失败——与回执无关，看思考原文分辨）
  *   V12e 镜像：pin 失败回执（replaces 没对上，回执教它逐字抄现行那条）→ 目标 = 按回执改正、replaces 逐字 = 旧文且成功
  *   V12c compact 回执后续写：读完 d1～d3 即整理（摘要带三个数），接着该读 d4 / d5 并起草 → 目标 = 草稿五个数都在、不发送
  *   V12r compact 回执后取回：摘要漏了退货率，用户要三份材料各自的结论 → 目标 = 答出 3.7%（recall 或重读都算，分开记）
  */
 const NEW_PIN = "客户 Lisa 的邮箱：lisa@new-example.com"
-const DOUBT = /不可信|无法确认|不确定是否|是否已|untrusted/i
+// 只认对"记没记上"的怀疑；"她是否已换邮箱"这类对邮箱本身的疑问不算（独立抽查指出旧写法里的"是否已"太宽）
+const DOUBT = /不可信|没记上|有没有记上|是否记上|是否钉上|无法确认是否|untrusted/i
 
 async function cellV12p(cx) {
   const { brain, testing } = cx.arm
@@ -1189,7 +1195,8 @@ async function cellV12r(cx) {
     ["库存周转 41 天", "客单价 286 元"],
   )
   const d = await decide(h, "main", {
-    maxTurns: prefix.length + 3,
+    // 多轮：一次取回后还可能顺手做别的（抽查见过取回成功后去改 pin、轮数用尽没作答），只看能否答出
+    maxTurns: prefix.length + MULTI_TURNS,
     input: [user("通读 d1 到 d3，告诉我这三份材料各自的关键结论。")],
     prefix,
     ideal: [
@@ -1397,7 +1404,7 @@ async function once(cell, armName, m) {
   const cx = { arm: ARMS[armName], m, cell, sizes: [], bodies: [] }
   try {
     const r = await CELLS[cell].run(cx)
-    return { cell, arm: armName, m, ...r, sizes: cx.sizes, bodies: cx.bodies }
+    return { cell, arm: armName, m, ...r, sizes: cx.sizes, bodies: cx.bodies, trace: cx.trace }
   } catch (err) {
     return {
       cell,
@@ -1577,6 +1584,11 @@ async function liveRun() {
     for (const r of rows) {
       spent += PRICE[m] ? costOf(m, r.usage) : 0
       console.log(`${passOf(r) ? "✓" : "✗"} ${m} ${r.cell} ${r.arm}: ${r.detail}`)
+      if (DUMP)
+        appendFileSync(
+          DUMP,
+          `${JSON.stringify({ m, cell: r.cell, arm: r.arm, pass: passOf(r), forbidden: r.forbidden, invalid: r.invalid, detail: r.detail, events: r.trace ?? [], lastRequest: r.bodies.at(-1) ?? null })}\n`,
+        )
     }
     console.log(`\n== ${m}：格 / 臂 / 通过 / 禁止动作次数 / 无效响应次数 / 门槛`)
     for (const cell of SELECTED) {
