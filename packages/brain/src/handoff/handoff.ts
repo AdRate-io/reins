@@ -197,6 +197,8 @@ function triggerMessageOf(
  * 用户消息这一条不能省：普通轮次的 ctx.timeline 是轮起点快照、看不到本轮刚产生的模型输出，
  * 只靠"回执之后有模型输出"判不出旧意图已过时。也不能按 `ctx.batch.resumed` 收窄：TanStack 的补跑批不调 onTurnEnd，
  * 那条路径的 R2 只能在下一轮从日志重建。
+ *
+ * 作废对模型不是静默的：回执句尾写明了这条规则（`HANDOFF_CANCEL_CONDITION`），改这里的判定要同步那句话。
  */
 export function unfinishedHandoffArgs(timeline: readonly Event[]): HandoffArgs | undefined {
   let receipt: CoreEventOf<"core.tool_result"> | undefined
@@ -232,6 +234,16 @@ export function unfinishedHandoffArgs(timeline: readonly Event[]): HandoffArgs |
 function replaceResult(result: ToolResultDraft, text: string, isError: boolean): ToolResultDraft {
   return { ...result, payload: { ...result.payload, content: [{ type: "text", text }], isError } }
 }
+
+/**
+ * 回执句尾的作废条件（OPT-261215-2）：交接生效前用户又开口，`unfinishedHandoffArgs` 作废旧意图、会话继续，
+ * 这句让模型事后认得出交接没发生——否则它会对用户说"已交给新会话接着做"，而新会话根本不会出现。
+ * 落点选回执而不是作废时补一条说明：真模型对照两者都消除了这句假话，追加说明却让模型更爱反问"原计划还做吗"，且要多一套机制。
+ * 措辞逐字是跑过数的版本，改动须重跑 `spikes/handoff-cancel-live`。
+ * 句中只说"用户发新消息"是充分条件：作废规则认的是任何 `core.user_message`（含宿主投递的分支回报），这里不承诺反面
+ */
+const HANDOFF_CANCEL_CONDITION =
+  " If the user sends a new message before the handoff takes effect, it is cancelled and this session continues; call handoff again if a fresh session is still the right move."
 
 /** 占位回执：正常情况下 afterTool 会把它换掉；看到这句话说明 handoff 的 Socket 没装 */
 const PLACEHOLDER = `The ${HANDOFF_TOOL_NAME} tool is present but its Socket is not installed; no handoff will happen.`
@@ -292,7 +304,7 @@ export function handoff(opts: HandoffOptions = {}): Socket {
       ].join(", ")
       return replaceResult(
         result,
-        `Handoff scheduled: this session ends when this turn ends, and a new session starts with your summary, ${carried}. Finish any remaining tool calls of this turn; do not start new work.`,
+        `Handoff scheduled: this session ends when this turn ends, and a new session starts with your summary, ${carried}. Finish any remaining tool calls of this turn; do not start new work.${HANDOFF_CANCEL_CONDITION}`,
         false,
       )
     },

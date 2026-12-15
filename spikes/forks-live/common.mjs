@@ -1,6 +1,7 @@
 /**
  * forks-live 与 sessions-live 共用的驱动件（2026-12-08）：模型配置、干跑降级层、并发池、用量与花费、取文本的小工具。
- * 模型：DeepSeek `deepseek-flash` 直连 Chat 线；`claude-sonnet-5-5` 经 CF 网关 Anthropic 线（中转站这把 key 没有 sonnet）。
+ * 模型：DeepSeek `deepseek-flash` 直连 Chat 线；`claude-sonnet-5-5` 经 CF 网关 Anthropic 线（cf-sonnet）或经 Boss 的中转站（relay-sonnet，
+ * 2026-12-16 起这把 key 有 sonnet 5.5；中转 12-15 体检见 trust-channel-verify）。
  * 密钥从仓库根 `.env.local` 读（经 scripts/local-env.mjs）。依赖各包 dist：先在仓库根 `pnpm build`。
  */
 import { estimateTextTokens } from "../../packages/core/dist/index.js"
@@ -37,9 +38,22 @@ export const MODELS = {
       headers: { "cf-aig-authorization": `Bearer ${DRY ? "dry" : need("CF_AIG_TOKEN")}` },
       requestOptions: { max_tokens: 4096 },
     }),
+  "relay-sonnet": () =>
+    anthropicMessages("claude-sonnet-5-5", {
+      // provider 记 anthropic：中途 system 等按官方算（中转体检确认原样透传）；延迟加载缺省开要官方地址，这里不开
+      provider: "anthropic",
+      baseUrl: `${DRY ? "https://dry.invalid" : need("RELAY_BASE_URL").replace(/\/+$/, "")}/v1`,
+      apiKey: DRY ? "dry" : need("RELAY_CLAUDE_API_KEY"),
+      auth: "x-api-key",
+      requestOptions: { max_tokens: 4096 },
+    }),
 }
 /** 价目（每百万 token 美元，lowering-fetch 内置表口径）：只用于报告；缓存读按输入全价计，是上限 */
-export const PRICE = { deepseek: { input: 0.3, output: 1.2 }, "cf-sonnet": { input: 2, output: 10 } }
+export const PRICE = {
+  deepseek: { input: 0.3, output: 1.2 },
+  "cf-sonnet": { input: 2, output: 10 },
+  "relay-sonnet": { input: 2, output: 10 },
+}
 
 /**
  * 干跑降级层：能力位与 toRequest 取真的（请求体与线上一致），stream 按 `script(input, i)` 吐草稿。

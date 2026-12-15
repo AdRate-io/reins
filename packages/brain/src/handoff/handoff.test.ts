@@ -152,6 +152,11 @@ describe("handoff × runLoop", () => {
     expect(textOf(receipt)).toContain(
       "3 next steps, any pinned notes still in effect at the end of this turn, the message to act on",
     )
+    // 作废条件（OPT-261215-2）：逐字是真模型跑过数的版本，改动须重跑 spikes/handoff-cancel-live；
+    // 它说的规则由下方"审批同轮"两条用例锁住兑现（停止后开口、批准时顺带开口都不交接）
+    const tail =
+      "do not start new work. If the user sends a new message before the handoff takes effect, it is cancelled and this session continues; call handoff again if a fresh session is still the right move."
+    expect(textOf(receipt).slice(-tail.length)).toBe(tail)
 
     const ho = old.at(-2) as Handoff
     expect(ho.actor).toBe("model")
@@ -557,6 +562,43 @@ describe("handoff × 审批同轮（R2）", () => {
     const third = await drain(runLoop({ ...cfg, sockets: [handoff()], input: "算了，换个事" }))
     expect(third.result.status).toBe("done")
     expect(types(await all(log))).not.toContain("handoff")
+  })
+
+  it("批准挂起调用时顺带发新消息：补齐结果后不交接、接着问模型（回执里写的作废条件要兑现）", async () => {
+    const deploy = defineTool<{ env: string }>({
+      name: "deploy",
+      description: "上线",
+      inputSchema: { type: "object" },
+      needsApproval: true,
+      execute: ({ env }) => `已上线 ${env}`,
+    })
+    const log = new InMemoryEventLog()
+    const handoffs: [string, string][] = []
+    const lowering = new ScriptedLowering([
+      { drafts: [doHandoff("h1", ARGS), callTool("c2", "deploy", { env: "prod" })] },
+      { drafts: [say("已上线，顺便看了下日志")] },
+    ])
+    const cfg = config(lowering, log, {
+      tools: [addTool, deploy],
+      onHandoff: (a, b) => void handoffs.push([a, b]),
+    })
+    const first = await drain(runLoop(cfg))
+    expect(first.result.status).toBe("paused")
+    if (first.result.status !== "paused") return
+    const second = await drain(
+      runLoop({
+        ...cfg,
+        sockets: [handoff()],
+        input: "可以上线。顺便看下错误日志",
+        resume: first.result.state,
+        decisions: [{ toolCallId: "c2", approved: true, by: "boss" }],
+      }),
+    )
+    expect(second.result.status).toBe("done")
+    expect(handoffs).toEqual([])
+    expect(types(await all(log))).not.toContain("handoff")
+    // 补齐 deploy 之后模型被问到了：会话在原地继续
+    expect(lowering.requests).toHaveLength(2)
   })
 
   it("已交接过、或回执之后模型又开了新一轮：不重建意图", async () => {
