@@ -143,7 +143,7 @@ function keepLatest<T extends { seq: number }>(
  *
  * 工具结果清单只覆盖 tool_result；用户贴的截图、视频、音频一旦随旧轮被折叠，模型既看不到、也不知道它还在——
  * 违反"会消失就要拿得回"。这里把带媒体片段的被折叠 user_message 按 seq 列出，取回仍由脑子的 recall 做。
- * 只列带媒体的：纯文本用户消息的要点由摘要承载（兜底摘要另有原话开头），全列只会让清单变长。
+ * 只列带媒体的：纯文本用户消息的要点由摘要承载（兜底摘要不摘正文、另列全部被裁用户消息的 seq），全列只会让清单变长。
  */
 export interface FoldedUserMedia {
   /** user_message 事件的 seq —— 模型取回时报这个号 */

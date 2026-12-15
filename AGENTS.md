@@ -288,6 +288,7 @@ pnpm changeset    # 改公开行为就加一条；发布前 pnpm changeset versi
 - **续跑补齐 pending、回填补齐最后结果之后还会调一次 `onTurnEnd`**，handoff 意图从日志重建。
 - **Socket 钩子抛错不冒出生成器**（beforeTool 按 block、afterTool 换文案、其余经 `fail()`）；Socket 暂停的 `code` 只是标注，写错也不改变结局。
 - **投影输出顺序刻意与 seq 不一致**；`resolveSocketContributions` 依次 await 不并发（同名先到者赢）。
+- **阈值兜底摘要不摘被裁消息正文；并入模型写的旧摘要时整条 trust 降为 model**（actor 仍是 system）。
 - **`validateResume` 漏传 `model` 或基础工具表时退回 configHash 整体比对**（更严）；工具摘要别传 beforeModel 改过的本轮工具表。
 - **`toolSpecOf` 刻意单参**；**user_message 的 actor 不等于用户本人**，降级层与脑子模块要区分只看 `provenance.source`。
 - "结果未知"时间缀、起步解析与中止赛跑、asTool 移除前老日志的读法：见 core 盘点「维护警示」。

@@ -14,10 +14,11 @@
  * 3. seq 封闭：保留部分所有事件的 seq 都大于被裁部分的最大 seq，这样新 compaction 的 coversSeq
  *    是一个干净的区间，不会误伤保留的事件（折叠可能把旧 compaction 挪到前面，顺序与 seq 不一致）。
  *
- * 被裁掉的旧 compaction 摘要会原文并入新摘要，模型写过的整理不丢。
+ * 被裁掉的旧 compaction 摘要会原文并入新摘要，模型写过的整理不丢；新摘要的 trust 取并入者里最弱的一档
+ * （`thresholdTrustOf`），不把模型写的摘要抬成 system。被裁掉的消息正文一律不摘进摘要（OPT-261214-2 普查第 3 条）。
  */
-import type { ContentPart, Event } from "../events/base.js"
-import type { CoreEvent, CoreEventOf } from "../events/core.js"
+import type { Event, Trust } from "../events/base.js"
+import type { CoreEvent } from "../events/core.js"
 import { createCoreEvent } from "../events/create.js"
 import { estimateBudgetOf, estimateTotal } from "./estimate.js"
 import { isCompaction, isPinNote, supersededIds } from "./fold.js"
@@ -58,7 +59,10 @@ export type ThresholdSummarizer = (removed: readonly Event[], ctx: ProjectionCon
 export interface BudgetTruncateOptions {
   /** 与折叠策略一致：kind=pin 的 system_note 自动幸存；默认 true */
   autoKeepPinNotes?: boolean
-  /** 生成兜底摘要的文本；默认给模型一段英文的机械描述 */
+  /**
+   * 生成兜底摘要的文本；默认给模型一段英文的机械描述。不论用哪个函数，新摘要的 trust 都取被并入旧摘要里最弱的一档
+   * （`thresholdTrustOf`）；自定义函数别把被裁掉消息的正文摘进来——摘要不包 untrusted 标记，摘进来就是提权
+   */
   summarize?: ThresholdSummarizer
   /**
    * 回落线：一旦触发，裁到真实上下文 ≤ contextLimit × cutToRatio。取 (0, 1]，缺省 0.6；
@@ -70,33 +74,13 @@ export interface BudgetTruncateOptions {
 /** 兜底裁剪的缺省回落线（占 contextLimit 的比例） */
 export const DEFAULT_CUT_TO_RATIO = 0.6
 
-/** 单个片段在摘录里的写法：非文本按类型写占位 */
-function partExcerpt(p: ContentPart): string {
-  switch (p.type) {
-    case "text":
-      return p.text
-    case "image":
-    case "video":
-    case "audio":
-      return `[${p.type}]`
-    case "tool_reference":
-      return `[tool ${p.name}]`
-    default: {
-      const _exhaustive: never = p
-      return _exhaustive
-    }
-  }
-}
-
-/** 摘录文本片段，供机械摘要引用用户原话 */
-function excerpt(parts: CoreEventOf<"core.user_message">["payload"]["content"], max = 120): string {
-  const text = parts.map(partExcerpt).join(" ").replace(/\s+/g, " ").trim()
-  return text.length > max ? `${text.slice(0, max)}…` : text
-}
-
 /**
- * 默认兜底摘要：没有模型参与，只能机械描述 —— 说明发生了什么、被裁掉多少、并入旧摘要、引用用户原话开头。
+ * 默认兜底摘要：没有模型参与，只能机械描述 —— 说明发生了什么、被裁掉多少、并入旧摘要、列出被裁掉的消息在哪（seq）。
  * 给模型看的默认文案用英文；宿主可整体替换。
+ *
+ * 不摘录被裁掉的消息正文（2026-12-15，OPT-261214-2 普查第 3 条）：摘要是 actor system 的 compaction，降级时不包
+ * untrusted 标记，摘进来的分支回复（untrusted）、模型或宿主代写的 user_message 就被抬成了框架的话。原话仍在日志里，
+ * 按 seq 列出，装了 compact 的模型可用 recall 逐字取回（取回的走 tool_result、缺省 untrusted）。
  */
 export const defaultThresholdSummary: ThresholdSummarizer = (removed, ctx) => {
   const prior = removed.filter(isCompaction)
@@ -123,22 +107,37 @@ export const defaultThresholdSummary: ThresholdSummarizer = (removed, ctx) => {
     lines.push("Earlier summaries (preserved verbatim):")
     for (const c of prior) lines.push(`- ${c.payload.summary}`)
   }
-  const users = fresh.filter((e): e is CoreEventOf<"core.user_message"> => e.type === "core.user_message")
+  const users = fresh.filter((e) => e.type === "core.user_message")
   if (users.length > 0) {
-    lines.push("User messages that were removed (openings only):")
-    for (const u of users) lines.push(`- ${excerpt(u.payload.content)}`)
+    lines.push(
+      `User messages that were removed (still in the session log, by seq): ${users.map((u) => u.seq).join(", ")}.`,
+    )
   }
   // E3c：列出被裁掉的工具结果，模型才知道有什么还能拿回来（取回工具由脑子提供，core 只报 seq）
   const manifest = renderFoldedToolResults(foldedToolResults(fresh, { lookup: ctx.timeline }), {
     heading: "Tool results that were removed (still in the session log, by seq):",
   })
   if (manifest) lines.push(manifest)
-  // 用户消息里的媒体同理：摘录只写得出 "[image]"，模型要知道它按哪个 seq 还能拿回来
+  // 用户消息里的媒体另列一节：模型要知道哪条消息带图、按哪个 seq 还能拿回来
   const media = renderFoldedUserMedia(foldedUserMedia(fresh), {
     heading: "Images, video or audio in removed user messages (still in the session log, by seq):",
   })
   if (media) lines.push(media)
   return lines.join("\n")
+}
+
+/** 信任由弱到强。兜底摘要的 trust 取 system 与被并入旧摘要里最弱的一档 */
+const TRUST_STRENGTH: Readonly<Record<Trust, number>> = { untrusted: 0, model: 1, principal: 2, system: 3 }
+
+/**
+ * 兜底摘要的 trust：旧摘要原文会被并入（缺省摘要逐字带入，自定义摘要函数也拿得到），所以取 system 与它们里最弱的一档。
+ * compact 模块的摘要是模型写的（actor model、trust model），并入后整条按 model 落——框架的事实陈述随之降一档，
+ * 方向是 fail-closed；只并入框架自己的兜底摘要时仍是 system。拆成"框架事实 / 被并入原文"两条留给可信通道的设计（OPT-261214-2）。
+ */
+function thresholdTrustOf(priorCompactions: readonly Event[]): Trust {
+  let trust: Trust = "system"
+  for (const c of priorCompactions) if (TRUST_STRENGTH[c.trust] < TRUST_STRENGTH[trust]) trust = c.trust
+  return trust
 }
 
 /** 保留部分的第一轮不能含 tool_result（否则 tool_call 被裁成孤儿） */
@@ -230,6 +229,7 @@ function plan(
     sessionId: ctx.sessionId,
     seq: ctx.nextSeq(),
     actor: "system",
+    trust: thresholdTrustOf(priorCompactions),
     at: ctx.now,
     id: ctx.newId(ctx.now),
     payload: {
