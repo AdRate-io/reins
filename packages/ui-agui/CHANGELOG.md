@@ -1,5 +1,27 @@
 # @reinsjs/ui-agui
 
+## 0.11.0
+
+### Minor Changes
+
+- 3e86826: **Breaking:** interrupts no longer have `reason: "subagent"` (sub-agent pause bubbling was removed with `asTool`).
+
+### Patch Changes
+
+- Updated dependencies [3eca307]
+- Updated dependencies [d82399a]
+- Updated dependencies [cd4a54e]
+- Updated dependencies [a24e2d7]
+- Updated dependencies [3e86826]
+- Updated dependencies [3e86826]
+- Updated dependencies [348fb30]
+- Updated dependencies [348fb30]
+- Updated dependencies [3eca307]
+- Updated dependencies [be19570]
+- Updated dependencies [6a29ba5]
+  - @reinsjs/server@0.14.0
+  - @reinsjs/core@0.22.0
+
 ## 0.10.0
 
 ### Minor Changes

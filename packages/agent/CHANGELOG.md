@@ -1,5 +1,35 @@
 # @reinsjs/agent
 
+## 0.12.0
+
+### Minor Changes
+
+- 3eca307: `agent.stop({ sessionId, by })` forwards to `handler.stop`: stop a session from your own code and say who stopped it. The `Agent` type gains this method, so hand-written implementations or mocks of `Agent` need it too.
+- cd4a54e: **Breaking (types only):** re-exports the new `autoTruncates` fields on `TurnContext.budget` and `SocketSetup`, plus `ProjectionStrategy.enforcesTarget` and `chainEnforcesTarget`. Hand-built `TurnContext` / `SocketSetup` objects must add `autoTruncates`. See the `@reinsjs/core` and `@reinsjs/brain` notes.
+- 3e86826: **Breaking:** the synchronous sub-agent `asTool` is removed, together with `AsToolOptions`, `SubagentTask`, `SubagentUsage`, `SubagentOutcome`, `SUBAGENT_TASK_SCHEMA`, `SUBAGENT_TASK_SOURCE`, `SUBAGENT_SUPERSEDED_TEXT`, `defaultChildSessionId`, `usageOf` and `subagentOutcomesOf`. It overlapped with `branches()` and could not be made to hand off mid-call: the parent run waited inside the tool, the user could only interrupt by stopping it, and a stopped expert could not be picked up again.
+
+  Migrate work you hand off to `branches()` from `@reinsjs/brain` (`fork` sends a copy of the current agent, `delegate` sends an agent defined per kind; both asynchronous, each in its own session). For a one-off offline script that just asks an expert and waits, the README ("Delegating work") has a hand-written tool of a dozen lines; unlike `asTool` it does not bubble the expert's approvals to your host (a paused expert comes back to the parent model as an error) and its spend is not added to the parent's budget.
+
+- 6a29ba5: **Breaking:** re-exports follow `@reinsjs/core`'s trust channel (the `markUntrusted` family is gone; `presentParts`, `normalizeTrust` and friends are new). See the core changelog for what the model now sees.
+
+### Patch Changes
+
+- Updated dependencies [3eca307]
+- Updated dependencies [d82399a]
+- Updated dependencies [cd4a54e]
+- Updated dependencies [a24e2d7]
+- Updated dependencies [3e86826]
+- Updated dependencies [3e86826]
+- Updated dependencies [3e86826]
+- Updated dependencies [348fb30]
+- Updated dependencies [348fb30]
+- Updated dependencies [3eca307]
+- Updated dependencies [be19570]
+- Updated dependencies [6a29ba5]
+  - @reinsjs/server@0.14.0
+  - @reinsjs/core@0.22.0
+  - @reinsjs/ui-agui@0.11.0
+
 ## 0.11.0
 
 ### Minor Changes

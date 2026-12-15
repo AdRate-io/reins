@@ -1,5 +1,37 @@
 # @reinsjs/lowering-fetch
 
+## 0.11.0
+
+### Minor Changes
+
+- a24e2d7: **Breaking:** a `system_note` sent in the `system` / `developer` role now carries the same `<system_note kind="…">` tag as one sent in the user position. Before, only the body went out and the kind was lost, so a pin the host wrote was a bare system message the model could not recognise as a pin. The tag is the note's category; the role only says how it travels. It stays when `trustMarkers` is `false` (it is not a trust frame), and landings are still `exact`. Which notes get the system role does not change.
+
+  On upstreams that accept mid-conversation system, everything the host or the framework writes as a system-trusted note (host notes, host pins, tool-list change notes, perception readings, `by: "host"` handoff summaries) gains the tag, and the prompt-cache prefix after the first such note is invalidated once.
+
+- 348fb30: Failed responses now say whether they are worth retrying (`LoweringOutcome.retryable`). `lowering-fetch`: a stream that ends before its finish event and an idle timeout are retryable on all three wire protocols; an error frame is mapped by its protocol error type (Anthropic `overloaded_error`, `rate_limit_error`, `api_error`, `timeout_error` → retryable; `invalid_request_error`, `authentication_error`, `permission_error` and the like → not; OpenAI-style `rate_limit_exceeded`, `server_error` → retryable; `insufficient_quota`, `invalid_api_key`, `context_length_exceeded` and the like → not); content-filter cut-offs and refusals are not retryable; anything else is left for core's fallback. Anthropic `api_error` frames are now retried, which they weren't before. `lowering-pi`: a pi-ai stream that ends before `done` / `error` is retryable, and so are pi-ai's own "stream ended before …" / "stream closed before …" errors (it raises them when the upstream stream ends early); other upstream errors passed through from pi-ai are left for core's fallback.
+
+  `lowering-pi`: a landing note that combines another note with the "moved after the tool results" note now joins them with an ASCII `; `.
+
+- 6a29ba5: **Breaking:** what the model sees now follows the trust channel in `@reinsjs/core` (`presentParts` and friends) on every line.
+
+  - Untrusted and model-written text sit in id-suffixed frames (`<untrusted-XXXXXXXX …>`, `<relayed-XXXXXXXX …>`); a closing tag of the content's own frame is escaped and recorded as lossy (`FRAME_ESCAPED_NOTE`). The bare `</untrusted` is no longer escaped — it cannot close a suffixed frame.
+  - A `system_note` goes out in the system role only when it is system-trusted (and the model takes mid-conversation system, and it is not a directive). Model-written pins and handoff summaries, and the untrusted memory index, now go in the user position inside `<system_note kind="…">`, recorded lossy with `NOT_SYSTEM_TRUSTED_NOTE`.
+  - Tool results are presented where they finally land: text moved next to an Anthropic native `tool_reference`, and Chat's lifted tool images, are framed as user-position content.
+  - Chat: an all-text user message is sent as one string (parts joined with `"\n"`); a user message that is empty after framing is not sent (`dropped`). Responses: when grouping text before images moves a frame's closing tag ahead of an image, the landing is lossy.
+  - `trustMarkers: false` now turns off every trust frame (untrusted, relayed, the user-position `<system_note>`); a note keeps its `<system_note kind>` tag in either role.
+  - lowering-pi: `framedSystemNote` is now core's `systemNoteFrame` re-exported; a user message with nothing left after framing is not sent and is recorded `dropped` (it was recorded `exact` while pi-ai dropped it). lowering-fetch: `ESCAPED_NOTE` is replaced by core's `FRAME_ESCAPED_NOTE`, and `IrItem` changed shape.
+
+### Patch Changes
+
+- Updated dependencies [cd4a54e]
+- Updated dependencies [a24e2d7]
+- Updated dependencies [3e86826]
+- Updated dependencies [348fb30]
+- Updated dependencies [3eca307]
+- Updated dependencies [be19570]
+- Updated dependencies [6a29ba5]
+  - @reinsjs/core@0.22.0
+
 ## 0.10.2
 
 ### Patch Changes

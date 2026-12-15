@@ -1,5 +1,55 @@
 # @reinsjs/core
 
+## 0.22.0
+
+### Minor Changes
+
+- cd4a54e: **Breaking (types only):** brain modules can now tell whether the projection chain really cuts old turns.
+
+  - `ProjectionStrategy.enforcesTarget?: boolean` — a strategy that trims the view back under `contextLimit − reserveTokens` declares it. `budgetTruncate()` sets `true`. If you wrap `budgetTruncate` in a strategy of your own, copy `enforcesTarget: true` onto the wrapper, or brain modules stop telling the model that old turns are cut automatically. Strategies are recognised by this flag only, never by name.
+  - `chainEnforcesTarget(strategies?)` — whether any strategy in a chain declares it (`true` for the default chain, and when `strategies` is omitted).
+  - `ProjectionStats.autoTruncates`, `TurnContext.budget.autoTruncates` and `SocketSetup.autoTruncates` (all required) carry that answer each turn and for the whole run. `targetTokens` is still given when nothing enforces it.
+
+  Code that builds a `TurnContext` or `SocketSetup` by hand (test fixtures, custom loops) must add `autoTruncates`; the compiler will point at each place. Nothing changes for hosts on the default projection chain.
+
+- a24e2d7: **Breaking:** the `system_note` kind for something the harness asks the model to do is now `request` (it was `budget`).
+
+  - `SystemNotePayload.kind` is `"perception" | "pin" | "request" | "host"` for new notes. `"budget"` stays in the type only for logs written before this release: those notes are read and sent exactly as logged (`<system_note kind="budget">`), with no migration and no schema version bump.
+  - Host input (`input`, `pullInput`, `handler.submit`) no longer accepts `kind: "budget"`: at the start of a run and in `submit` it throws `RangeError` (`payload.kind must be perception, pin, request or host, got budget`), mid-run it ends the run with `core.error(input)`, as for any other malformed draft. Notes a Socket emits through `ctx.emit` are not checked, as before.
+  - `systemNoteFrame` is now the one way a note's text is tagged in either role — see the `@reinsjs/lowering-fetch` / `@reinsjs/lowering-pi` entries.
+
+  If you wrote `kind: "budget"` notes, write `request` (or `host`). If you recognised compaction requests by `payload.kind === "budget"`, look at `payload.meta.compactRequest` instead. Pause reasons named `budget` (`PauseReason`, `run_paused.reason`, `reins.budget`) are run budgets and do not change.
+
+- 3e86826: **Breaking:** sub-agent pause bubbling is removed with `asTool`. Gone: `subagentPause`, `isSubagentPause`, `SubagentPause`, `SubagentPauseDetail`, `SubagentInterruption` (and `Interruption` kind `"subagent"`), `subagentPauseDetailOf`, `pausedSubagentsOf`, `awaitsExternalAnswer`, `PausedSubagent`, `RunPausedPayload.subagents`, `RunStatus.paused.subagents`, `ToolContext.spend`, `ToolContext.decisions` and `ApprovalDecisionInput.sessionId`. `awaitingOf` no longer takes `interruptions`; `assertDecisionsAwaitApproval` no longer takes `sessionId`.
+
+  A decision that carries a `sessionId` key is now rejected (`RunStateError`, `unknown_tool_call`) instead of being forwarded: read as a decision for this session, it could approve the wrong call.
+
+  Sessions written before this release still read. A pause listing an `awaiting` entry of `kind: "subagent"` is returned as recorded, and the session counts as waiting: `submit` does not wake it; a new message or a stop closes the old call (with the tool gone it lands as "outcome unknown"), and resuming with that pause's old `state` answers `config_mismatch` — so an approval card shown for another call of such a pause cannot be answered either: send a message, and the call asks for approval again with a fresh state. An old `run_paused.subagents` field is ignored — a malformed one no longer makes the whole pause read as `unknown`. A run that reuses the previous pause's state (aborted while starting) no longer carries old sub-agent entries into the new pause.
+
+- 348fb30: Whether a failed model call is worth retrying is now said by the lowering, not guessed from its error text. `LoweringOutcome` gains an optional `retryable` (meaningful only with `stopReason: "error"`): `true` for a transient failure, `false` for a permanent one, left out when the lowering can't tell. `isTransientFailure` decides by it alone when it is present (the outcome form of `ModelCallFailure` carries it); without it the status-code and wording fallback works as before, for third-party lowerings and upstream errors passed through. The rule that a retry never happens once the attempt has written model output still comes first. The fallback no longer recognises reins' own "stream ended before …" wordings — the bundled lowerings report those structurally now; a custom lowering that relied on that exact wording should set `retryable: true`.
+
+  A replayable tool cut off by an abort no longer records `Tool execution failed`. Cut off by a stop (`RunStop`), it records the stop's "interrupted while this call was in progress" text for that stop source, in place; cut off by any other abort (lost lease, disconnect), it records nothing — the call stays pending, the run pauses, and the next run replays it, as for every other call the batch didn't finish. What the tool emitted before throwing is still written.
+
+  `TranscriptRunEnd` for a stopped run carries `stoppedBy` (who stopped it), read the same way as `runStatusOf`.
+
+  The `@reinsjs/core/testing` session-search suite's titles and failure messages are now in English.
+
+- 3eca307: Stops now record who stopped the run. `RunStop` takes `"user"` (default), `"host"` (closing calls left by an interrupted run), `"parent"` (the session that started this one stopped it) or `"cascade"` (stopped together with the session that started it); any other value throws a `RangeError`. A stop writes `stoppedBy` on `core.run_paused`, and `runStatusOf` returns it on stopped pauses — older events without the field read as `"host"` when their note is the host's closing note and `"user"` otherwise. `stopTextsOf` gives the `"parent"` stop its own wording ("the session that started this task stopped it …"); `"cascade"` uses the user-stop wording. New exports: `StopBy`, `STOP_BY`, `stopByOf`, `PARENT_STOPPED_NOT_EXECUTED_TEXT`, `PARENT_STOPPED_IN_PROGRESS_TEXT`.
+- 6a29ba5: **Breaking:** trust channel — every piece of text the model sees is now framed by who wrote it, and the frames are sealed.
+
+  - **Per-part trust.** `TextPart` takes an optional `trust`. An event's `trust` is always the weakest of the writer's trust and its text parts, and parts more trusted than that carry `trust` explicitly (`normalizeTrust`; `createEvent` applies it to `core.user_message` and `core.tool_result`). Code that reads only the event's `trust` therefore always sees the most cautious level. Tool output is capped at the tool's grant once, at the boundary (`settleToolOutput` = `capTrust` + `normalizeTrust`); a part that does not set `trust` inherits the cap, so a `resultTrust: "system"` tool must mark external text `trust: "untrusted"` itself. `toModelOutput` output now goes through the same shape check as `execute` results. Invalid `trust` values on input drafts are rejected; on tool output they turn the result into JSON text like other malformed parts.
+  - **Looks follow trust, through one function** (`presentParts`, `presentNote`, `presentCompaction`, `systemNoteFrame`): principal is unframed; system is `<system_note>` in the user position and unframed in a tool result; model text is in `<relayed-XXXXXXXX source="…">`; untrusted text is in `<untrusted-XXXXXXXX source="…">`. `source` is `tool:<name>` for tool results and `you` for text the model itself wrote that comes back to it (its own pins, including those a handoff carries over, and a handoff summary or trigger message the model wrote) — otherwise the event's `provenance.source`, then its actor (`frameSourceOf`). The 8-hex suffix is derived from the event id (`frameSuffixOf`), so content cannot guess its own closing tag, and the same event renders identically every time. **Every `newId` you pass (`LoopConfig.newId` and friends) must carry unpredictable randomness** in production. Compaction summaries keep their look (only untrusted ones are framed).
+  - **Framework results are system.** Results the loop writes itself (stopped, interrupted, outcome unknown, blocked by a Socket, unknown tool, approval check failed, not available on resume) are `trust: "system"`; `Approval denied: <reason>` is `principal`. Tool names the model supplied are echoed quoted and truncated (`quoteToolName`), so `Unknown tool: nope` is now `Unknown tool: "nope"`. `Invalid arguments` / `Tool execution failed` stay untrusted.
+  - **Handoff reuses the trigger message by reference.** `HandoffIntent.triggerEventId` names the old session's `user_message`; the new session copies its text parts (with their trust) and its actor / trust, under `provenance: { source: "handoff.reused", ref: <original event id> }` (`HANDOFF_REUSED_SOURCE`; it used to be `"handoff"`). The separate source keeps a reused message from being labelled `you`: a branch that hands off reuses the task its main session wrote, which is also `actor: "model"`. Without it the trigger message is the decider's own words — with `by: "host"` that means system trust, so pass the id when you reuse someone else's message.
+  - `core.user_message` / `core.tool_result` are now **v3**: reading v1 / v2 strips any `trust` field left on old text parts. Older instances refuse v3 events (`future_version`), so upgrade every instance that shares a store together.
+  - Removed (no aliases): `markUntrusted`, `markUntrustedText`, `escapeUntrustedText`, `untrustedOpenTag`, `UNTRUSTED_CLOSE_TAG`, `UNTRUSTED_TAG`, `untrustedSourceOf`, `needsUntrustedMark`. New: `TRUST_RANK`, `weakerTrust`, `partTrustOf`, `normalizeTrust`, `capTrust`, `textOfParts`, `settleToolOutput`, `quoteToolName`, `presentParts`, `presentNote`, `presentCompaction`, `systemNoteFrame`, `frameSuffixOf`, `frameSourceOf`, `FRAME_ESCAPED_NOTE`, `NOT_SYSTEM_TRUSTED_NOTE`.
+
+  Every session's prompt-cache prefix is invalidated once after upgrading.
+
+### Patch Changes
+
+- be19570: The fallback summary that `budgetTruncate` writes when it cuts the oldest turns no longer quotes the removed user messages. It used to copy the first 120 characters of each one into a system-trust summary, so a branch reply (untrusted) or a message written for the user by the model or host reached the model as the harness's own words, outside the `<untrusted>` wrapper. It now lists their seqs instead (`User messages that were removed (still in the session log, by seq): …`); the messages stay in the log and `recall` brings them back. Earlier summaries are still carried over verbatim, and the new summary's `trust` is now the weakest among `system` and the summaries it carries — after folding a summary written by the model through `compact`, the new one is recorded with `actor: "system"`, `trust: "model"`. This applies with a custom `summarize` too.
+
 ## 0.21.0
 
 ### Minor Changes

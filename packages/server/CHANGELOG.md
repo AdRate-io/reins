@@ -1,5 +1,32 @@
 # @reinsjs/server
 
+## 0.14.0
+
+### Minor Changes
+
+- 3eca307: In-process stop and a stop hook.
+
+  - `handler.stop({ sessionId, by, principal?, request?, waitUntil? })` stops a session from your own code, with the same handling as an HTTP stop, and says who stopped it (`by`: `"user"`, `"host"`, `"parent"` or `"cascade"`; an HTTP stop is always `"user"`). It returns `{ status: "stopping" | "idle", settled }` — `settled` resolves once the stopped slot (or the slot that closes pending calls) has finished, and never rejects — or `{ status: "busy", reason: "other_instance" | "unavailable" }` when the session is held by another instance or the stop could not be taken. Don't await `settled` inside the stopped session's own `onEvent`. `AgentHandlerWithSubmit` gains this method, so hand-written implementations or mocks of that type need it too.
+  - `onStop({ sessionId, by, status, principal })` is called once for every accepted stop (an HTTP stop after authorization, or `handler.stop()`), whether or not the session was running — use it to stop the branches a session started. It is not awaited; a returned promise goes to `waitUntil`; throwing only warns.
+  - A session that has never run but has unanswered input (a delegated branch whose first run hasn't started) is now recorded as stopped when stopped, so a later retry of its start only records instead of running it. Sessions that already ended (done, error, handoff, a budget pause) are unaffected.
+  - `routeBySession(handlerFor, { maxBodyBytes? })` serves several handlers behind one endpoint (a main agent and agents per kind) by the request's `sessionId`: from the URL for `GET`, from the body for `POST` — read under the same size limit as the handler (`413` past it), since routing runs before authorization.
+  - HTTP stop responses are unchanged. `EventObserverInput.origin` for the slot a `handler.stop()` opens to close pending calls is `"submit"`.
+
+- 3e86826: **Breaking:** `decisions[].sessionId` is no longer supported — a request carrying it answers `400` before `authorizeSession` runs, and nothing is written. Decisions are now rebuilt from the request like `input`: only `toolCallId`, `approved`, `by` and `reason` are kept (other keys are dropped), and a non-string `reason` answers `400`. `authorizeSession` receives the rebuilt decisions.
+
+### Patch Changes
+
+- d82399a: `leasedRunRegistry`: a late lease release from a finished run can no longer delete the lease of the next run on the same session. Previously, if two requests for a session both waited for an earlier release and one of them ran to completion while the other was still acquiring, the finished run's release could land afterwards and remove the lease, and the next heartbeat would abort the running run as `paused(host)`. Lease acquisition and release for a session now go through one queue per instance, and a release that finds a newer run for the session already registered is skipped. Lease storage calls are now bounded by `ttlMs`: a release that hangs is reported through `warn` like other release failures (by then the lease has expired) and later requests for the session go ahead; an acquire that hangs fails that request with an error, as when the store is unavailable, instead of blocking it — and every later request for the session — indefinitely.
+- 348fb30: `routeBySession` forwards the request body's original bytes (an invalid UTF-8 body no longer grows when re-encoded) and drops the old `content-length` / `transfer-encoding` headers. It hands `handlerFor` only a session id that passes the handler's own check (`SESSION_ID_RE`); an empty, non-ASCII or non-string `sessionId` arrives as `undefined`. Ids such as `__proto__` are valid and passed through — look them up in a `Map` or with `Object.hasOwn`.
+- Updated dependencies [cd4a54e]
+- Updated dependencies [a24e2d7]
+- Updated dependencies [3e86826]
+- Updated dependencies [348fb30]
+- Updated dependencies [3eca307]
+- Updated dependencies [be19570]
+- Updated dependencies [6a29ba5]
+  - @reinsjs/core@0.22.0
+
 ## 0.13.1
 
 ### Patch Changes

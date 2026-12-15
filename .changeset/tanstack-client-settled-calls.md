@@ -1,5 +1,0 @@
----
-"@reinsjs/adapter-tanstack-ai": patch
----
-
-Fix tool calls that the client settled through UIMessage parts. When a server tool with `needsApproval` was denied through an `approval-responded` part, or a client tool's result came back as an `output` part, TanStack treated the call as already done and skipped the whole tool phase: the log never got a decision or a result, the next request showed the model a tool call with no result, and the run did not end with `run_ended`. The middleware now takes those tool messages out of the engine's history at the start of the run and hands the denial or the client result back through `resumeToolState`, so the call goes through the tool phase the way a `resume` answer does: a denial is recorded as `Approval denied` (system), a client result as untrusted tool output, and sockets can still block it. A result the client sends for a server tool call, or for a call still waiting for approval, is ignored with a warning, and the call is handled from the log.

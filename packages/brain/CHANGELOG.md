@@ -1,5 +1,72 @@
 # @reinsjs/brain
 
+## 0.16.0
+
+### Minor Changes
+
+- 3eca307: **Breaking rename:** `forks()` is now `branches()`. Now that a branch may be a fresh agent rather than a copy of the model, the names say what things are. Stored values are unchanged (`fork.task`, `fork.message`, `fork.reply`), and `fork_send` calls already in a session's log are still recognised by `branchMessagesOf` and by `branch_send` / `branch_stop` when they look up a branch.
+
+  | before                                                          | now                                                                   |
+  | --------------------------------------------------------------- | --------------------------------------------------------------------- |
+  | `forks({ dispatch })`, socket `forks`, warnings `[reins/forks]` | `branches({ dispatch })`, socket `branches`, `[reins/branches]`       |
+  | `fork_send` tool, `FORK_SEND_TOOL_NAME`                         | `branch_send`, `BRANCH_SEND_TOOL_NAME`                                |
+  | `ForksOptions`, `ForkDispatch`, `ForkDispatch.forkToolCallId`   | `BranchesOptions`, `BranchDispatch`, `BranchDispatch.startToolCallId` |
+  | `forkTaskOf`, `forkMessagesOf`                                  | `branchTaskOf`, `branchMessagesOf`                                    |
+  | `FORK_TASK_SOURCE`, `FORK_MESSAGE_SOURCE`, `FORK_REPLY_SOURCE`  | `BRANCH_TASK_SOURCE`, `BRANCH_MESSAGE_SOURCE`, `BRANCH_REPLY_SOURCE`  |
+
+  Let sessions settle before upgrading: a `fork_send` call still pending when the new version resumes is closed as not executed ("Tool not available on resume").
+
+  New in `branches()`:
+
+  - `kinds` adds a `delegate({ task, to })` tool: hand a task to a fresh agent of one of your kinds (up to 8, each described in one line — what it carries, what it can't see). The branch session starts with the task only (`payload.meta.delegateKind`); `dispatch` gets `agentKind` and `atSeq: 0`, and `branchTaskOf` returns `agentKind`. Branch messages carry `agentKind` too.
+  - `stop` adds a `branch_stop({ branch, note? })` tool: the model stops a branch it started. Your `stop` starts the stop with `by: "parent"` and returns at once (`agentFor(kind).stop(...)` with the server handler); `branches()` waits up to `stopWaitMs` (default 10 s) for `settled` and puts the outcome in the tool result, or says the stop was requested and calls your `afterLate` once the branch settles, where you record the reply without waking the main session.
+  - `branchReplyDraft` words a stop by who did it (`reply.stoppedBy`, now any core `StopBy`): the user (says it did not fail and that the user's intent may have changed; says nothing about resuming), the host (unchanged), the main session (`branch_stop`), or together with the main session (`cascade`: says it did not fail and that `branch_send` resumes it).
+  - `branchApprovalCommentsOf(rows)` and `approvalCommentDraft(branch, comment, { who? })` pass a comment the approver wrote on a branch's approval card to the main session (`source: "fork.approval_comment"`, `trust: "principal"`), saying the branch received it and is handling it.
+  - The README recipe now covers agents per kind sharing one store and slot registry, routing a branch's HTTP requests to its kind (`routeByKind`), `branch_stop`, stopping branches with the main session through the server's `onStop` (`cascadeStop`), and approval comments.
+
+  `memory({ readOnly: true })` makes the whole memory read-only: the tool offers only `view` with its own description and schema, other commands are refused without touching the store, the rules say it is read-only, the tool is replayable, and the missing-`writeIf` warning is not raised.
+
+- 76376de: **Breaking:** `budget()` no longer has a `contextTokens` limit. It could only pause a run, never compact, and resuming did not clear it. To cap how large a request gets, set the model's `contextWindow` lower instead: compaction requests (75% / 80%), auto-folding and `perception()` all follow it. Passing `contextTokens` — or any key other than `totalTokens`, `turns`, `toolCalls`, `wallMs` — to `budget({ limits })` or `perception({ limits })` now throws at construction, and `perception()` now rejects a non-positive limit as `budget()` does. `perception()` never reports `contextTokens` as the tightest limit. A batch finished on resume is checked against all limits (they are all per-run now). `budgetUsedOf()` no longer returns `contextTokens`, and `BudgetDimension` is down to the four per-run limits.
+- 3368f15: `branchReplyDraft`: the reply of a branch the user stopped now says the user stopped it, that it did not fail, and that the user's intent may have changed — so the main session's model confirms what the user wants before redoing or continuing the work, by itself or in another branch (live tests: 20/20 and 10/10 across two model families; without the last sentence one family redid the work itself about a third of the time once more tools were bound). It deliberately says nothing about resuming. `branchReplyOf` adds `stoppedBy` to stopped replies (read from core `run_paused.stoppedBy`); a branch closed by the host (`RunStop("host")`) keeps the old wording. A `BranchReply` you build by hand with `stopped: true` and no `stoppedBy` is treated as a user stop and gets the new wording; pass `stoppedBy: "host"` for the old one.
+- 348fb30: A branch that hit a per-run limit is reported to the main session as exactly that: the limit caps each run, the branch did not fail, `branch_send` continues it with a fresh run budget, which time this is on the task, and — if the model continues it — that it should cc the user (an FYI, not a request for approval). `BranchReply` for such a pause carries `budgetPauses` (how many per-run-limit pauses since the branch's task, this one included). Other pause codes keep the short `paused (<reason>)` notice. To have a person decide instead, hold back replies with `code === BUDGET_PAUSE_CODE` in your delivery hook.
+
+  `approval()`'s standing rules no longer say "Do not repeat the call while it is waiting" (the run pauses while a call waits, so the model is never asked then), and `ttlMs` no longer appends an expiry rule: `APPROVAL_EXPIRY_RULE` is removed. The expired-approval result still tells the model it may call again. The system prompt of every agent with `approval()` changes; a resume checked against the whole config hash (not the narrower model and pending-tool digests) reports a config drift once.
+
+  A rule that throws is denied with `policy <id> threw while being evaluated and is treated as a denial` — the exception message no longer reaches the model (it still goes to `onError` / the warning).
+
+  `renderTranscript` says who stopped a run (`run stopped by the user`, `… by the parent session`, `… together with the parent session`, `… (closing calls left by an interrupted run)`); `session_search` answers a malformed page from your source with `SEARCH_MALFORMED_TEXT` instead of "try again later"; a pin carried across a handoff keeps its `trust`. New export `compactRules({ force, recall })` gives the default compact rules for a given setup (`COMPACT_RULES` is the default combination; the text is unchanged).
+
+- cd4a54e: **Breaking:** when the projection chain has no threshold fallback (a custom `projection.strategies` without `budgetTruncate`), `perception()`, `compact()`'s compaction requests and its default rules no longer tell the model that the harness cuts the oldest turns mechanically. They only drop that claim; nothing new is said in its place. With the default chain every word the model sees is unchanged.
+
+  - `PerceptionReading.autoFoldAt` and `CompactRequestInfo.autoFoldAt` are now optional and only present when the chain has a fallback. A custom `render` that interpolates `${info.autoFoldAt}` straight into a template would print `undefined`; handle the missing case.
+  - `compactRules()` takes `autoTruncates` (default `true`); `false` drops the last rule line and the tail of the request line. New constant `COMPACT_REQUEST_RULE_NO_FALLBACK`.
+  - Custom `compact({ rules })`, `force.render` and `perception({ render })` are not rewritten; keep them consistent with your chain yourself.
+
+  Resuming a paused run is not affected: resume checks compare the model and the pending calls' tools, not the system prompt. Only paused states from releases before those checks compare the whole config and would see the shorter rules as drift.
+
+- a24e2d7: `compact()`'s request to compact at 75% / 80% of the context window is now a `system_note` of kind `request` (it was `budget`); the model sees `<system_note kind="request">`. `isCompactRequest` still recognises requests by `meta.compactRequest`, so requests in older logs keep counting.
+- 3e86826: **Breaking:** `BranchReply.subagents` is removed (sub-agent pauses no longer exist in core).
+- 6a29ba5: **Breaking:** branch messages are split by author (wording unchanged, square brackets dropped).
+
+  - A branch reply is now up to three parts: the framework notice (`trust: "system"`, e.g. `Reply from branch "<id>":`), the branch's own words (the event's trust, untrusted), and a truncation note (system). A reply without branch words is a system event. To recognise branch replies, match `provenance.source === "fork.reply"`, not `trust === "untrusted"`.
+  - Branch tasks (`fork`, `delegate`) and `branch_send` messages are two parts: the opening line (`trust: "system"`) and the model's text; the event's trust is `model`, so the branch sees them in a relayed frame. Logs written before this release still match for retries and collisions. `BranchDispatch.draft` for `branch_send` changes shape accordingly.
+  - `fork`, `delegate`, `branch_send` and `branch_stop` declare `resultTrust: "system"`; `branch_stop` puts the branch's last words in a separate untrusted part.
+  - `recall` and `session_recall` headers name who wrote a recalled user message (e.g. `host("fork.reply")`) instead of calling every one a user message.
+  - Tool names, tool call ids and branch / session ids echoed in framework text are JSON-quoted (`haltedText`, approval denials).
+  - `lastVisibleUserMessage` returns `{ eventId, text }`; `handoff()` passes the id as `triggerEventId`, so a reused trigger message keeps its author and per-part trust.
+
+### Patch Changes
+
+- 40dad54: The `handoff` receipt now ends with when the handoff is cancelled: "If the user sends a new message before the handoff takes effect, it is cancelled and this session continues; call handoff again if a fresh session is still the right move." The rule itself is unchanged (a user message after the receipt has always cancelled a handoff that had not happened yet, e.g. after a stop or when the user speaks while approving another call in the same batch), but the model was never told. Without it, the model often told the user that a new session would carry on with the work, when no new session was coming.
+- Updated dependencies [cd4a54e]
+- Updated dependencies [a24e2d7]
+- Updated dependencies [3e86826]
+- Updated dependencies [348fb30]
+- Updated dependencies [3eca307]
+- Updated dependencies [be19570]
+- Updated dependencies [6a29ba5]
+  - @reinsjs/core@0.22.0
+
 ## 0.15.0
 
 ### Minor Changes

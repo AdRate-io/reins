@@ -1,5 +1,28 @@
 # @reinsjs/adapter-tanstack-ai
 
+## 0.7.0
+
+### Minor Changes
+
+- 6a29ba5: **Breaking:** message conversion follows the trust channel in `@reinsjs/core` (same looks as the lowerings); `framedSystemNote` is core's `systemNoteFrame` re-exported; `toTanstackContent` joins text parts with `"\n"` (was `"\n\n"`).
+
+  Tool results now have two exits: tool output goes through core `settleToolOutput` (including `toModelOutput` output), and everything the adapter writes itself is framework text with system trust. Approval denials match `runLoop` exactly — `Approval denied` (system) or `Approval denied: <reason>` (principal), no longer prefixed with `Tool call blocked:`. A refusal of edited arguments keeps the client-supplied raw arguments in a separate untrusted part. A tool the engine does not know lands as `Unknown tool: "<name>"`. `ReinsMiddlewareOptions.newId` must carry unpredictable randomness in production.
+
+### Patch Changes
+
+- cd4a54e: Passes `projection.strategies` to socket setup and `autoTruncates` to each turn, so brain modules only promise automatic cutting when your chain has a fallback (see the `@reinsjs/core` and `@reinsjs/brain` notes).
+- 3e86826: Follows the removal of sub-agent pauses in core: the branch that reported a `subagentPause` from a tool as an error and the `ctx.spend` hook are gone.
+- b749bb3: Fix tool calls that the client settled through UIMessage parts. When a server tool with `needsApproval` was denied through an `approval-responded` part, or a client tool's result came back as an `output` part, TanStack treated the call as already done and skipped the whole tool phase: the log never got a decision or a result, the next request showed the model a tool call with no result, and the run did not end with `run_ended`. The middleware now takes those tool messages out of the engine's history at the start of the run and hands the denial or the client result back through `resumeToolState`, so the call goes through the tool phase the way a `resume` answer does: a denial is recorded as `Approval denied` (system), a client result as untrusted tool output, and sockets can still block it. A result the client sends for a server tool call, or for a call still waiting for approval, is ignored with a warning, and the call is handled from the log.
+- 348fb30: A replayable tool cut off by a stop now records the stop's "interrupted while this call was in progress" text instead of `Tool execution failed`, matching `runLoop`. A landing note that combines another note with the "moved after the tool results" note now joins them with an ASCII `; `.
+- Updated dependencies [cd4a54e]
+- Updated dependencies [a24e2d7]
+- Updated dependencies [3e86826]
+- Updated dependencies [348fb30]
+- Updated dependencies [3eca307]
+- Updated dependencies [be19570]
+- Updated dependencies [6a29ba5]
+  - @reinsjs/core@0.22.0
+
 ## 0.6.3
 
 ### Patch Changes
