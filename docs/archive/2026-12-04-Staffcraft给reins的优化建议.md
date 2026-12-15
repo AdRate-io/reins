@@ -209,7 +209,7 @@
 
 ## reins 主动告知：下一版的五件破坏性改动（2026-12-15，第四、五件 12-16 补；已实施、待发布）
 
-> 下一版还会再收几项改动，发布时间待定，发布时补上版本号。你们还没接 reins，提前告知是为了接入时直接按新名字、新接法写。
+> 下一版的改动已收齐（2026-12-16），发布时补上版本号。你们还没接 reins，提前告知是为了接入时直接按新名字、新接法写。
 
 **1. `forks()` 改名 `branches()`。** 分支现在既可以是带着此刻认知的分身，也可以是按类定义的全新 agent，名字按含义改了：`forks({ dispatch })` → `branches({ dispatch })`，`fork_send` → `branch_send`，`ForkDispatch.forkToolCallId` → `BranchDispatch.startToolCallId`，`forkTaskOf` / `forkMessagesOf` → `branchTaskOf` / `branchMessagesOf`，`FORK_*_SOURCE` → `BRANCH_*_SOURCE`（存进日志的值不变，老会话里的 `fork_send` 照样认得）。升级前让会话停稳：新版本续跑时还挂着的 `fork_send` 调用会以"没执行"收尾。同版新增：`kinds` 给出 `delegate({ task, to })`（派一个只看到任务的全新 agent，`dispatch` 拿到 `agentKind`），`stop` 给出 `branch_stop`（主会话停自己开的分支），停止记录"谁停的"（`stoppedBy`），用户停的分支回报会写明"不是故障、用户意图可能变了"。整套接法见 brain README "Branches"。
 

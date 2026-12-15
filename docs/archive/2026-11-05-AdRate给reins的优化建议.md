@@ -1681,7 +1681,7 @@ reins 全家升到 v0.28.0（core 0.21.0 / brain 0.15.0 / store-pg 0.7.0 / agent
 
 # 下一版升级须知（2026-12-15，reins 主动告知；已实施、待发布）
 
-> 下一版还会再收几项改动（handoff 作废后的感知等；可信通道已收进本节），发布时间待定；做完会补进这一节，发布时补上版本号。下面按 AdRate 源码（2026-12-15）逐条对过：接法是 `createAgent` + handler + `pgStores`，装了 `approval()`（带 `ttlMs`）、`compact` / `memory` / `perception` / `pins` / `sessions` / `skills` / `spill` / `clock` / `lazyTools`，没装 `budget()`、`branches()`，不用 `asTool`。
+> 下一版的改动已收齐（2026-12-16），发布时补上版本号。下面按 AdRate 源码（2026-12-15）逐条对过：接法是 `createAgent` + handler + `pgStores`，装了 `approval()`（带 `ttlMs`）、`compact` / `memory` / `perception` / `pins` / `sessions` / `skills` / `spill` / `clock` / `lazyTools`，没装 `budget()`、`branches()`，不用 `asTool`。
 
 ## 会影响你们的
 
@@ -1708,7 +1708,7 @@ reins 全家升到 v0.28.0（core 0.21.0 / brain 0.15.0 / store-pg 0.7.0 / agent
 
 ## 不影响你们的（备查）
 
-`forks()` 改名 `branches()`、移除同步子代理 `asTool`、`routeBySession`、TanStack 适配器的改动。
+`forks()` 改名 `branches()`、移除同步子代理 `asTool`、`routeBySession`、TanStack 适配器的改动、`handoff()` 回执写明交接被用户新消息取消的条件（你们没装 handoff）。
 
 - **没有阈值兜底的投影链不再对模型承诺"会机械裁剪"**（2026-12-16 补，core / brain 类型上是 Breaking）：`TurnContext.budget` 与 `SocketSetup` 多一个必填 `autoTruncates`。你们用缺省投影链，模型看到的文字逐字不变；测试里手搓的 `turnContext()` 与 eval 的 `SocketSetup` 都经 `as unknown as` 强转、也不喂给 perception / compact，不用改（2026-12-16 对过源码）。
 
