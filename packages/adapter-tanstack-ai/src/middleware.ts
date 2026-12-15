@@ -117,6 +117,7 @@ import {
   toModelMessages,
   trailingUserMessages,
 } from "./messages.js"
+import { isRecord } from "./schema.js"
 import { isNativeToolView, type ToolBridge, toTanstackTool, viewOfTanstackTool } from "./tools.js"
 
 /** TanStack 原生审批（工具静态 needsApproval）在日志里的策略标识 */
@@ -362,6 +363,48 @@ function nativeResolutionsOf(config: ChatMiddlewareConfig): Map<string, NativeRe
 }
 
 /**
+ * 客户端历史替日志里仍 pending 的调用带来的结果消息（BUG-261215-1）。
+ *
+ * 引擎在构造时把 UIMessage 的 tool-call 部件翻成 `role: "tool"` 消息：带 `output` 的落客户端结果，`approval-responded`
+ * 且拒绝的落一条 `{"approved":false,"message":"User denied this action"}`（0.53.0 `activities/chat/messages.js`）。
+ * 引擎见到这类消息就把调用当已完成（`getPendingToolCallsFromMessages`），整个工具阶段跳过——beforeTools 边界、
+ * onBeforeToolCall / onAfterToolCall / onToolPhaseComplete 一个都不调：日志里的调用永远等不到结果，下一轮送给模型的
+ * 历史是"有调用、没结果"。批准消息带 `pendingExecution: true`，引擎本来就不当完成，不在此列。
+ *
+ * 这里只把这些消息从引擎的 messages 里摘出来、按调用 id 收起客户端原件（解析口径与引擎 `collectClientState` 相同），
+ * 收不收、怎么交还给引擎由调用方按日志判定
+ */
+function takeClientSettled(
+  messages: ChatMiddlewareConfig["messages"],
+  pendingIds: ReadonlySet<string>,
+): { messages: ChatMiddlewareConfig["messages"]; settled: Map<string, unknown> } {
+  const settled = new Map<string, unknown>()
+  const kept = messages.filter((m) => {
+    if (m.role !== "tool" || !m.toolCallId || !pendingIds.has(m.toolCallId)) return true
+    const output = clientOutputOf(m.content)
+    if (isRecord(output) && output.pendingExecution === true) return true
+    settled.set(m.toolCallId, output)
+    return false
+  })
+  return { messages: settled.size === 0 ? messages : kept, settled }
+}
+
+/** 引擎 `collectClientState` 同一口径：片段数组原样，字符串先试 JSON、不是 JSON 就原文 */
+function clientOutputOf(content: unknown): unknown {
+  if (Array.isArray(content) || typeof content !== "string") return content
+  try {
+    return JSON.parse(content) as unknown
+  } catch {
+    return content
+  }
+}
+
+/** 引擎为 `approval-responded` 拒绝合成的那条结果（`approved: false` 且不带 `pendingExecution`） */
+function isEngineDenial(output: unknown): boolean {
+  return isRecord(output) && output.approved === false && output.pendingExecution === undefined
+}
+
+/**
  * 引擎的"已取消"集合原件。公开类型是 ReadonlySet，0.53.0 实际交的是引擎自己的可变 Set（`buildMiddlewareConfig`），
  * 不是 Set 就当拿不到（客户端调用的拦截随之落到 toolPhaseComplete 的如实记录 + core.error）
  */
@@ -531,7 +574,10 @@ export function reinsMiddleware(options: ReinsMiddlewareOptions): ReinsChatMiddl
       ?.definitions.get(REINS_APPROVAL_INTERRUPT_ID) === reinsApprovalInterrupt
 
   // ---- init：读日志、并入静态贡献、导入新输入 ----
-  const initRun = async (ctx: ChatMiddlewareContext, config: ChatMiddlewareConfig): Promise<RunState> => {
+  const initRun = async (
+    ctx: ChatMiddlewareContext,
+    config: ChatMiddlewareConfig,
+  ): Promise<{ s: RunState; timeline: readonly Event[] }> => {
     const model: ModelRef = { provider: ctx.provider, id: ctx.model }
     const capabilities = defaultCapabilities(options.capabilities)
     // 起步先把整条日志过一遍注册表：读不出来的事件在写任何东西之前拒绝（P9 fail-closed）
@@ -635,7 +681,7 @@ export function reinsMiddleware(options: ReinsMiddlewareOptions): ReinsChatMiddl
         )
       await append(ctx, s, drafts)
     }
-    return s
+    return { s, timeline }
   }
 
   /** 造本轮 TurnContext（投影已算好）。续跑补齐 pending 调用时没有 beforeModel，也要有它给 beforeTool 用 */
@@ -877,6 +923,77 @@ export function reinsMiddleware(options: ReinsMiddlewareOptions): ReinsChatMiddl
     s.hostTools.has(name) ||
     s.wrapped.has(name) ||
     toolNamed(s, name) !== undefined
+
+  /**
+   * 客户端历史替日志里仍 pending 的调用带来的结果（`takeClientSettled` 摘出的）按日志判定后交还引擎（BUG-261215-1）。
+   * 消息一律从引擎的 messages 里摘掉，调用回到 pending、引擎照常走工具阶段：beforeTools 边界（Socket 管线、审批 ttl）、
+   * 执行或取消、onToolPhaseComplete 补记——与 `resume` 通道同一条路，不另写一套补记。交还的只有两种：
+   * - 原生卡上的调用、引擎合成的拒绝：正在等审批的记进 `s.nativeResolutions`（beforeTools 在管线前落结论，与 resume 拒绝同形）；
+   *   日志里已有 tanstack 拒绝结论、结果因同批还有待审批调用而没落的，结论不重记。两种都以 `approval_<id>: false` 交给引擎，
+   *   两边结论一致（伪造的拒绝也只是拒绝，方向安全）
+   * - 客户端工具的结果 → 交给引擎的 `clientToolResults`。原生卡上等审批的客户端工具带回结果，同时以 `approval_<id>: true`
+   *   交给引擎：上游 resume 通道见到 `client_tool_` 结果也当已批准（结论由 onToolPhaseComplete 按结果补记，模块盘点已知局限 ①）；
+   *   不交的话 UIMessage 部件 `{ approval, output }` 不进引擎的 approvals，已执行过的调用会再问一次人。客户端工具本来就在前端
+   *   执行，这不削弱服务端的任何保护。收不收仍由引擎与 reins 的边界判定：被 Socket 拦下的照样落"已取消"
+   * `resume` 带来的同 id 答复与结果优先：引擎先应用 init 返回的 resumeToolState，后应用 resume。
+   * 其余（服务端工具、等审批调用的非拒绝结果）不收、告警：日志里没执行过的服务端调用，客户端说了不算
+   */
+  const clientSettledHandover = (
+    s: RunState,
+    timeline: readonly Event[],
+    config: ChatMiddlewareConfig,
+  ):
+    | {
+        messages: ChatMiddlewareConfig["messages"]
+        approvals: Map<string, boolean>
+        clientToolResults: Map<string, unknown>
+      }
+    | undefined => {
+    const pending = pendingToolCalls(timeline)
+    if (pending.length === 0) return undefined
+    const { messages, settled } = takeClientSettled(
+      config.messages,
+      new Set(pending.map((c) => c.payload.toolCallId)),
+    )
+    if (settled.size === 0) return undefined
+    const awaiting = new Set(
+      awaitingOf({ timeline, pending, tools: [] })
+        .filter((a) => a.kind === "approval")
+        .map((a) => a.toolCallId),
+    )
+    /** 最后一条 tanstack 结论是拒绝的调用（与 toolPhaseComplete 的 nativeDenied 同一口径） */
+    const deniedInLog = new Set<string>()
+    for (const raw of timeline) {
+      const e = raw as CoreEvent
+      if (e.type !== "core.approval_decision" || e.payload.by !== TANSTACK_DECIDER) continue
+      if (e.payload.approved) deniedInLog.delete(e.payload.toolCallId)
+      else deniedInLog.add(e.payload.toolCallId)
+    }
+    const approvals = new Map<string, boolean>()
+    const clientToolResults = new Map<string, unknown>()
+    for (const call of pending) {
+      const { toolCallId, name } = call.payload
+      if (!settled.has(toolCallId)) continue
+      const output = settled.get(toolCallId)
+      const nativeAwaiting = awaiting.has(toolCallId) && onNativeCard(s, name)
+      if (
+        isEngineDenial(output) &&
+        (nativeAwaiting || (deniedInLog.has(toolCallId) && onNativeCard(s, name)))
+      ) {
+        if (nativeAwaiting && !s.nativeResolutions.has(toolCallId))
+          s.nativeResolutions.set(toolCallId, { approved: false })
+        approvals.set(`${NATIVE_APPROVAL_PREFIX}${toolCallId}`, false)
+      } else if (isClientTool(s, name)) {
+        clientToolResults.set(toolCallId, output)
+        if (nativeAwaiting) approvals.set(`${NATIVE_APPROVAL_PREFIX}${toolCallId}`, true)
+      } else {
+        warn(
+          `the client history carries a result for tool call ${toolCallId} (${quoteToolName(name)}), which has no result in the log and does not run on the client; it was ignored and the call is handled from the log`,
+        )
+      }
+    }
+    return { messages, approvals, clientToolResults }
+  }
 
   /**
    * 原生审批的答复记成 approval_decision（全库审查 2026-11-25 #5）。在 beforeTools 边界、Socket 管线之前落：
@@ -1377,22 +1494,35 @@ export function reinsMiddleware(options: ReinsMiddlewareOptions): ReinsChatMiddl
 
     async onConfig(ctx, config) {
       if (ctx.phase === "init") {
-        const s = await initRun(ctx, config)
+        const { s, timeline } = await initRun(ctx, config)
         const cancelled = engineCancelledOf(config)
         if (cancelled) s.engineCancelled = cancelled
         s.lastTools = tanstackToolsOf(s, s.baseTools)
-        if (s.editRefused.size === 0) return { tools: s.lastTools, systemPrompts: s.systemPrompts }
+        // 客户端历史替 pending 调用带来的结果：摘出来按日志判定后交还引擎，让它照常走工具阶段（BUG-261215-1）
+        const handover = clientSettledHandover(s, timeline, config)
+        if (s.editRefused.size === 0 && !handover)
+          return { tools: s.lastTools, systemPrompts: s.systemPrompts }
         // 改参批准的调用交给引擎当"已取消"：引擎在 init 之后才应用答复，取消先于审批判定，改过的入参到不了执行
         // （服务端工具不调 onBeforeToolCall 之外，客户端工具连 onBeforeToolCall 都不经过，只能在这里拦，B1）
         return {
           tools: s.lastTools,
           systemPrompts: s.systemPrompts,
+          ...(handover ? { messages: handover.messages } : {}),
           resumeToolState: {
             ...config.resumeToolState,
             cancelledToolCallIds: new Set([
               ...(config.resumeToolState?.cancelledToolCallIds ?? []),
               ...s.editRefused.keys(),
             ]),
+            ...(handover
+              ? {
+                  approvals: new Map([...handover.approvals, ...(config.resumeToolState?.approvals ?? [])]),
+                  clientToolResults: new Map([
+                    ...handover.clientToolResults,
+                    ...(config.resumeToolState?.clientToolResults ?? []),
+                  ]),
+                }
+              : {}),
           },
         }
       }
