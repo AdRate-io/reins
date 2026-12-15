@@ -194,15 +194,28 @@ function branchReplyHook(
   }
 }
 
-/** 每一类 agent 的 handler.onStop：用户停了会话（没停成就不连带），它派出的分支随之停下。只 await stop() 本身 */
+/**
+ * 每一类 agent 的 handler.onStop：用户停了会话（没停成就不连带），它派出的分支随之停下。只 await stop() 本身。
+ * 每条分支各自隔离：一条抛错或 busy 只经 warn 记下、其余照停。不进 retryLater：busy 多半是别的实例占着（连带停够不着），
+ * 延迟重试的连带停可能在分支被 branch_send 或用户重新唤醒之后才到，把合法续跑的分支停掉
+ */
 function cascadeStop(
   agentFor: AgentFor,
   branchesOf: (parentSessionId: string) => readonly BranchRecord[],
+  warn: (message: string) => void,
 ): NonNullable<HandlerOptions["onStop"]> {
   return async ({ sessionId, by, status }) => {
     if (by !== "user" || status === "busy") return
-    for (const branch of branchesOf(sessionId))
-      await agentFor(branch.agentKind).stop({ sessionId: branch.id, by: "cascade" })
+    for (const branch of branchesOf(sessionId)) {
+      try {
+        const outcome = await agentFor(branch.agentKind).stop({ sessionId: branch.id, by: "cascade" })
+        if (outcome.status === "busy") warn(`cascade stop of branch ${branch.id}: busy (${outcome.reason})`)
+      } catch (err) {
+        warn(
+          `cascade stop of branch ${branch.id} failed: ${err instanceof Error ? err.message : String(err)}`,
+        )
+      }
+    }
   }
 }
 
@@ -316,6 +329,7 @@ function host(
   const retryLater: RetryLater = (again) => void retries.push(again)
   const submits: { input: SubmitInput; outcome: SubmitOutcome }[] = []
   const stops: StopInput[] = []
+  const warnings: string[] = []
   const runs = opts.runs ?? new InMemoryRunRegistry()
   const agents = new Map<string | undefined, KindAgent>()
   /** 记下入参与结局的 KindAgent（配方函数收到的 agent） */
@@ -342,7 +356,11 @@ function host(
     runs,
     principal: () => OWNER,
     onEvent: branchReplyHook(agentFor, log, branchOf, retryLater, opts.isPersonDecision),
-    onStop: cascadeStop(agentFor, (parent) => [...records.values()].filter((b) => b.parent === parent)),
+    onStop: cascadeStop(
+      agentFor,
+      (parent) => [...records.values()].filter((b) => b.parent === parent),
+      (m) => void warnings.push(m),
+    ),
   }
   const kinds = opts.kinds ?? {}
   const socket = branches({
@@ -420,6 +438,7 @@ function host(
     retryLater,
     submits,
     stops,
+    warnings,
     runs,
     settle,
     post,
@@ -906,6 +925,7 @@ describe("README 配方：handler 宿主的 branches 接线", () => {
     const onStop = cascadeStop(
       () => fake,
       () => [{ id: BRANCH, parent: MAIN }],
+      () => {},
     )
     await onStop({ sessionId: MAIN, by: "user", status: "busy" })
     await onStop({ sessionId: MAIN, by: "parent", status: "stopping" })
@@ -913,6 +933,32 @@ describe("README 配方：handler 宿主的 branches 接线", () => {
     expect(stopped).toEqual([])
     await onStop({ sessionId: MAIN, by: "user", status: "idle" })
     expect(stopped).toEqual([{ sessionId: BRANCH, by: "cascade" }])
+  })
+
+  it("cascadeStop：一条分支 stop 抛错或 busy 不挡其余照停，经告警出口记下、不重试", async () => {
+    const stopped: string[] = []
+    const warnings: string[] = []
+    const fake: KindAgent = {
+      submit: async () => ({ status: "recorded", sessionId: "x" }),
+      stop: async (input) => {
+        stopped.push(input.sessionId)
+        if (input.sessionId === "b1") throw new Error("store down")
+        if (input.sessionId === "b2") return { status: "busy", sessionId: "b2", reason: "other_instance" }
+        return { status: "idle", sessionId: input.sessionId, settled: Promise.resolve() }
+      },
+      handler: async () => new Response(null),
+    }
+    const onStop = cascadeStop(
+      () => fake,
+      () => ["b1", "b2", "b3"].map((id) => ({ id, parent: MAIN })),
+      (m) => void warnings.push(m),
+    )
+    await onStop({ sessionId: MAIN, by: "user", status: "stopping" })
+    expect(stopped).toEqual(["b1", "b2", "b3"])
+    expect(warnings).toEqual([
+      "cascade stop of branch b1 failed: store down",
+      "cascade stop of branch b2: busy (other_instance)",
+    ])
   })
 
   it("delegate 到另一类 agent（共用 store 与 runs）：按那一类的定义跑，回复投回；登记带 agentKind", async () => {

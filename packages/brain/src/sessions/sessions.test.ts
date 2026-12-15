@@ -444,10 +444,28 @@ describe("renderTranscript", () => {
       '[seq 11 · 2026-12-01T09:11Z] tools: search("{\\"q\\":\\"c3\\"}") → error: "Error: boom", result seq 12',
       '[seq 13] handed off to session "next-1": "carry on"',
       '[seq 14] run ended with an error ("provider")',
-      "[seq 15] run stopped",
+      "[seq 15] run stopped by the user",
       '[seq 16] run paused (budget, code "acme.credits": "out of credits")',
       '[seq 17] (a "core.model_text" record this version cannot read)',
       "End of session.",
+    ])
+  })
+
+  it("停止行按来源说清是谁停的；老事件缺 stoppedBy 按 note 推、推不出按用户", () => {
+    const sys = { actor: "system", trust: "system" }
+    const { text } = page([
+      ["core.run_paused", { reason: "host", stopped: true, stoppedBy: "user" }, sys],
+      ["core.run_paused", { reason: "host", stopped: true, stoppedBy: "parent" }, sys],
+      ["core.run_paused", { reason: "host", stopped: true, stoppedBy: "cascade" }, sys],
+      ["core.run_paused", { reason: "host", stopped: true, stoppedBy: "host" }, sys],
+      ["core.run_paused", { reason: "host", stopped: true }, sys],
+    ])
+    expect(text.split("\n").slice(1, -1)).toEqual([
+      "[seq 1] run stopped by the user",
+      "[seq 2] run stopped by the parent session",
+      "[seq 3] run stopped together with the parent session",
+      "[seq 4] run stopped (closing calls left by an interrupted run)",
+      "[seq 5] run stopped by the user",
     ])
   })
 

@@ -10,6 +10,7 @@ import { execFileSync } from "node:child_process"
 import { mkdir, writeFile } from "node:fs/promises"
 import { dirname } from "node:path"
 import { createInterface } from "node:readline/promises"
+import { fileURLToPath } from "node:url"
 import type { ApprovalDecisionInput, Event, RunResult } from "@reinsjs/agent"
 import { agent } from "./agent.ts"
 
@@ -93,7 +94,7 @@ if (result.status === "error") console.log(`\n❌ ${result.error.payload.categor
 if (result.status === "handoff") console.log(`\n↪ 交接到新会话 ${result.toSessionId}`)
 
 // 日志就是全部：一行一个事件
-const out = flag("--out") ?? new URL(`./recordings/${sessionId}.jsonl`, import.meta.url).pathname
+const out = flag("--out") ?? fileURLToPath(new URL(`./recordings/${sessionId}.jsonl`, import.meta.url))
 const events: Event[] = []
 for await (const e of agent.definition.log.read(sessionId)) events.push(e)
 await mkdir(dirname(out), { recursive: true })
@@ -101,5 +102,5 @@ await writeFile(out, `${events.map((e) => JSON.stringify(e)).join("\n")}\n`)
 console.log(`\n✓ 会话 ${sessionId} 共 ${events.length} 条事件 → ${out}`)
 
 const html = out.replace(/\.jsonl$/, ".html")
-const replay = new URL("../minimal/replay.ts", import.meta.url).pathname
-execFileSync("node", [replay, out, "--agent", new URL("./agent.ts", import.meta.url).pathname, "--html", html], { stdio: "inherit" })
+const replay = fileURLToPath(new URL("../minimal/replay.ts", import.meta.url))
+execFileSync("node", [replay, out, "--agent", fileURLToPath(new URL("./agent.ts", import.meta.url)), "--html", html], { stdio: "inherit" })

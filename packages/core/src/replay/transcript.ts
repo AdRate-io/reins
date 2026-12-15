@@ -23,6 +23,7 @@ import type { Actor, Event } from "../events/base.js"
 import { createCoreRegistry, type EventSchemaRegistry } from "../events/registry.js"
 import { HANDOFF_PROVENANCE_SOURCE } from "../loop/handoff.js"
 import { checkRunEnded, checkRunPaused } from "../loop/run-marker.js"
+import type { StopBy } from "../loop/stop.js"
 import type { PauseReason } from "../loop/types.js"
 import { isEventShell } from "./event-shell.js"
 import { isModelOutput } from "./replay.js"
@@ -57,8 +58,12 @@ export type TranscriptRow =
 
 export type TranscriptRunEnd =
   | { outcome: "error"; category: string }
-  /** 停止：用户停止或宿主收尾遗留调用（`RunStop("host")`），两者都写 run_paused.stopped */
-  | { outcome: "stopped" }
+  /**
+   * 停止：四种来源（用户、派出它的会话、随派出它的会话连带停、宿主收尾遗留调用，见 core `StopBy`）都写 run_paused.stopped。
+   * `stoppedBy` 读自 `checkRunPaused`，本库产出的总会带（老事件缺字段时按 note 推、推不出按 user）；
+   * 类型保持可选，第三方自己构造的 transcript 可以不给
+   */
+  | { outcome: "stopped"; stoppedBy?: StopBy }
   | { outcome: "paused"; reason: PauseReason; code?: string; note?: string }
 
 export interface TranscriptCall {
@@ -326,7 +331,7 @@ export function transcriptOf(
           break
         }
         const end: TranscriptRunEnd = paused.stopped
-          ? { outcome: "stopped" }
+          ? { outcome: "stopped", ...(paused.stoppedBy !== undefined ? { stoppedBy: paused.stoppedBy } : {}) }
           : {
               outcome: "paused",
               reason: paused.reason,

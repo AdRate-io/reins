@@ -25,6 +25,7 @@ import {
 import {
   SEARCH_FAILED_TEXT,
   SEARCH_FAILED_WITH_CURSOR_TEXT,
+  SEARCH_MALFORMED_TEXT,
   SESSION_CURSOR_MAX,
   SESSION_LIST_LINE_CHARS,
   SESSION_SEARCH_INPUT_SCHEMA,
@@ -139,7 +140,7 @@ export function createSearchTool(deps: {
         "search-shape",
         "source.search returned malformed data: expected { hits: { sessionId: non-empty string, seq: integer >= 1 }[], sessions?: { id: non-empty string, ... }[], cursor?: string (at most 1024 characters), incomplete?: boolean }",
       )
-      return fail(SEARCH_FAILED_TEXT)
+      return fail(SEARCH_MALFORMED_TEXT)
     }
 
     // 去重、丢掉不能被跨会话点名的 id（与 open() 同口径，本会话除外）、截到本页上限

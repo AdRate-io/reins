@@ -13,7 +13,6 @@ describe("retry：瞬断判定与退避", () => {
     expect(outcome("529 overloaded")).toBe(true)
     expect(outcome("Rate limit exceeded (429)")).toBe(true)
     expect(outcome("502 Bad Gateway")).toBe(true)
-    expect(outcome("the pi-ai stream ended before done / error")).toBe(true)
 
     expect(outcome("400 invalid_request_error: messages.3.content is empty")).toBe(false)
     expect(outcome("401 authentication_error")).toBe(false)
@@ -24,6 +23,21 @@ describe("retry：瞬断判定与退避", () => {
     )
     expect(thrown("some string")).toBe(false)
     expect(thrown(null)).toBe(false)
+  })
+
+  it("降级层结构化给出的 retryable 只按它定，压过状态码与文案；不给才走兜底", () => {
+    const outcome = (message: string, retryable?: boolean) =>
+      isTransientFailure({ kind: "outcome", message, ...(retryable !== undefined ? { retryable } : {}) })
+    expect(outcome("400 invalid_request_error: timeout", true)).toBe(true)
+    expect(outcome("503 Service Unavailable", false)).toBe(false)
+    expect(outcome("terminated", false)).toBe(false)
+    expect(outcome("anything", true)).toBe(true)
+    // 不给：与改前同一兜底
+    expect(outcome("503 Service Unavailable")).toBe(true)
+    expect(outcome("400 invalid_request_error: timeout")).toBe(false)
+    // 有意变化：自家降级层"流提前结束"的措辞不再被文案兜底认出——它们已结构化给出 retryable，第三方不会用这套措辞
+    expect(outcome("the pi-ai stream ended before done / error")).toBe(false)
+    expect(outcome("stream ended before message_stop")).toBe(false)
   })
 
   it("R3：有状态码就只按状态码定，正文里的 timeout / 429 / 409 字样不算；没有状态码才看关键词，裸数字不再匹配", () => {

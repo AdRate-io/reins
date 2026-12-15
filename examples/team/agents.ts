@@ -14,6 +14,7 @@
  * （经 scripts/local-env.mjs：DEEPSEEK_API_KEY / AIREITER_API_KEY），ANTHROPIC_API_KEY 可覆盖；REINS_MODEL 覆盖模型 id。存储：PGlite 文件库 data/team.pgdata（真 Postgres 换成 `new pg.Pool(...)` 传进去）。
  */
 import { mkdirSync, readFileSync } from "node:fs"
+import { fileURLToPath } from "node:url"
 import { PGlite } from "@electric-sql/pglite"
 import { approval, budget, compact, memory, perception, pins } from "@reinsjs/brain"
 import { anthropicMessages, deepseek } from "@reinsjs/lowering-fetch"
@@ -52,8 +53,8 @@ export const model =
       })
 
 // ---- 存储：一套，三个角色共用 ----
-mkdirSync(here("./data/").pathname, { recursive: true })
-const pglite = new PGlite(here("./data/team.pgdata").pathname)
+mkdirSync(fileURLToPath(here("./data/")), { recursive: true })
+const pglite = new PGlite(fileURLToPath(here("./data/team.pgdata")))
 export const store = await pgStores(pglite)
 export async function closeStore(): Promise<void> {
   await pglite.close()

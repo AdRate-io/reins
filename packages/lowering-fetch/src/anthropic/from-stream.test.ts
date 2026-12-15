@@ -348,6 +348,34 @@ describe("consumeAnthropicStream", () => {
     expect(other.outcome).toMatchObject({ stopReason: "error", errorMessage: "terminated (UND_ERR_SOCKET)" })
   })
 
+  it("retryable 结构化给出：没收尾 / 空档超时 / 暂时性错误类型 → true；拒答与永久类错误类型 → false；判不出不给", async () => {
+    const outcomeOf = async (events: unknown[], extra: Record<string, unknown> = {}) =>
+      (await collect(consumeAnthropicStream({ messages: feed(events), origin, ...extra }))).outcome as {
+        retryable?: boolean
+      }
+    const errEv = (type: string) => ({ type: "error", error: { type, message: "m" } })
+    for (const t of ["overloaded_error", "rate_limit_error", "api_error", "timeout_error"])
+      expect((await outcomeOf([start(), errEv(t)])).retryable, t).toBe(true)
+    for (const t of ["invalid_request_error", "authentication_error", "permission_error", "billing_error"])
+      expect((await outcomeOf([start(), errEv(t)])).retryable, t).toBe(false)
+    expect("retryable" in (await outcomeOf([start(), errEv("mystery_error")]))).toBe(false)
+    expect((await outcomeOf([start(), bstart(0, { type: "text", text: "" })])).retryable).toBe(true)
+    expect((await outcomeOf([start(), mdelta("refusal", 1), mstop])).retryable).toBe(false)
+    expect("retryable" in (await outcomeOf([start(), mdelta("end_turn", 1), mstop]))).toBe(false)
+
+    async function* broken(): AsyncGenerator<SseMessage> {
+      yield { data: JSON.stringify(start()) }
+      throw new Error("terminated")
+    }
+    const timed = await collect(
+      consumeAnthropicStream({ messages: broken(), origin, timedOut: () => true, timeoutMs: 7 }),
+    )
+    expect((timed.outcome as { retryable?: boolean }).retryable).toBe(true)
+    // 读流中途抛错：不沿用"没收尾 → true"，交 core 按文案兜底
+    const other = await collect(consumeAnthropicStream({ messages: broken(), origin }))
+    expect("retryable" in (other.outcome as object)).toBe(false)
+  })
+
   it("usageOf：input 就是未命中数（厂商语义与 core 一致）；message_delta 后到的字段覆盖 message_start", () => {
     expect(
       usageOf({ input_tokens: 10, cache_read_input_tokens: 0 }, { output_tokens: 3, input_tokens: 12 }),

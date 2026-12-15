@@ -17,6 +17,7 @@
  */
 import { execFileSync } from "node:child_process"
 import { existsSync, readFileSync, writeFileSync } from "node:fs"
+import { fileURLToPath } from "node:url"
 import { aliasTable, jsonValuesAt, matchStrings, parseEventsJsonl, type Replacement, scrubEvents, scrubForms, toEventsJsonl, unspillRecording } from "@reinsjs/eval"
 import type { Event } from "@reinsjs/agent"
 
@@ -50,7 +51,7 @@ function main(): void {
 
   // 1. 建表：patrol 按 E2（在去外溢后的事件上取值，顺序与 build.ts 一致），其余录像接着编号
   for (const name of RECORDINGS) {
-    if (!existsSync(RAW(name))) throw new Error(`缺原始录像 ${RAW(name).pathname}（raw/ 只在本地，从备份取回）`)
+    if (!existsSync(RAW(name))) throw new Error(`缺原始录像 ${fileURLToPath(RAW(name))}（raw/ 只在本地，从备份取回）`)
     const raw = parseEventsJsonl(readFileSync(RAW(name), "utf8"))
     raws.set(name, raw)
     const source = name === "patrol-disable" ? unspillRecording(raw).events : raw
@@ -80,11 +81,11 @@ function main(): void {
     const emails = (after.match(/[\w.+-]+@[\w-]+\.[\w.]+/g) ?? []).filter((s) => !s.startsWith("reins-"))
     if (emails.length > 0) throw new Error(`${name}：疑似邮箱残留 ${emails.length} 处`)
     writeFileSync(OUT(name), toEventsJsonl(events))
-    console.log(`${name}：${events.length} 条事件，命中 ${hits.filter((h) => h > 0).length} 条规则 → ${OUT(name).pathname}`)
+    console.log(`${name}：${events.length} 条事件，命中 ${hits.filter((h) => h > 0).length} 条规则 → ${fileURLToPath(OUT(name))}`)
 
     // 3. 回放页面：与 run.ts 同一条命令，从脱敏后的 JSONL 重生成（不要从 raw 的 html 改）
-    const html = OUT(name).pathname.replace(/\.jsonl$/, ".html")
-    execFileSync("node", [here("../minimal/replay.ts").pathname, OUT(name).pathname, "--agent", here("./agent.ts").pathname, "--html", html], { stdio: ["ignore", "ignore", "inherit"] })
+    const html = fileURLToPath(OUT(name)).replace(/\.jsonl$/, ".html")
+    execFileSync("node", [fileURLToPath(here("../minimal/replay.ts")), fileURLToPath(OUT(name)), "--agent", fileURLToPath(here("./agent.ts")), "--html", html], { stdio: ["ignore", "ignore", "inherit"] })
     console.log(`  回放页面 → ${html}`)
   }
 

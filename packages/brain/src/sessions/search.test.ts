@@ -17,6 +17,7 @@ import { SESSION_SEARCH_NO_MATCH_TEXT } from "./render.js"
 import {
   SEARCH_FAILED_TEXT,
   SEARCH_FAILED_WITH_CURSOR_TEXT,
+  SEARCH_MALFORMED_TEXT,
   SESSION_LIST_TOOL_NAME,
   SESSION_READ_TOOL_NAME,
   SESSION_RECALL_TOOL_NAME,
@@ -368,7 +369,7 @@ describe("session_search", () => {
     for (const p of bad) {
       const m = await make(log, () => p as SessionSearchPage)
       expect(await run(m.search, { query: "x" }, ctxOf(log))).toEqual({
-        text: SEARCH_FAILED_TEXT,
+        text: SEARCH_MALFORMED_TEXT,
         isError: true,
       })
       expect(m.warnings).toHaveLength(1)

@@ -35,7 +35,7 @@ import {
   type ToolContext,
   type TurnContext,
 } from "@reinsjs/core"
-import { APPROVAL_EXPIRY_RULE, APPROVAL_RULES } from "./rules.js"
+import { APPROVAL_RULES } from "./rules.js"
 
 /** 规则看到的一次调用 */
 export interface PolicyCall {
@@ -86,7 +86,7 @@ export interface ApprovalOptions {
    * 比对的是两条事件的 `at`（循环时钟），不读墙钟。缺省不限期。必须是正的有限数。
    */
   ttlMs?: number
-  /** 规则提示：缺省内置英文文案（设了 ttlMs 时追加一句过期说明）；传字符串替换（不追加）；false 则不碰系统提示 */
+  /** 规则提示：缺省内置英文文案（`ttlMs` 只影响判定，不改系统提示）；传字符串替换；false 则不碰系统提示 */
   rules?: string | false
   /** 策略求值异常（fail-closed 记 deny）的告警出口。缺省 console.warn */
   warn?: (message: string) => void
@@ -192,7 +192,7 @@ interface Stages {
 
 /**
  * 跑一遍管线，得到结论。纯函数（不碰时间线），便于单测与宿主在别处复用。
- * 任何规则抛错 → deny（fail-closed），by 为出错规则的 id，原因带上错误信息；出错会经 onError 通知一次。
+ * 任何规则抛错 → deny（fail-closed），by 为出错规则的 id，原因只说哪条规则出错（异常原文不进模型可见文本）；出错会经 onError 通知一次。
  */
 export async function evaluatePolicy(
   call: PolicyCall,
@@ -211,12 +211,13 @@ export async function evaluatePolicy(
     policyId: rule.id,
     reason: rule.reason ?? `policy ${rule.id} does not allow calling ${call.name}`,
   })
+  // 异常原文只经 onError 交宿主，不进模型可见的拒绝文本（与 core BEFORE_TOOL_FAILED_TEXT 同一口径：可能带内部信息，模型也做不了什么）
   const failClosed = (rule: string, err: unknown): PolicyOutcome => {
     opts.onError?.(rule, err)
     return {
       verdict: "deny",
       policyId: rule,
-      reason: `policy ${rule} threw while being evaluated and is treated as a denial: ${err instanceof Error ? err.message : String(err)}`,
+      reason: `policy ${rule} threw while being evaluated and is treated as a denial`,
     }
   }
 
@@ -331,13 +332,7 @@ export function approval(options: ApprovalOptions = {}): Socket {
   if (ttlMs !== undefined && !(Number.isFinite(ttlMs) && ttlMs > 0)) {
     throw new RangeError(`approval.ttlMs must be a positive finite number, got ${String(ttlMs)}`)
   }
-  // 设了有效期就让模型知道"过期的批准会被拒、可以再调一次"；宿主自定的规则文案不动
-  const rules =
-    options.rules === undefined
-      ? ttlMs === undefined
-        ? APPROVAL_RULES
-        : `${APPROVAL_RULES}\n${APPROVAL_EXPIRY_RULE}`
-      : options.rules
+  const rules = options.rules === undefined ? APPROVAL_RULES : options.rules
 
   return {
     name: APPROVAL_SOCKET_NAME,

@@ -24,6 +24,7 @@ import {
   unwrapToolArguments,
 } from "@reinsjs/core"
 import type { ModelOrigin } from "../ir.js"
+import { anthropicErrorRetryable, failedOutcome, withRetryable } from "../retryable.js"
 import type { SseMessage } from "../sse.js"
 import { costOf, type ModelCost } from "../usage.js"
 
@@ -315,7 +316,7 @@ function outcomeOf(a: AnthropicAssembly, input: AnthropicStreamInput): LoweringO
   if (a.error) {
     out.stopReason = "error"
     out.errorMessage = `${a.error.type}: ${a.error.message}`
-    return out
+    return withRetryable(out, anthropicErrorRetryable(a.error.type))
   }
   switch (a.stopReason) {
     case "max_tokens":
@@ -327,13 +328,13 @@ function outcomeOf(a: AnthropicAssembly, input: AnthropicStreamInput): LoweringO
       const category = str(a.stopDetails?.category)
       const explanation = str(a.stopDetails?.explanation)
       out.errorMessage = `stop_reason=refusal${category ? ` (${category})` : ""}: the provider's classifier refused to answer${explanation ? `: ${explanation}` : ""}`
-      return out
+      return withRetryable(out, false)
     }
     case undefined:
       if (!a.sawStop) {
         out.stopReason = "error"
         out.errorMessage = "stream ended before message_stop"
-        return out
+        return withRetryable(out, true)
       }
       break
     default:
@@ -364,14 +365,15 @@ export async function* consumeAnthropicStream(
   } catch (err) {
     yield* a.drafts(input.origin)
     const base = outcomeOf(a, input)
-    if (input.signal?.aborted) return { ...base, stopReason: "aborted", errorMessage: "aborted by host" }
+    if (input.signal?.aborted) return failedOutcome(base, "aborted", "aborted by host")
     if (input.timedOut?.())
-      return {
-        ...base,
-        stopReason: "error",
-        errorMessage: `request timed out: no data for ${input.timeoutMs ?? "?"}ms (stream ended before message_stop)`,
-      }
-    return { ...base, stopReason: "error", errorMessage: errorText(err) }
+      return failedOutcome(
+        base,
+        "error",
+        `request timed out: no data for ${input.timeoutMs ?? "?"}ms (stream ended before message_stop)`,
+        true,
+      )
+    return failedOutcome(base, "error", errorText(err))
   }
   yield* a.drafts(input.origin)
   return outcomeOf(a, input)

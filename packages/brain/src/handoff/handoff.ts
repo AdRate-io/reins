@@ -150,6 +150,8 @@ export function carriedPins(ctx: TurnContext, extra: readonly Event[] = []): Eve
     out.push({
       type: "core.system_note",
       actor: e.actor,
+      // 原 pin 的信任标注照带：宿主写的 untrusted pin 交接后不能变成按 actor 推出的缺省信任
+      ...(e.trust !== undefined ? { trust: e.trust } : {}),
       payload,
       provenance: { source: HANDOFF_SOCKET_NAME, ref: e.id },
     })

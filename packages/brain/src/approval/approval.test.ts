@@ -25,7 +25,7 @@ import {
   type PolicyCall,
   type PolicyRule,
 } from "./approval.js"
-import { APPROVAL_EXPIRY_RULE, APPROVAL_RULES } from "./rules.js"
+import { APPROVAL_RULES } from "./rules.js"
 
 const MODEL = { provider: "scripted", id: "scripted" }
 const SESSION = "s1"
@@ -294,14 +294,14 @@ describe("approval：evaluatePolicy 管线", () => {
     expect(inAllow).toEqual({
       verdict: "deny",
       policyId: "boom",
-      reason: "policy boom threw while being evaluated and is treated as a denial: 网断了",
+      reason: "policy boom threw while being evaluated and is treated as a denial",
     })
     expect(onError).toHaveBeenCalledWith("boom", expect.any(Error))
     // ask 段抛错同样 deny，即使 allow 段本会放行
     expect(await run(call(readTool), { ask: [boom], allow: [always("ok")] })).toMatchObject({
       verdict: "deny",
     })
-    // 非 Error 的抛出也能落成文字
+    // 异常原文只交 onError，不进模型可见的拒绝文本；非 Error 的抛出同样
     const weird: PolicyRule = {
       id: "weird",
       match: () => {
@@ -309,7 +309,7 @@ describe("approval：evaluatePolicy 管线", () => {
       },
     }
     expect(await run(call(readTool), { deny: [weird] })).toMatchObject({
-      reason: "policy weird threw while being evaluated and is treated as a denial: 字符串",
+      reason: "policy weird threw while being evaluated and is treated as a denial",
     })
   })
 
@@ -322,9 +322,7 @@ describe("approval：evaluatePolicy 管线", () => {
     expect(out).toEqual({
       verdict: "deny",
       policyId: "deploy-gate",
-      reason: expect.stringMatching(
-        /^policy deploy-gate threw while being evaluated and is treated as a denial: /,
-      ),
+      reason: "policy deploy-gate threw while being evaluated and is treated as a denial",
     })
     expect(onError).toHaveBeenCalledWith("deploy-gate", expect.any(TypeError))
   })
@@ -339,8 +337,7 @@ describe("approval：evaluatePolicy 管线", () => {
     expect(await run(call(t), { allow: [always("ok")] })).toEqual({
       verdict: "deny",
       policyId: BUILTIN_APPROVAL_POLICY,
-      reason:
-        "policy tool.needsApproval threw while being evaluated and is treated as a denial: 策略服务 500",
+      reason: "policy tool.needsApproval threw while being evaluated and is treated as a denial",
     })
   })
 
@@ -612,7 +609,7 @@ describe("approval × runLoop", () => {
       toolCallId: "c1",
       approved: false,
       by: "acl",
-      reason: "policy acl threw while being evaluated and is treated as a denial: ACL 服务超时",
+      reason: "policy acl threw while being evaluated and is treated as a denial",
     })
     expect(warn).toHaveBeenCalledTimes(1)
     expect(warn.mock.calls[0]?.[0]).toContain("acl")
@@ -807,9 +804,16 @@ describe("approval：批准有效期 ttlMs", () => {
     ).toBeUndefined()
   })
 
-  it("规则文案：设了 ttlMs 缺省追加过期说明；宿主自定文案与 false 都不追加；ttlMs 非正数构造即抛", () => {
+  it("规则文案逐字；设不设 ttlMs 系统提示相同（过期背景只在过期那一刻的结果里给）；宿主自定文案与 false 照旧；ttlMs 非正数构造即抛", () => {
+    expect(APPROVAL_RULES).toBe(
+      [
+        "## Tool permissions",
+        "- Some tool calls require human approval before they run. When that happens the run pauses until a person decides; this is normal, not an error.",
+        "- A call may be denied by policy. A denied call returns an error naming the policy; do not retry it with the same or a disguised input. Explain what you were trying to do and ask the user how to proceed.",
+      ].join("\n"),
+    )
     expect(approval().systemPrompt).toBe(APPROVAL_RULES)
-    expect(approval({ ttlMs: 1000 }).systemPrompt).toBe(`${APPROVAL_RULES}\n${APPROVAL_EXPIRY_RULE}`)
+    expect(approval({ ttlMs: 1000 }).systemPrompt).toBe(APPROVAL_RULES)
     expect(approval({ ttlMs: 1000, rules: "自定" }).systemPrompt).toBe("自定")
     expect(approval({ ttlMs: 1000, rules: false }).systemPrompt).toBeUndefined()
     for (const bad of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {

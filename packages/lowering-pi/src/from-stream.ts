@@ -61,6 +61,21 @@ function outcomeOf(msg: AssistantMessage, stopReason: LoweringOutcome["stopReaso
   return out
 }
 
+/**
+ * pi-ai 自己判出"上游流没收尾就断了"时抛的原文（0.85.1：Anthropic 线、Responses 线、Codex WebSocket 线），经 error 事件透传过来。
+ * 流提前断是瞬断，按结构化 `retryable: true` 交给 core——core 不再从文案里认这类措辞。
+ * ⚠️ 这是 pi-ai 的措辞，升级 pi-ai 时复核（它自己的 utils/retry.js 用同一组字样）
+ */
+const PI_STREAM_CUT_SHORT: readonly string[] = [
+  "Anthropic stream ended before message_stop",
+  "OpenAI Responses stream ended before a terminal response event",
+  "WebSocket stream closed before response.completed",
+]
+
+function isPiStreamCutShort(message: string | undefined): boolean {
+  return message !== undefined && PI_STREAM_CUT_SHORT.some((m) => message.includes(m))
+}
+
 export async function* consumeStream(
   events: AsyncIterable<AssistantMessageEvent>,
   ctx: LoweringStreamContext = {},
@@ -82,16 +97,23 @@ export async function* consumeStream(
         const reason = ev.reason === "deferred" ? "stop" : ev.reason
         return outcomeOf(ev.message, reason)
       }
-      case "error":
+      case "error": {
         yield* draftsOf(ev.error)
-        return outcomeOf(ev.error, ev.reason)
+        const out = outcomeOf(ev.error, ev.reason)
+        if (out.stopReason === "error" && isPiStreamCutShort(out.errorMessage)) out.retryable = true
+        return out
+      }
       default:
         break
     }
   }
+  // pi-ai 流在 done / error 之前就结束了：流提前断，结构化标成可重试（LoweringOutcome.retryable）。
+  // error 那支只认 pi-ai 自己报的"流提前结束"（PI_STREAM_CUT_SHORT），其余上游错误不给，交 core 按状态码与文案兜底
+  // （pi-ai 的 "terminated" 等照旧被认出）
   return {
     stopReason: "error",
     usage: { input: 0, output: 0 },
     errorMessage: "the pi-ai stream ended before done / error",
+    retryable: true,
   }
 }

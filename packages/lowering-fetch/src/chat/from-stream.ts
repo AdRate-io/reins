@@ -18,6 +18,7 @@ import {
   toolCallArgumentsMeta,
 } from "@reinsjs/core"
 import type { ModelOrigin } from "../ir.js"
+import { failedOutcome, openaiErrorRetryable, withRetryable } from "../retryable.js"
 import type { SseMessage } from "../sse.js"
 import { costOf, type ModelCost } from "../usage.js"
 
@@ -195,7 +196,7 @@ function outcomeOf(a: ChatAssembly, cost: ModelCost | undefined, sawDone: boolea
   if (a.error) {
     out.stopReason = "error"
     out.errorMessage = `${a.error.code}: ${a.error.message}`
-    return out
+    return withRetryable(out, openaiErrorRetryable(a.error.code))
   }
   switch (a.finish) {
     case "length":
@@ -204,11 +205,11 @@ function outcomeOf(a: ChatAssembly, cost: ModelCost | undefined, sawDone: boolea
     case "content_filter":
       out.stopReason = "error"
       out.errorMessage = "finish_reason=content_filter: the provider's content filter cut this output short"
-      return out
+      return withRetryable(out, false)
     case "insufficient_system_resource":
       out.stopReason = "error"
       out.errorMessage = "finish_reason=insufficient_system_resource (service temporarily unavailable)"
-      return out
+      return withRetryable(out, true)
     case "aborted":
       out.stopReason = "error"
       out.errorMessage = "finish_reason=aborted: the server aborted this generation"
@@ -217,7 +218,7 @@ function outcomeOf(a: ChatAssembly, cost: ModelCost | undefined, sawDone: boolea
       if (!sawDone || (a.text.length === 0 && a.calls.size === 0)) {
         out.stopReason = "error"
         out.errorMessage = "stream ended before finish_reason"
-        return out
+        return withRetryable(out, true)
       }
       break
     default:
@@ -253,14 +254,15 @@ export async function* consumeChatStream(
   } catch (err) {
     yield* a.drafts(input.origin)
     const base = outcomeOf(a, input.cost, false)
-    if (input.signal?.aborted) return { ...base, stopReason: "aborted", errorMessage: "aborted by host" }
+    if (input.signal?.aborted) return failedOutcome(base, "aborted", "aborted by host")
     if (input.timedOut?.())
-      return {
-        ...base,
-        stopReason: "error",
-        errorMessage: `request timed out: no data for ${input.timeoutMs ?? "?"}ms (stream ended before finish_reason)`,
-      }
-    return { ...base, stopReason: "error", errorMessage: errorText(err) }
+      return failedOutcome(
+        base,
+        "error",
+        `request timed out: no data for ${input.timeoutMs ?? "?"}ms (stream ended before finish_reason)`,
+        true,
+      )
+    return failedOutcome(base, "error", errorText(err))
   }
   yield* a.drafts(input.origin)
   return outcomeOf(a, input.cost, sawDone)

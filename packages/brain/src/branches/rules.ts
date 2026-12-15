@@ -5,7 +5,8 @@
  * 结构固定（规则一段、各件工具一句说明、入参 schema、各结局文案），措辞可在真模型验后微调。
  * 命名：只描述 fork 本身的保留 `fork` 前缀，fork 与 delegate 两种分支通用的一律 `branch` 前缀。
  * 来源常量登记全景图真源索引：宿主界面、ui-agui 按 user_message 的 provenance.source 分辨；core 不认它们。
- * **三个 source 常量的值是落盘值**（`fork.task` / `fork.message` / `fork.reply`），改名时刻意不改：日志只 append，老数据要认得。
+ * **四个 source 常量的值都是落盘值**：前三个（`fork.task` / `fork.message` / `fork.reply`）改名时刻意不改，日志只 append，老数据要认得；
+ * `fork.approval_comment` 是改名当天新增的，沿用同一前缀家族。
  */
 
 /** 分支里的任务消息（主会话模型写的，actor model）。落盘值，不随改名变 */
@@ -95,13 +96,25 @@ export const branchDispatchFailedText = (msg: string): string => `The host could
 export const branchNoSuchText = (id: string): string => `No branch "${id}" started from this session.`
 /**
  * 用户停掉的分支投回主会话的开头：只给感知、不加规则，说清三件事——是用户决定、不是故障、用户意图可能已变。
- * 第三句讲背景而非下禁令，模型才会先核对意图（而不是在目标仍在时自己动手、或只机械追问方式）；改字前先用 spikes/delegation-live 复跑
+ * 第三句讲背景而非下禁令，模型才会先核对意图（而不是在目标仍在时自己动手、或只机械追问方式）；改字前先用 spikes/delegation-live 复跑。
+ * 停止通知各来源都拆成"正文 + 外框"：投回主会话的通知带 `[…]`，branch_stop 结果里接在别的话前面的用无框正文
  */
-export const branchStoppedByUserText = (id: string): string =>
-  `[Branch "${id}" was stopped by the user before finishing. It did not fail; the user chose to stop it. The user's intent may have changed; confirm it with the user before continuing.]`
+export const branchStoppedByUserBody = (id: string): string =>
+  `Branch "${id}" was stopped by the user before finishing. It did not fail; the user chose to stop it. The user's intent may have changed; confirm it with the user before continuing.`
+export const branchStoppedByUserText = (id: string): string => `[${branchStoppedByUserBody(id)}]`
 /** 宿主替自己收尾遗留调用（core `RunStop("host")`）停下的分支：不是用户的决定，不说"用户" */
-export const branchStoppedByHostText = (id: string): string =>
-  `[Branch "${id}" was stopped before finishing.]`
+export const branchStoppedByHostBody = (id: string): string => `Branch "${id}" was stopped before finishing.`
+export const branchStoppedByHostText = (id: string): string => `[${branchStoppedByHostBody(id)}]`
+/** 英文序数：2nd / 3rd，其余一律 `${n}th`（1 不出现：第一次触顶不写这句） */
+const nthTime = (n: number): string => (n === 2 ? "2nd" : n === 3 ? "3rd" : `${n}th`)
+/**
+ * 分支触了 budget 单次运行上限（`BUDGET_PAUSE_CODE`）投回主会话的通知：讲准事实——这是每次 run 的护栏、不是故障、
+ * branch_send 续一次即新额度、第几次触顶；"再给一份额度"的按钮在主会话模型手里，用户那边是抄送（知会，不是请示）。
+ * 只写 `paused (budget)` 时主会话把它读成"钱花完了"、自己把活做完；每个要素都是真模型对照定的（跑数见 brain 盘点「维护警示」），
+ * 改字前用 spikes/approval-wording-live 复跑
+ */
+export const branchPerRunLimitText = (id: string, n: number): string =>
+  `[Branch "${id}" paused before finishing: its run reached the per-run limit the host set.${n > 1 ? ` This is the ${nthTime(n)} time it has reached the limit on this task.` : ""} It did not fail; the limit only caps each run so a branch cannot run away. ${BRANCH_SEND_TOOL_NAME} continues it from where it stopped with a fresh run budget. Continuing spends more; if you continue it, cc the user (an FYI, not a request for approval).]`
 export const branchReplyTruncatedText = (id: string, n: number): string =>
   `[Truncated at ${n} characters; the full reply is in session "${id}".]`
 
@@ -159,8 +172,9 @@ export const branchStoppedByParentText = (id: string): string =>
  * 随主会话一起停下的分支（连带停）：写明"随主会话一起停"且把"可唤醒续跑"放在通知当下，
  * 模型才会用 branch_send 接原分支，而不是重派或误以为用户单停；改字前先用 spikes/delegation-live 复跑
  */
-export const branchStoppedWithSessionText = (id: string): string =>
-  `[Branch "${id}" was stopped together with this session when the user stopped the session. It did not fail. ${BRANCH_SEND_TOOL_NAME} wakes it to continue from where it stopped.]`
+export const branchStoppedWithSessionBody = (id: string): string =>
+  `Branch "${id}" was stopped together with this session when the user stopped the session. It did not fail. ${BRANCH_SEND_TOOL_NAME} wakes it to continue from where it stopped.`
+export const branchStoppedWithSessionText = (id: string): string => `[${branchStoppedWithSessionBody(id)}]`
 
 // ---- delegate（2026-12-15，按类委派给不带此刻认知的子代理） ----
 

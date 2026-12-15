@@ -165,9 +165,10 @@ docs/                # 维护者文档（中文），见文档索引
 - **运行时文案一律英文，注释与 docs 一律中文**：英文的是宿主 / 模型会看到的——`throw` 的 message、`warn()`、模型可见的 tool_result 说明、有损矩阵的 `note` / `when`、占位文本、`core/testing` 套件、eval 报告。构造期校验统一 `X must be …, got …`；模型可见的一句话首字母大写。JSDoc 保持中文。
 - **告警只告一次**：可选能力缺失（无 BlobStore、无 MemoryStore、技能不合规）走 `warn` 出口告警一次并降级，不抛错。
 - **同一个值两处比对调同一个纯函数**，登记全景图真源索引；实在只能写两份的，必须有一条穿过两个入口的跨包用例。
-- **README 配方即用例**：由结构守门 `scripts/structure/readme-recipes.test.ts` 锁住（README 用 `<!-- recipe: <路径>#<id> -->` 标记，与 `*.recipe.test.ts` 的配方本体逐字一致）。
+- **README 配方即用例**：由 `scripts/structure/readme-recipes.test.ts` 锁住逐字一致。
 - **版本号单源**：`REINS_VERSION` 手改，`check:dist` 核对。
 - **一次性脚本不进仓库**：数据改写、批量替换用 scratchpad 里的 Node 脚本，执行完即弃。
+- **注释只写结论、原因与警示**：不写探针格号、方案步号，跑数证据进盘点「维护警示」。
 
 ## 工程硬约束（违反即返工）
 
@@ -282,7 +283,7 @@ pnpm changeset    # 改公开行为就加一条；发布前 pnpm changeset versi
 - **一次没说完的模型响应里的 tool_call 一律不执行；`stopReason: "length"` 只丢最后一块调用**（踩坑 56）。
 - **模型给的 toolCallId 撞了或为空会被改写成 `reins_…`**，宿主回填客户端工具结果必须用日志里的 id。
 - **阈值兜底比"估算 + 固定开销（`contextOverheadOf`）"**，`budget_usage.contextEstimate` 必须是注入之后真正送出视图的估算；告诉模型的阈值要用例锁住"报过线 ⟺ 真的动作"（踩坑 40）。
-- **瞬断重试先看本次尝试落了几条模型输出（落了半截不重试），再只按状态码定**，文案关键词只在没有状态码时兜底。
+- **瞬断重试先看本次尝试落了几条模型输出（落了半截不重试），再看降级层给的 `retryable`，没给才按状态码定**，文案只兜底。
 - **`pullInput` 只在调模型前拉**，补跑轮、回填收尾轮、触顶、收尾时不拉；宿主须 await 完认领再迭代（否则重复写），run 结束后仍要再查一次队列；拉到后 `timeline` 整体重绑，别用旧引用。
 - **续跑补齐 pending、回填补齐最后结果之后还会调一次 `onTurnEnd`**，handoff 意图从日志重建。
 - **Socket 钩子抛错不冒出生成器**（beforeTool 按 block、afterTool 换文案、其余经 `fail()`）；Socket 暂停的 `code` 只是标注，写错也不改变结局。

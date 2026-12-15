@@ -113,20 +113,23 @@ function resolveMaxBodyBytes(value: unknown): number {
   )
 }
 
-/** 请求体超过上限（`readBodyText` 的哨兵） */
+/** 请求体超过上限（`readBodyBytes` / `readBodyText` 的哨兵） */
 const TOO_LARGE = Symbol("too large")
 
 /**
- * 按字节上限读完请求体并按 UTF-8 解码（与 `request.json()` 同一解码：去 BOM、坏字节换替换符），超限返回 `TOO_LARGE`、不读完。
+ * 按字节上限读完请求体的原始字节，超限返回 `TOO_LARGE`、不读完。
  * - `Content-Length` 是纯数字且超限：一个字节都不读（Workers / Edge 上 body 是 ReadableStream，同样不拉流）；
  * - 没有、不是纯数字、或撒谎（声明小、实际大）：边读边数，数过上限即取消读取——判据始终是真正读到的字节，头只用来提前拒。
  * 读流本身出错（客户端中途断开）原样抛，由调用方与 JSON 解析失败同口径回 400
  */
-async function readBodyText(request: Request, limit: number): Promise<string | typeof TOO_LARGE> {
+async function readBodyBytes(
+  request: Request,
+  limit: number,
+): Promise<Uint8Array<ArrayBuffer> | typeof TOO_LARGE> {
   const declared = request.headers.get("content-length")?.trim()
   if (declared !== undefined && /^\d+$/.test(declared) && Number(declared) > limit) return TOO_LARGE
   const stream = request.body
-  if (stream === null) return ""
+  if (stream === null) return new Uint8Array(0)
   const reader = stream.getReader()
   const chunks: Uint8Array[] = []
   let total = 0
@@ -147,7 +150,13 @@ async function readBodyText(request: Request, limit: number): Promise<string | t
     bytes.set(chunk, offset)
     offset += chunk.byteLength
   }
-  return new TextDecoder().decode(bytes)
+  return bytes
+}
+
+/** `readBodyBytes` 再按 UTF-8 解码（与 `request.json()` 同一解码：去 BOM、坏字节换替换符） */
+async function readBodyText(request: Request, limit: number): Promise<string | typeof TOO_LARGE> {
+  const bytes = await readBodyBytes(request, limit)
+  return bytes === TOO_LARGE ? TOO_LARGE : new TextDecoder().decode(bytes)
 }
 
 /** 会话 id 回在响应头里，客户端不必等 start 帧就能拿到（新会话时尤其有用） */
@@ -1853,9 +1862,12 @@ export function createAgentHandler(
  * 按会话路由（2026-12-15，子代理按类委派）：一个 HTTP 入口后面挂几个 handler（主 agent 与各类子代理）时，按请求里的 sessionId
  * 选交给哪一个——分支会话的续跑状态是它那一类的定义签的，交错 handler 会 `config_mismatch`。
  *
- * GET 看 URL 的 `sessionId`；POST 先按 `maxBodyBytes` 读请求体（与 handler 同一个 `readBodyText`，超限 413、不读完）再取 `sessionId`，
- * 用读到的文本重建请求交下去。路由在鉴权之前，所以上限必须在这里守住：宿主自己 `request.clone().json()` 会绕过它。
- * 请求体不是 JSON、没有 sessionId（新会话）、读流出错时 `handlerFor(undefined)`，由那个 handler 照常回 400 / 起新会话。
+ * GET 看 URL 的 `sessionId`；POST 先按 `maxBodyBytes` 读请求体（与 handler 同一个 `readBodyBytes`，超限 413、不读完）再取 `sessionId`，
+ * 用读到的**原始字节**重建请求交下去（不是解码再编码的文本：非法 UTF-8 每字节会膨胀成三字节的替换符），旧的
+ * `content-length` / `transfer-encoding` 头去掉。路由在鉴权之前，所以上限必须在这里守住：宿主自己 `request.clone().json()` 会绕过它。
+ * 读流出错直接回 400；请求体不是 JSON、没有 sessionId（新会话）、sessionId 不合规（空串、非 ASCII、非字符串，同 handler 的
+ * `SESSION_ID_RE`）时 `handlerFor(undefined)`，由那个 handler 照常回 400 / 起新会话。
+ * `handlerFor` 收到的是**不可信字符串**（`__proto__`、`constructor` 也是合法 id）：查表用 `Map` 或 `Object.hasOwn`，不要直接下标取对象属性。
  * 只做选择，不鉴权：`principal` / `authorizeSession` 仍在被选中的 handler 里
  */
 export function routeBySession(
@@ -1868,27 +1880,30 @@ export function routeBySession(
   return async (request, ctx) => {
     if (request.method !== "POST") {
       const id = new URL(request.url).searchParams.get("sessionId")
-      return handlerFor(id ?? undefined)(request, ctx)
+      return handlerFor(isValidSessionId(id) ? id : undefined)(request, ctx)
     }
-    let text: string | typeof TOO_LARGE
+    let bytes: Uint8Array<ArrayBuffer> | typeof TOO_LARGE
     try {
-      text = await readBodyText(request, limit)
+      bytes = await readBodyBytes(request, limit)
     } catch {
       return json(400, { error: "bad_request", message: "request body is not valid JSON" })
     }
-    if (text === TOO_LARGE)
+    if (bytes === TOO_LARGE)
       return json(413, {
         error: "payload_too_large",
         message: `request body exceeds the limit of ${limit} bytes`,
       })
     let sessionId: string | undefined
     try {
-      const body = JSON.parse(text) as { sessionId?: unknown } | null
-      if (typeof body?.sessionId === "string") sessionId = body.sessionId
+      const body = JSON.parse(new TextDecoder().decode(bytes)) as { sessionId?: unknown } | null
+      if (isValidSessionId(body?.sessionId)) sessionId = body.sessionId
     } catch {
       sessionId = undefined
     }
-    const rebuilt = new Request(request.url, { method: "POST", headers: request.headers, body: text })
+    const headers = new Headers(request.headers)
+    headers.delete("content-length")
+    headers.delete("transfer-encoding")
+    const rebuilt = new Request(request.url, { method: "POST", headers, body: bytes })
     return handlerFor(sessionId)(rebuilt, ctx)
   }
 }

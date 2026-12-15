@@ -10,6 +10,7 @@ import {
   InMemoryEventLog,
   type LoopConfig,
   type RunResult,
+  resolveSocketContributions,
   runLoop,
   type TurnContext,
 } from "@reinsjs/core"
@@ -35,7 +36,7 @@ import {
   isCompactRequest,
   renderCompactRequest,
 } from "./request.js"
-import { COMPACT_REQUEST_RULE, COMPACT_RULES, RECALL_TOOL_DESCRIPTION } from "./rules.js"
+import { COMPACT_REQUEST_RULE, COMPACT_RULES, compactRules, RECALL_TOOL_DESCRIPTION } from "./rules.js"
 
 const registry = createCoreRegistry()
 const MODEL = { provider: "scripted", id: "scripted" }
@@ -1249,5 +1250,37 @@ describe("compact：到线请模型整理（OPT-261030-3 / OPT-261031-1）", () 
     } as unknown as TurnContext
     // 估算 500（50%）+ 开销 300 → 80%
     expect(contextUsageRatio(ctx)).toBeCloseTo(0.8)
+  })
+})
+
+describe("缺省规则四种组合逐字快照（进系统提示与 configHash）", () => {
+  // 2026-12-15 重构前取的快照：force × recall 四种组合的长度与 SHA-256。改措辞是有意变化，须同时更新这里
+  const SNAPSHOT: Record<string, [number, string]> = {
+    "true/true": [1755, "2dc6bd186a4b7fd3f16c2392ca7290e61f6454e24c2297cf1b5479e9aa2937b8"],
+    "true/false": [1677, "7db8dafccf5ea720bef8dc366d87d713878d1ef8e602851a310d839c67990383"],
+    "false/true": [1556, "4fd4da759b8975a6a890cde9f4439bb0bf13673b76a3662555aad55eb82555c6"],
+    "false/false": [1478, "601132010404f1f82e89a4406bb2f3abec56c828d4a0a08868fa45315ed8a822"],
+  }
+  const sha256 = async (text: string) =>
+    Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text))))
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("")
+
+  it("compact({ force, recall }) 的系统提示与 compactRules({ force, recall }) 逐字等于快照；COMPACT_RULES 是缺省组合", async () => {
+    expect(COMPACT_RULES).toBe(compactRules())
+    for (const force of [true, false]) {
+      for (const recall of [true, false]) {
+        const socket = compact({ recall, ...(force ? {} : { force: false as const }) })
+        const { systemPrompt } = await resolveSocketContributions({
+          log: new InMemoryEventLog(),
+          model: { provider: "p", id: "m" },
+          sockets: [socket],
+        })
+        const text = systemPrompt ?? ""
+        const key = `${force}/${recall}`
+        expect([text.length, await sha256(text)], key).toEqual(SNAPSHOT[key])
+        expect(compactRules({ force, recall }), key).toBe(text)
+      }
+    }
   })
 })

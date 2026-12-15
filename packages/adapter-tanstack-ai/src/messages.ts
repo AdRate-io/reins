@@ -105,7 +105,7 @@ export function toModelMessages(events: readonly Event[], opts: ToModelMessagesO
   const releaseDeferred = () => {
     for (const d of deferred) {
       messages.push(d.msg)
-      land(d.event, "lossy", d.landing, `${d.note}；${DEFERRED_NOTE}`)
+      land(d.event, "lossy", d.landing, `${d.note}; ${DEFERRED_NOTE}`)
     }
     deferred.length = 0
   }

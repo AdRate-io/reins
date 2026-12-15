@@ -277,7 +277,7 @@ export function eventsToContext(input: ToContextInput): { context: Context; land
   const releaseDeferred = () => {
     for (const d of deferred) {
       messages.push(d.msg)
-      land(d.event, d.kind, d.landing, d.note ? `${d.note}；${DEFERRED_NOTE}` : DEFERRED_NOTE)
+      land(d.event, d.kind, d.landing, d.note ? `${d.note}; ${DEFERRED_NOTE}` : DEFERRED_NOTE)
     }
     deferred.length = 0
   }

@@ -10,6 +10,7 @@
 import { mkdir, writeFile } from "node:fs/promises"
 import { dirname } from "node:path"
 import { createInterface } from "node:readline/promises"
+import { fileURLToPath } from "node:url"
 import type { ApprovalDecisionInput, Event, RunResult } from "@reinsjs/agent"
 import { buildAgent, closeMcp, readMcpConfig } from "./agent.ts"
 import { startInventoryServer } from "./server.ts"
@@ -105,7 +106,7 @@ while (result.status === "paused" && result.reason === "approval") {
 }
 rl.close()
 
-const out = flag("--out") ?? new URL(`./recordings/${sessionId}.jsonl`, import.meta.url).pathname
+const out = flag("--out") ?? fileURLToPath(new URL(`./recordings/${sessionId}.jsonl`, import.meta.url))
 await mkdir(dirname(out), { recursive: true })
 const agent = buildAgent()
 const lines: string[] = []

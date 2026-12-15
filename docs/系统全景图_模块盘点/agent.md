@@ -4,7 +4,7 @@
 
 ## 1 架构概览
 
-`@reinsjs/agent` 是"装一个包就能用"的门面，本身只有 `create-agent.ts`（118 行，2026-12-07 实测）与 `as-tool.ts`（405 行，2026-12-12 实测）两份实现。它做三件事：提供 `createAgent`、提供 `asTool`（子代理即工具，§10.1），以及原样再导出 `@reinsjs/core`、`@reinsjs/server`、`@reinsjs/ui-agui` 三个包的全部公开面。降级层（`@reinsjs/lowering-pi`，带 pi-ai 依赖）**不**在再导出之列，要单独 import。
+`@reinsjs/agent` 是"装一个包就能用"的门面，本身只有 `create-agent.ts` 与 `as-tool.ts` 两份实现。它做三件事：提供 `createAgent`、提供 `asTool`（子代理即工具，§10.1），以及原样再导出 `@reinsjs/core`、`@reinsjs/server`、`@reinsjs/ui-agui` 三个包的全部公开面。降级层（`@reinsjs/lowering-pi`，带 pi-ai 依赖）**不**在再导出之列，要单独 import。
 
 `createAgent` 不引入任何新概念，只做两次拆包 + 两个缺省值：把 `BoundModel` 拆成 `model` + `lowering`，把 `Stores` 拆成 `log` / `blobs` / `memory`，拼成 `AgentDefinition`；再用它建 handler，缺省编码换成 AG-UI，`store.runLease` 存在时缺省登记表换成 `leasedRunRegistry(store.runLease)`（D4，宿主自传 `handler.runs` 优先）。
 

@@ -14,6 +14,7 @@ import { describe, expect, it } from "vitest"
 import { handoff } from "../handoff/index.js"
 import {
   assertLimits,
+  BUDGET_CONTEXT_PAUSE_CODE,
   BUDGET_PAUSE_CODE,
   type BudgetHit,
   budget,
@@ -356,6 +357,34 @@ describe("budget × runLoop", () => {
     expect(invalid.result).toMatchObject({ status: "paused", reason: "budget" })
     expect(invalid.tail?.type).toBe("core.run_paused")
     expect(invalid.tail?.payload).not.toHaveProperty("code")
+  })
+
+  it("缺省原因码按续跑能不能解开分两个：单维 contextTokens、context 与 turns 同时触顶都是 reins.budget_context；宿主给了 code 以宿主为准", async () => {
+    const turns = (limits: Parameters<typeof budget>[0]["limits"], code?: () => string) =>
+      drain(
+        runLoop(
+          config(
+            new ScriptedLowering([
+              {
+                drafts: [callTool("c1", "add", { a: 1, b: 1 })],
+                outcome: { usage: { input: 100, output: 5, cacheRead: 900, cacheWrite: 50 } },
+              },
+              { drafts: [say("好")] },
+            ]),
+            new InMemoryEventLog(),
+            { sockets: [budget({ limits, ...(code ? { code } : {}) })] },
+          ),
+        ),
+      )
+    const codeOf = (result: RunResult) =>
+      result.status === "paused" && result.interruptions[0]?.kind === "budget"
+        ? result.interruptions[0].code
+        : undefined
+    expect(BUDGET_CONTEXT_PAUSE_CODE).toBe("reins.budget_context")
+    expect(codeOf((await turns({ contextTokens: 1000 })).result)).toBe(BUDGET_CONTEXT_PAUSE_CODE)
+    expect(codeOf((await turns({ contextTokens: 1000, turns: 1 })).result)).toBe(BUDGET_CONTEXT_PAUSE_CODE)
+    expect(codeOf((await turns({ turns: 1 })).result)).toBe(BUDGET_PAUSE_CODE)
+    expect(codeOf((await turns({ contextTokens: 1000 }, () => "acme.ctx")).result)).toBe("acme.ctx")
   })
 
   it("续跑即再批一份预算：同一会话再起 runLoop，从零计，跑到 done", async () => {

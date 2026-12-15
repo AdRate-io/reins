@@ -276,6 +276,39 @@ describe("consumeChatStream", () => {
     ])
   })
 
+  it("retryable 结构化给出：流没收尾 / 空档超时 / 资源不足 → true；内容过滤与永久类错误帧 → false；判不出不给", async () => {
+    const errFrame = (error: Record<string, unknown>): SseMessage => ({ data: JSON.stringify({ error }) })
+    const outcomeOf = async (msgs: SseMessage[]) => (await run(msgs)).outcome
+    expect((await outcomeOf([chunk({ content: "半" })])).retryable).toBe(true)
+    expect((await outcomeOf([finish("insufficient_system_resource"), { data: "[DONE]" }])).retryable).toBe(
+      true,
+    )
+    expect((await outcomeOf([finish("content_filter"), { data: "[DONE]" }])).retryable).toBe(false)
+    expect((await outcomeOf([errFrame({ code: "rate_limit_exceeded", message: "slow" })])).retryable).toBe(
+      true,
+    )
+    expect((await outcomeOf([errFrame({ type: "server_error", message: "boom" })])).retryable).toBe(true)
+    expect((await outcomeOf([errFrame({ code: "insufficient_quota", message: "q" })])).retryable).toBe(false)
+    expect((await outcomeOf([errFrame({ code: "invalid_api_key", message: "k" })])).retryable).toBe(false)
+    // 判不出：中转站的数字码、没见过的码、服务端中止——不给，交 core 兜底
+    expect("retryable" in (await outcomeOf([errFrame({ code: 503, message: "busy" })]))).toBe(false)
+    expect("retryable" in (await outcomeOf([errFrame({ code: "weird", message: "x" })]))).toBe(false)
+    expect("retryable" in (await outcomeOf([finish("aborted"), { data: "[DONE]" }]))).toBe(false)
+    expect("retryable" in (await outcomeOf([chunk({ content: "a" }), finish("stop")]))).toBe(false)
+
+    const msgs = [chunk({ content: "半" }), chunk({ content: "截" })]
+    const timedOut = await consume(iter(msgs, { throwAfter: 1 }), { timedOut: () => true, timeoutMs: 5 })
+    expect(timedOut.outcome.retryable).toBe(true)
+    // 读流中途抛错：不沿用"流没收尾 → true"，错误对象已丢只剩文案，交 core 兜底
+    const net = await consume(iter(msgs, { throwAfter: 1 }), {})
+    expect("retryable" in net.outcome).toBe(false)
+    const aborted = new AbortController()
+    aborted.abort()
+    const a = await consume(iter(msgs, { throwAfter: 1 }), { signal: aborted.signal })
+    expect(a.outcome.stopReason).toBe("aborted")
+    expect("retryable" in a.outcome).toBe(false)
+  })
+
   it("读流中途出错：先交出部分草稿，宿主中止判 aborted、超时判 error(timed out)、其它按错误文案（带 cause.code）", async () => {
     const msgs = [chunk({ content: "半" }), chunk({ content: "截" }), finish("stop")]
     // 宿主中止：fetch 的流读取会以 AbortError 拒绝，这里用抛错模拟

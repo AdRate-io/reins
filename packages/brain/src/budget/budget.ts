@@ -6,7 +6,9 @@
  *
  * 做法：`onTurnEnd` 里对照 `ctx.budget`（循环在模型调用后已更新 tokensSpent / lastUsage，进 onTurnEnd 前刷新 wallMs、含本轮工具耗时），任一维 **用量 ≥ 上限**
  * 即返回 `{ pause: { reason: "budget", code, note } }`，循环 append `run_paused(reason=budget)` 并以 paused 返回，note 进
- * `Interruption` 给宿主看；原因码 `code`（缺省 `BUDGET_PAUSE_CODE`）随暂停落库，事后与"连续整理失败""宿主自己的配额"分得开。模型轮只在模型本轮还要继续（有工具调用）时拦：模型已经收尾作答的轮，循环本来就要停，
+ * `Interruption` 给宿主看；原因码 `code` 随暂停落库，事后与"连续整理失败""宿主自己的配额"分得开。缺省码按"续跑能不能解开"分两个：
+ * 触顶维度含 contextTokens（续跑不重置）用 `BUDGET_CONTEXT_PAUSE_CODE`，只有单次运行四维用 `BUDGET_PAUSE_CODE`——
+ * 分支投回主会话的通知据此只对后者说"续一次即新额度"。模型轮只在模型本轮还要继续（有工具调用）时拦：模型已经收尾作答的轮，循环本来就要停，
  * 把一个自然结束的 run 改成"暂停"只会让宿主续跑一个没事可做的会话。补跑批与回填收尾批（`ctx.batch.resumed`，没有本轮模型输出）
  * 之后循环还要问模型，也要拦，但只查 run 级四维、不查 contextTokens：它读的是继承来的上一次请求，本 run 还没问过模型。
  *
@@ -54,7 +56,8 @@ export interface BudgetOptions {
   /** 暂停说明（给宿主看，进 Interruption.note）；缺省英文一句话列出触顶的维度 */
   note?: (hits: readonly BudgetHit[]) => string
   /**
-   * 暂停原因码（AdRate 建议 16），缺省恒为 `BUDGET_PAUSE_CODE`。缺省不把维度编进码里：可能多维同时触顶，一个码装不下；
+   * 暂停原因码（AdRate 建议 16）。缺省按"续跑能不能解开"给两个：触顶维度含 contextTokens（续跑不重置，多维同时触顶也归这里）
+   * 为 `BUDGET_CONTEXT_PAUSE_CODE`，只有单次运行四维为 `BUDGET_PAUSE_CODE`。缺省不再细分维度：可能多维同时触顶，一个码装不下；
    * 要按维度区分的宿主在这里自己算（如 `(hits) => \`acme.budget.${hits[0].dimension.toLowerCase()}\``——维度名带大写，要先转小写）。
    * 返回值须满足 core 的 `PAUSE_CODE_RE`（只收小写），否则码被丢掉、记一条非终结 `core.error`，暂停照常
    */
@@ -63,8 +66,16 @@ export interface BudgetOptions {
 
 export const BUDGET_SOCKET_NAME = "budget"
 
-/** 本模块暂停时的缺省原因码（`reins.` 前缀留给内置来源） */
+/** 本模块暂停时的缺省原因码：只有单次运行四维（totalTokens / turns / toolCalls / wallMs）触顶，续跑即新额度（`reins.` 前缀留给内置来源） */
 export const BUDGET_PAUSE_CODE = "reins.budget"
+
+/** 缺省原因码：触顶维度含 contextTokens。续跑不重置它，要整理或交接才解得开 */
+export const BUDGET_CONTEXT_PAUSE_CODE = "reins.budget_context"
+
+/** 缺省原因码：触顶维度含 contextTokens 就是上下文码（续跑解不开），否则是单次运行码 */
+function defaultCodeOf(hits: readonly BudgetHit[]): string {
+  return hits.some((h) => h.dimension === "contextTokens") ? BUDGET_CONTEXT_PAUSE_CODE : BUDGET_PAUSE_CODE
+}
 
 /** 上限必须是正的有限数；构造期就拒绝，免得跑起来才发现"0 上限"把一切都拦了 */
 export function assertLimits(limits: BudgetLimits): void {
@@ -159,7 +170,11 @@ export function budget(opts: BudgetOptions): Socket {
       const hits = checkBudget(ctx.budget, resumed ? perRunLimitsOf(opts.limits) : opts.limits)
       if (hits.length === 0) return undefined
       return {
-        pause: { reason: "budget", code: opts.code ? opts.code(hits) : BUDGET_PAUSE_CODE, note: note(hits) },
+        pause: {
+          reason: "budget",
+          code: opts.code ? opts.code(hits) : defaultCodeOf(hits),
+          note: note(hits),
+        },
       }
     },
   }

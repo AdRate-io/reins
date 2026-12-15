@@ -383,6 +383,41 @@ describe("consumeResponsesStream", () => {
     expect(other.outcome).toMatchObject({ stopReason: "error", errorMessage: "socket hang up" })
   })
 
+  it("retryable 结构化给出：没终态 / 空档超时 / 暂时性错误码 → true；内容过滤与永久类错误码 → false；判不出不给", async () => {
+    const outcomeOf = async (events: unknown[], extra: Record<string, unknown> = {}) =>
+      (await collect(consumeResponsesStream({ messages: feed(events), origin, ...extra }))).outcome as {
+        retryable?: boolean
+      }
+    const failed = (code: string) => ({
+      type: "response.failed",
+      response: { id: "r", status: "failed", error: { code, message: "m" } },
+    })
+    const incomplete = (reason: string) => ({
+      type: "response.incomplete",
+      response: { id: "r", status: "incomplete", incomplete_details: { reason } },
+    })
+    expect((await outcomeOf([created])).retryable).toBe(true)
+    expect((await outcomeOf([created, failed("rate_limit_exceeded")])).retryable).toBe(true)
+    expect((await outcomeOf([created, failed("server_error")])).retryable).toBe(true)
+    expect(
+      (await outcomeOf([created, { type: "error", code: "invalid_prompt", message: "m" }])).retryable,
+    ).toBe(false)
+    expect((await outcomeOf([created, incomplete("content_filter")])).retryable).toBe(false)
+    expect("retryable" in (await outcomeOf([created, failed("invalid_image")]))).toBe(false)
+    expect("retryable" in (await outcomeOf([created, incomplete("other")]))).toBe(false)
+
+    async function* broken(): AsyncGenerator<SseMessage> {
+      yield { data: JSON.stringify(created) }
+      throw new Error("socket hang up")
+    }
+    const timed = await collect(
+      consumeResponsesStream({ messages: broken(), origin, timedOut: () => true, timeoutMs: 7 }),
+    )
+    expect((timed.outcome as { retryable?: boolean }).retryable).toBe(true)
+    const other = await collect(consumeResponsesStream({ messages: broken(), origin }))
+    expect("retryable" in (other.outcome as object)).toBe(false)
+  })
+
   it("function_call 入参解析不了原样存字符串；output_item.done 没先 added 也能建项", async () => {
     const { drafts, outcome } = await collect(
       consumeResponsesStream({

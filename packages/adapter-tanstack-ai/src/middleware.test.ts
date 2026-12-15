@@ -31,9 +31,11 @@ import {
   InMemoryMemoryStore,
   lastRunMarker,
   OUTCOME_UNKNOWN_TEXT,
+  RunStop,
   roughTokenEstimate,
   runStatusOf,
   type Socket,
+  STOPPED_IN_PROGRESS_TEXT,
   type ToolBatch,
   toolStartedAt,
   withStartedAt,
@@ -2428,6 +2430,25 @@ describe("reinsMiddleware：终结记号（会话运行状态）", () => {
     const events = await all(f.log)
     expect(terminals(events)).toHaveLength(1)
     expect(events.at(-1)).toMatchObject({ type: "core.run_paused", payload: { reason: "host" } })
+  })
+
+  it("可重放工具被用户停止掐断：落停止口径的'做了一半'，不落 Tool execution failed（与 runLoop 同口径）", async () => {
+    const controller = new AbortController()
+    const lookup = toolDefinition({
+      name: "lookup",
+      description: "查询",
+      inputSchema: { type: "object", properties: {} },
+      metadata: { reins: { risk: "low" } },
+    }).server(async () => {
+      controller.abort(new RunStop())
+      throw controller.signal.reason
+    })
+    const f = fixture([{ blocks: [callTool("c1", "lookup", {})] }, { blocks: [say("never")] }])
+    await f.run({ messages: [user("查")], tools: [lookup], abortController: controller }).catch(() => {})
+    const result = (await all(f.log)).find(
+      (e): e is CoreEventOf<"core.tool_result"> => e.type === "core.tool_result",
+    )
+    expect(result?.payload.content).toEqual([{ type: "text", text: STOPPED_IN_PROGRESS_TEXT }])
   })
 
   it("审批 wait 后连接被取消：引擎 finally 补调 onAbort，但不再追加 run_paused(host) 盖掉审批暂停", async () => {

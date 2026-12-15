@@ -19,9 +19,11 @@ import {
   type PausedSubagent,
   type PauseReason,
   RUN_MARKER_TYPES,
+  type RunStatus,
   runStatusOf,
   type StopBy,
 } from "@reinsjs/core"
+import { BUDGET_PAUSE_CODE } from "../budget/budget.js"
 import {
   APPROVAL_COMMENT_MAX,
   approvalCommentText,
@@ -32,10 +34,14 @@ import {
   BRANCH_REPLY_SOURCE,
   BRANCH_SEND_TOOL_NAME,
   BRANCH_TEXT_MAX,
+  branchPerRunLimitText,
   branchReplyTruncatedText,
+  branchStoppedByHostBody,
   branchStoppedByHostText,
   branchStoppedByParentText,
+  branchStoppedByUserBody,
   branchStoppedByUserText,
+  branchStoppedWithSessionBody,
   branchStoppedWithSessionText,
   DEFAULT_BRANCH_REPLY_MAX_CHARS,
   MIN_BRANCH_REPLY_MAX_CHARS,
@@ -60,6 +66,12 @@ export type BranchReply =
       awaiting?: AwaitingCall[]
       /** 冒泡上来、没在等外部答复的子代理暂停（core `run_paused.subagents`）：分出"分支自己触顶"与"分支的子代理卡住" */
       subagents?: PausedSubagent[]
+      /**
+       * 本分支任务以来（任务之后，不含从主会话复制来的历史）触了 budget 单次运行上限的暂停次数，含这一次
+       * （`reason: "budget"`、未停止、`code === BUDGET_PAUSE_CODE`）。只在这一次本身就是这种暂停时给出；
+       * 投回主会话的通知据此写明"第几次触顶"，由主会话模型自己权衡要不要再续
+       */
+      budgetPauses?: number
       text: string
     }
   /** 还在跑、中断、没有任何 run、读不出最后一条标记 */
@@ -94,7 +106,8 @@ export function branchReplyOf(
     status.state !== "paused"
   )
     return { status: "unknown" }
-  const text = replyTextOf(shells, branchTaskOf(shells)?.seq, registry)
+  const taskSeq = branchTaskOf(shells)?.seq
+  const text = replyTextOf(shells, taskSeq, registry)
   switch (status.state) {
     case "done":
       return { status: "done", seq: status.seq, text }
@@ -112,9 +125,36 @@ export function branchReplyOf(
         ...(status.code !== undefined ? { code: status.code } : {}),
         ...(Array.isArray(status.awaiting) ? { awaiting: status.awaiting } : {}),
         ...(status.subagents !== undefined ? { subagents: status.subagents } : {}),
+        ...(isPerRunBudgetPause(status)
+          ? { budgetPauses: perRunBudgetPausesOf(shells, taskSeq, registry) }
+          : {}),
         text,
       }
   }
+}
+
+/** budget 单次运行上限的暂停（续一次即新额度）：上下文超限、整理卡住、宿主自定义码都不算 */
+function isPerRunBudgetPause(status: RunStatus): boolean {
+  return (
+    status.state === "paused" &&
+    status.reason === "budget" &&
+    !status.stopped &&
+    status.code === BUDGET_PAUSE_CODE
+  )
+}
+
+/** 分支任务之后的单次运行触顶次数；每条 run_paused 经 `runStatusOf` 读（与结局同一判据） */
+function perRunBudgetPausesOf(
+  shells: readonly Event[],
+  taskSeq: number | undefined,
+  registry: EventSchemaRegistry,
+): number {
+  let n = 0
+  for (const e of shells) {
+    if (e.type !== "core.run_paused" || (taskSeq !== undefined && e.seq <= taskSeq)) continue
+    if (isPerRunBudgetPause(runStatusOf({ held: false, lastMarker: e, registry }))) n++
+  }
+  return n
 }
 
 /** 本次 run 的最后回复：范围内最后一条 tool_call 之后的 model_text（没有 tool_call 取全部），按 seq 以换行拼接、trim */
@@ -194,7 +234,7 @@ export function branchReplyDraft(
     default:
       body = reply.stopped
         ? `${stoppedNoticeOf(id, reply.stoppedBy)}${lastWords}`
-        : `[Branch "${id}" is paused (${reply.reason}).]${lastWords}`
+        : `${pausedNoticeOf(id, reply)}${lastWords}`
   }
   if (truncated) body += `\n${branchReplyTruncatedText(id, maxChars)}`
   return {
@@ -203,6 +243,31 @@ export function branchReplyDraft(
     trust: "untrusted",
     provenance: { source: BRANCH_REPLY_SOURCE, ref: `${id}#${reply.seq}` },
     payload: { content: [{ type: "text", text: body }] },
+  }
+}
+
+/**
+ * 未停止的暂停通知：只有 budget 单次运行触顶（续一次即新额度）讲明可续与第几次；其余原因码（上下文超限、整理卡住、
+ * 宿主自定义码、host 暂停）保持只报原因——未经真模型验证，且续跑不一定解得开
+ */
+function pausedNoticeOf(id: string, reply: Extract<BranchReply, { status: "paused" }>): string {
+  if (reply.reason === "budget" && reply.code === BUDGET_PAUSE_CODE)
+    return branchPerRunLimitText(id, reply.budgetPauses ?? 1)
+  return `[Branch "${id}" is paused (${reply.reason}).]`
+}
+
+/**
+ * 停止通知的无框正文（user / cascade / host 三种来源）：branch_stop 发现分支之前就被别人停了时，接在结果开头。
+ * parent 不走这里（branch_stop 自己停的另有结果文案）；缺失按 user
+ */
+export function stoppedNoticeBodyOf(id: string, by: Exclude<StopBy, "parent"> | undefined): string {
+  switch (by) {
+    case "host":
+      return branchStoppedByHostBody(id)
+    case "cascade":
+      return branchStoppedWithSessionBody(id)
+    default:
+      return branchStoppedByUserBody(id)
   }
 }
 

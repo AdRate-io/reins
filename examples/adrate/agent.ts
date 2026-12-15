@@ -13,6 +13,7 @@
  */
 import { execFileSync } from "node:child_process"
 import { mkdirSync } from "node:fs"
+import { fileURLToPath } from "node:url"
 import { approval, budget, compact, handoff, inlineSkills, memory, perception, pins, skills, spill } from "@reinsjs/brain"
 import { anthropic, anthropicMessages, deepseek } from "@reinsjs/lowering-fetch"
 import { sqliteStores } from "@reinsjs/store-sqlite"
@@ -125,8 +126,8 @@ function signingSecret(): string {
 export const agent = createAgent({
   model,
   store: (() => {
-    mkdirSync(here("./data/").pathname, { recursive: true })
-    return sqliteStores(openSqlite(here("./data/adrate.db").pathname))
+    mkdirSync(fileURLToPath(here("./data/")), { recursive: true })
+    return sqliteStores(openSqlite(fileURLToPath(here("./data/adrate.db"))))
   })(),
   tools: adrateTools(),
   systemPrompt: ROLE,

@@ -650,4 +650,21 @@ describe("handoff × 同批 pin（BUG-261212-6）：带走的是轮末仍生效�
     // other 同时出现在视图与 extra（填法不同的循环兜底）：只带一份；v2 取代 v1
     expect(texts(carriedPins(ctx, [other, v2]))).toEqual(["other", "v2"])
   })
+
+  it("carriedPins 照带原 pin 的信任标注：宿主手写的 actor system + untrusted pin 交接后仍是 untrusted", () => {
+    const hostPin = {
+      id: "p",
+      seq: 2,
+      at: 1_800_000_000_000,
+      sessionId: SESSION,
+      type: "core.system_note",
+      schemaVersion: 1,
+      actor: "system",
+      trust: "untrusted",
+      payload: { kind: "pin", text: "from a web page" },
+    } as unknown as Event
+    const ctx = { timeline: [hostPin], events: [hostPin] } as unknown as TurnContext
+    const [carried] = carriedPins(ctx)
+    expect([carried?.actor, carried?.trust]).toEqual(["system", "untrusted"])
+  })
 })

@@ -139,3 +139,6 @@ export const SEARCH_FAILED_WITH_CURSOR_TEXT =
   "Searching sessions failed; try again later, or search again without the cursor."
 export const LIST_MALFORMED_TEXT =
   "Could not list sessions: the host's session source returned malformed data."
+/** 宿主 search 返回畸形数据：不说"稍后再试"——重试一个必然再错的调用没有意义（与 LIST_MALFORMED_TEXT 同构） */
+export const SEARCH_MALFORMED_TEXT =
+  "Could not search sessions: the host's session source returned malformed data."

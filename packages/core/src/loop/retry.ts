@@ -26,16 +26,23 @@ export interface RetryOptions {
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>
 }
 
-/** 一次模型调用失败的两种形态：降级层抛了异常，或流正常收尾但 stopReason = error */
-export type ModelCallFailure = { kind: "thrown"; error: unknown } | { kind: "outcome"; message: string }
+/**
+ * 一次模型调用失败的两种形态：降级层抛了异常，或流正常收尾但 stopReason = error。
+ * outcome 形态的 `retryable` 是降级层结构化给出的判定（`LoweringOutcome.retryable`），给了就只按它定
+ */
+export type ModelCallFailure =
+  | { kind: "thrown"; error: unknown }
+  | { kind: "outcome"; message: string; retryable?: boolean }
 
 export const DEFAULT_RETRY_MAX_ATTEMPTS = 3
 export const DEFAULT_RETRY_BASE_DELAY_MS = 1000
 export const DEFAULT_RETRY_MAX_DELAY_MS = 8000
 
 /**
- * 判定顺序（R3，2026-09-10）：结构化信息优先，文案关键词只兜底。
+ * 判定顺序：结构化信息优先，文案关键词只兜底。
  *
+ * 0. 降级层结构化给出的判定（outcome 形态的 `retryable`）：给了就**只按它定**。失败是什么性质降级层最清楚（流提前断了、
+ *    空闲超时、厂商回了 overloaded），自家降级层一律在判定得出的出口给出；下面几条只为第三方降级层与透传的上游错误兜底。
  * 1. 明确永久：宿主中止（AbortError / APIUserAbortError）、降级层配置错（LoweringError）。
  * 2. SDK 连接层错误类（APIConnectionError / APIConnectionTimeoutError，两家 SDK 同名）：请求根本没到或没回来，瞬断。
  * 3. 服务端明示：响应头 `x-should-retry: true|false`（两家 SDK 都认）。
@@ -65,7 +72,10 @@ const TRANSIENT_CODES: ReadonlySet<string> = new Set([
   "UND_ERR_BODY_TIMEOUT",
 ])
 
-/** 没有状态码时才用的文案兜底：网络层错误码字样、连接被掐、超时、过载 / 限流、流提前结束 */
+/**
+ * 没有状态码时才用的文案兜底：网络层错误码字样、连接被掐、超时、过载 / 限流。
+ * 不认自家降级层的报错措辞（如"流提前结束"）：它们已经结构化给出 `retryable`，靠措辞匹配改一句就静默不再重试
+ */
 const TRANSIENT_PATTERNS: readonly RegExp[] = [
   /\b(ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|EPIPE|ENOTFOUND|ENETUNREACH|ECONNABORTED|UND_ERR_[A-Z_]+TIMEOUT|UND_ERR_SOCKET)\b/,
   /\bterminated\b/i,
@@ -78,8 +88,6 @@ const TRANSIENT_PATTERNS: readonly RegExp[] = [
   /too many requests/i,
   /temporarily unavailable/i,
   /service unavailable/i,
-  /\bstream (ended|closed) (before|prematurely)/i,
-  /pi-ai 流在 done \/ error 之前就结束了/,
 ]
 
 /** SDK 连接层错误类名（Anthropic 与 OpenAI SDK 同名） */
@@ -149,6 +157,7 @@ function structuredOf(error: unknown): {
 
 export function isTransientFailure(failure: ModelCallFailure): boolean {
   if (failure.kind === "outcome") {
+    if (failure.retryable !== undefined) return failure.retryable
     const status = statusFromMessage(failure.message)
     if (status !== undefined) return TRANSIENT_STATUS(status)
     return TRANSIENT_PATTERNS.some((re) => re.test(failure.message))

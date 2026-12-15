@@ -744,7 +744,7 @@ describe("D2：中断后写工具不重放", () => {
     expect((await resultTexts(log)).c1).toBe(OUTCOME_UNKNOWN_TEXT)
   })
 
-  it("感知 signal 的写工具被掐断：落'结果未知'而不是 Tool execution failed；只读工具照旧落失败", async () => {
+  it("感知 signal 的写工具被掐断：落'结果未知'而不是 Tool execution failed；只读工具被非停止中止不落结果、留 pending", async () => {
     for (const risk of [undefined, "low" as const]) {
       const log = new InMemoryEventLog()
       const ac = new AbortController()
@@ -759,11 +759,108 @@ describe("D2：中断后写工具不重放", () => {
         },
       }
       const lowering = new ScriptedLowering([{ drafts: [callTool("c1", "aware", {})] }])
-      await drain(runLoop(cfgOf(lowering, log, { tools: [aware], input: "go", signal: ac.signal })))
+      const { result } = await drain(
+        runLoop(cfgOf(lowering, log, { tools: [aware], input: "go", signal: ac.signal })),
+      )
       const text = (await resultTexts(log)).c1
-      if (risk) expect(text).toMatch(/^Tool execution failed/)
-      else expect(text).toBe(await startedText(log, "c1", OUTCOME_UNKNOWN_TEXT))
+      if (risk) {
+        expect(text).toBeUndefined()
+        expect(pendingToolCalls(await all(log)).map((c) => c.payload.toolCallId)).toEqual(["c1"])
+        expect(result.status).toBe("paused")
+      } else expect(text).toBe(await startedText(log, "c1", OUTCOME_UNKNOWN_TEXT))
     }
+  })
+
+  it("感知 signal 的可重放工具被停止掐断：按停止来源落'做了一半'，不落 Tool execution failed", async () => {
+    const cases: [RunStop, string][] = [
+      [new RunStop(), STOPPED_IN_PROGRESS_TEXT],
+      [new RunStop("cascade"), STOPPED_IN_PROGRESS_TEXT],
+      [new RunStop("parent"), PARENT_STOPPED_IN_PROGRESS_TEXT],
+      [new RunStop("host"), INTERRUPTED_IN_PROGRESS_TEXT],
+    ]
+    for (const [stop, expected] of cases) {
+      const log = new InMemoryEventLog()
+      const ac = new AbortController()
+      const aware: Tool = {
+        name: "aware",
+        description: "",
+        inputSchema: {},
+        risk: "low",
+        execute: async (_input, ctx) => {
+          // 真实形态：工具 await 到中止后抛 signal.reason（如 brain 的 throwIfAborted、把 signal 传给 fetch）
+          await new Promise<void>((resolve) => {
+            ctx.signal?.addEventListener("abort", () => resolve(), { once: true })
+            ac.abort(stop)
+          })
+          throw ctx.signal?.reason
+        },
+      }
+      const lowering = new ScriptedLowering([{ drafts: [callTool("c1", "aware", {})] }])
+      const { result } = await drain(
+        runLoop(cfgOf(lowering, log, { tools: [aware], input: "go", signal: ac.signal })),
+      )
+      expect((await resultTexts(log)).c1, stop.by).toBe(expected)
+      expect(pendingToolCalls(await all(log))).toEqual([])
+      expect(result.status).toBe("paused")
+    }
+  })
+
+  it("可重放工具被非停止中止（丢租约）：不落结果、抛错前 emit 的留痕已落盘，下个 run 补跑执行", async () => {
+    const log = new InMemoryEventLog()
+    const ac = new AbortController()
+    let runs = 0
+    const aware: Tool = {
+      name: "aware",
+      description: "",
+      inputSchema: {},
+      risk: "low",
+      execute: async (_input, ctx) => {
+        runs++
+        if (runs > 1) return "done"
+        ctx.emit({ type: "core.system_note", actor: "system", payload: { text: "trace" } })
+        await new Promise<void>((resolve) => {
+          ctx.signal?.addEventListener("abort", () => resolve(), { once: true })
+          ac.abort(new Error("lease lost"))
+        })
+        throw ctx.signal?.reason
+      },
+    }
+    const lowering = new ScriptedLowering([
+      { drafts: [callTool("c1", "aware", {})] },
+      { drafts: [say("ok")] },
+    ])
+    const first = await drain(
+      runLoop(cfgOf(lowering, log, { tools: [aware], input: "go", signal: ac.signal })),
+    )
+    expect(first.result.status).toBe("paused")
+    const afterFirst = await all(log)
+    expect((await resultTexts(log)).c1).toBeUndefined()
+    expect(pendingToolCalls(afterFirst).map((c) => c.payload.toolCallId)).toEqual(["c1"])
+    expect(afterFirst.some((e) => e.type === "core.system_note" && e.payload.text === "trace")).toBe(true)
+
+    const second = await drain(runLoop(cfgOf(lowering, log, { tools: [aware] })))
+    expect(second.result.status).toBe("done")
+    expect(runs).toBe(2)
+    expect((await resultTexts(log)).c1).toBe("done")
+  })
+
+  it("可重放工具自己抛普通错误（没中止）：仍是 Tool execution failed", async () => {
+    const log = new InMemoryEventLog()
+    const broken: Tool = {
+      name: "broken",
+      description: "",
+      inputSchema: {},
+      risk: "low",
+      execute: () => {
+        throw new Error("boom")
+      },
+    }
+    const lowering = new ScriptedLowering([
+      { drafts: [callTool("c1", "broken", {})] },
+      { drafts: [say("ok")] },
+    ])
+    await drain(runLoop(cfgOf(lowering, log, { tools: [broken], input: "go" })))
+    expect((await resultTexts(log)).c1).toBe("Tool execution failed: boom")
   })
 
   it("tool_started 模型不可见、不切批：补跑时 ctx.batch.calls 仍是同一批的全部调用", async () => {

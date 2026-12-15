@@ -58,19 +58,28 @@ export const COMPACT_NO_RECALL_RULE =
   "- Under each summary the harness lists the folded tool results as `seq N tool(arguments)` and folded user messages with images, video or audio as `seq N user message`. They stay in the session log, but you cannot bring them back yourself: whatever you may still need must be in your summary or `keep`."
 
 /**
- * 缺省规则。"何时整理"几条保持原样：OPT-261202-1 试过按"空间够 / 空间不够"改写、去掉"问题没解决时别整理"，
+ * 缺省规则，按 compact 的 force / recall 开关拼（与 handoffRules(carryPins) 同惯例）。"何时整理"几条保持原样：OPT-261202-1 试过按"空间够 / 空间不够"改写、去掉"问题没解决时别整理"，
  * DeepSeek 官方直连 48 格对照（2026-12-03，examples/eval/fixtures/onset-pause/rules-ab.ts）没过——
  * 有整理请求时新旧都 9/9 照做（旧文字并不妨碍照做），做到一半无请求时新旧都 0/3 主动整理（改文字动不了自发判断），
  * 副作用却出来了：53% 卡住重试的对照现场新版 1/3 乱整理，收尾现场主动整理从 2/3 掉到 0/3。
  * 只收了两处准确性修正：末条如实说机械兜底不写摘要、只列删了什么（core `defaultThresholdSummary`）；
  * "检查 pin"的提醒只留在 pins 规则里（没装 pins 时这里说它是空话）。改写前全文冻结在 fixture.ts 的 COMPACT_RULES_2026_11
  */
-export const COMPACT_RULES = `## Managing your context window
-You have a \`${COMPACT_TOOL_NAME}\` tool that folds earlier conversation into a summary you write. Status notes from the harness, if present, tell you how full the window is.
-- Compact when a sub-task is finished or the trajectory has converged and the folded details are no longer needed verbatim. Do it at a natural pause, not while acting on something.
-- Do not compact in the middle of a derivation, while a problem is still unresolved, or when you feel stuck: you would lose exactly the details you still need.
-- The summary replaces everything it folds, including earlier summaries. Carry forward the user's goals and constraints, decisions made and why, the current state, and what comes next. List each fact that must survive in \`keep\`. The most recent user message and pinned notes survive verbatim on their own.
-- Keep exact values, not just conclusions: identifiers, status and enum fields you verified, numbers, dates, error codes. "Checked, all ENABLE" loses the field values themselves.
-${COMPACT_RECALL_RULE}
-${COMPACT_REQUEST_RULE}
-- If you never compact, the harness cuts the oldest turns mechanically once the window nears its limit. It writes no summary, only a list of what was removed.`
+export function compactRules(opts: { force?: boolean; recall?: boolean } = {}): string {
+  // 缺省规则只讲框架兑现得了的事：没开 force 去掉"到线会请你整理"，没给 recall 把"能取回"换成"取不回"
+  const { force = true, recall = true } = opts
+  return [
+    "## Managing your context window",
+    `You have a \`${COMPACT_TOOL_NAME}\` tool that folds earlier conversation into a summary you write. Status notes from the harness, if present, tell you how full the window is.`,
+    "- Compact when a sub-task is finished or the trajectory has converged and the folded details are no longer needed verbatim. Do it at a natural pause, not while acting on something.",
+    "- Do not compact in the middle of a derivation, while a problem is still unresolved, or when you feel stuck: you would lose exactly the details you still need.",
+    "- The summary replaces everything it folds, including earlier summaries. Carry forward the user's goals and constraints, decisions made and why, the current state, and what comes next. List each fact that must survive in `keep`. The most recent user message and pinned notes survive verbatim on their own.",
+    '- Keep exact values, not just conclusions: identifiers, status and enum fields you verified, numbers, dates, error codes. "Checked, all ENABLE" loses the field values themselves.',
+    recall ? COMPACT_RECALL_RULE : COMPACT_NO_RECALL_RULE,
+    ...(force ? [COMPACT_REQUEST_RULE] : []),
+    "- If you never compact, the harness cuts the oldest turns mechanically once the window nears its limit. It writes no summary, only a list of what was removed.",
+  ].join("\n")
+}
+
+/** 缺省组合（开 force、有 recall）的规则全文 */
+export const COMPACT_RULES = compactRules()

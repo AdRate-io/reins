@@ -443,7 +443,7 @@ describe("transcriptOf：交接与 run 结局", () => {
       ev(6, "core.run_ended", { status: "handoff", toSessionId: "s2" }, sys),
     ])
     expect(t.rows).toEqual([
-      { kind: "run_end", seq: 1, at: 1001, end: { outcome: "stopped" } },
+      { kind: "run_end", seq: 1, at: 1001, end: { outcome: "stopped", stoppedBy: "user" } },
       {
         kind: "run_end",
         seq: 2,

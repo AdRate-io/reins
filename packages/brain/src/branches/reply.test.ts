@@ -10,6 +10,8 @@ import {
   branchMessagesOf,
   branchReplyDraft,
   branchReplyOf,
+  stoppedNoticeBodyOf,
+  stoppedNoticeOf,
 } from "./reply.js"
 import {
   BRANCH_APPROVAL_COMMENT_SOURCE,
@@ -116,6 +118,32 @@ describe("branchReplyOf：结局映射", () => {
       awaiting,
       text: "answer",
     })
+  })
+
+  it("budgetPauses：数分支任务之后的单次运行触顶（含这一次）；上下文触顶、整理卡住、停止都不给，主会话复制来的历史不计", () => {
+    const perRun: Row = ["core.run_paused", { reason: "budget", code: "reins.budget", note: "turns 30/30" }]
+    // 任务之前（从主会话复制来的历史）也有一次单次运行触顶：不计
+    const base: Row[] = [BOUND, perRun, BOUND, TASK, BOUND, TEXT("a")]
+    expect(branchReplyOf(build([...base, perRun]))).toMatchObject({ code: "reins.budget", budgetPauses: 1 })
+    const third: Row[] = [...base, perRun, BOUND, TEXT("b"), perRun, BOUND, TEXT("c"), perRun]
+    expect(branchReplyOf(build(third))).toMatchObject({ budgetPauses: 3 })
+    // 中间夹一次上下文触顶：不计入，但这一次是单次运行触顶照数
+    const mixed: Row[] = [
+      ...base,
+      perRun,
+      BOUND,
+      ["core.run_paused", { reason: "budget", code: "reins.budget_context" }],
+      BOUND,
+      perRun,
+    ]
+    expect(branchReplyOf(build(mixed))).toMatchObject({ budgetPauses: 2 })
+    for (const payload of [
+      { reason: "budget", code: "reins.budget_context" },
+      { reason: "budget", code: "reins.compact_stalled" },
+      { reason: "budget", code: "reins.budget", stopped: true },
+      { reason: "budget" },
+    ])
+      expect(branchReplyOf(build([...base, ["core.run_paused", payload]]))).not.toHaveProperty("budgetPauses")
   })
 
   it("谁停的：按 run_paused 的 note 判，宿主收尾那句是 host，其余（含缺 note）一律 user", () => {
@@ -304,6 +332,34 @@ describe("branchReplyDraft", () => {
     ).not.toMatch(/branch_send|wake/)
     expect(body({ status: "paused", seq: 9, reason: "budget", stopped: false, text: "y" })).toBe(
       `[Branch "${id}" is paused (budget).]\nIts last words:\ny`,
+    )
+  })
+
+  it("单次运行触顶（reins.budget）讲准事实与第几次，n = 1 / 2 / 3 / 11 逐字；其余原因码仍是现行措辞", () => {
+    const perRun = (n?: number, text = "") =>
+      body({
+        status: "paused",
+        seq: 9,
+        reason: "budget",
+        stopped: false,
+        code: "reins.budget",
+        ...(n !== undefined ? { budgetPauses: n } : {}),
+        text,
+      })
+    const head = `[Branch "${id}" paused before finishing: its run reached the per-run limit the host set.`
+    const tail =
+      " It did not fail; the limit only caps each run so a branch cannot run away. branch_send continues it from where it stopped with a fresh run budget. Continuing spends more; if you continue it, cc the user (an FYI, not a request for approval).]"
+    expect(perRun(1)).toBe(`${head}${tail}`)
+    expect(perRun(undefined, "y")).toBe(`${head}${tail}\nIts last words:\ny`)
+    expect(perRun(2)).toBe(`${head} This is the 2nd time it has reached the limit on this task.${tail}`)
+    expect(perRun(3)).toBe(`${head} This is the 3rd time it has reached the limit on this task.${tail}`)
+    expect(perRun(11)).toBe(`${head} This is the 11th time it has reached the limit on this task.${tail}`)
+    for (const code of ["reins.budget_context", "reins.compact_stalled", "acme.credits"])
+      expect(body({ status: "paused", seq: 9, reason: "budget", stopped: false, code, text: "" }), code).toBe(
+        `[Branch "${id}" is paused (budget).]`,
+      )
+    expect(body({ status: "paused", seq: 9, reason: "host", stopped: false, text: "" })).toBe(
+      `[Branch "${id}" is paused (host).]`,
     )
   })
 
@@ -500,5 +556,23 @@ describe("审批意见：branchApprovalCommentsOf / approvalCommentDraft", () =>
     const long = textOf(approvalCommentDraft("b", { ...comment, reason: "r".repeat(3000) })) ?? ""
     expect(long).toContain(`"${"r".repeat(2000)}"`)
     expect(long).not.toContain("r".repeat(2001))
+  })
+})
+
+describe("停止通知逐字快照（有框投回主会话、无框接在 branch_stop 结果里）", () => {
+  const SNAPSHOT = {
+    user: 'Branch "b" was stopped by the user before finishing. It did not fail; the user chose to stop it. The user\'s intent may have changed; confirm it with the user before continuing.',
+    cascade:
+      'Branch "b" was stopped together with this session when the user stopped the session. It did not fail. branch_send wakes it to continue from where it stopped.',
+    host: 'Branch "b" was stopped before finishing.',
+  } as const
+
+  it("user / cascade / host × 有框 / 无框 逐字不变；缺省来源按 user", () => {
+    for (const by of ["user", "cascade", "host"] as const) {
+      expect(stoppedNoticeOf("b", by), by).toBe(`[${SNAPSHOT[by]}]`)
+      expect(stoppedNoticeBodyOf("b", by), by).toBe(SNAPSHOT[by])
+    }
+    expect(stoppedNoticeOf("b", undefined)).toBe(`[${SNAPSHOT.user}]`)
+    expect(stoppedNoticeBodyOf("b", undefined)).toBe(SNAPSHOT.user)
   })
 })

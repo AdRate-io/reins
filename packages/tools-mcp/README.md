@@ -111,12 +111,14 @@ Call `close()` when you are done with a socket (process shutdown, or the host re
 
 Hosts that build the agent per request should **cache sockets by configuration**, not rebuild them every time:
 rebuilding forces a fresh MCP handshake per request. `examples/mcp/agent.ts` shows a small cache keyed by the
-server's config JSON, closing sockets whose config disappeared.
+server's config JSON, closing sockets whose config disappeared. They should also pass the same `handler.runs` to
+every build (see `@reinsjs/agent`): each `createAgent()` otherwise gets its own slot registry, and requests on one
+session no longer see each other's runs.
 
 ## Hot reload without restarts
 
-There is no reload API because none is needed. `createAgent()` only assembles objects, and the tool table is
-resolved at run start. A platform that stores each user's MCP servers in a database reads that configuration
+There is no reload API because none is needed. `createAgent()` only assembles objects (keep the MCP sockets and
+`handler.runs` shared across builds, as above), and the tool table is resolved at run start. A platform that stores each user's MCP servers in a database reads that configuration
 when a request arrives, builds (or fetches from cache) the matching `mcpTools()` sockets, and runs. A server
 added or removed by the user takes effect on their next message; the loop tells the model what changed.
 

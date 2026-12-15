@@ -1,18 +1,21 @@
 /**
  * 一个 agent 同时挂进程内工具与 MCP 工具。重点是 `buildAgent()`：**每次请求调一次**，
- * MCP 配置从 mcp.config.json 现读 —— 改了配置，下一次请求就用新的工具表，进程不重启，也不需要库提供"热加载"接口：
- * createAgent 只是拼对象，mcpTools 懒连接，按请求重建没有代价。工具表变了循环会记 tools_bound 并告诉模型增删了什么。
+ * MCP 配置从 mcp.config.json 现读 —— 改了配置，下一次请求就用新的工具表，进程不重启，也不需要库提供"热加载"接口。
+ * 按请求重建要守两件事：MCP Socket 按配置缓存（mcpTools 懒连接，缓存省掉每次握手），名额登记表模块级只建一份、每次都传同一个
+ * `handler.runs`（每次 createAgent 都会新建 handler、名额登记表与信箱，不共用就各管各的，见 buildAgent）。
+ * 工具表变了循环会记 tools_bound 并告诉模型增删了什么。
  *
  * 模型来源与 examples/adrate 相同：REINS_PROVIDER=aireiter（缺省，claude-opus-5）或 deepseek；密钥从仓库根
  * `.env.local` 读（经 scripts/local-env.mjs：AIREITER_API_KEY / DEEPSEEK_API_KEY），也可用 ANTHROPIC_API_KEY 覆盖；REINS_MODEL 覆盖模型 id。
  */
 import { mkdirSync, readFileSync } from "node:fs"
+import { fileURLToPath } from "node:url"
 import { approval, budget, compact, perception, pins, spill } from "@reinsjs/brain"
 import { anthropicMessages, deepseek } from "@reinsjs/lowering-fetch"
 import { sqliteStores } from "@reinsjs/store-sqlite"
 import { openSqlite } from "@reinsjs/store-sqlite/node"
 import { httpTransport, type McpToolsSocket, mcpTools } from "@reinsjs/tools-mcp"
-import { type Agent, createAgent, defineTool } from "@reinsjs/agent"
+import { type Agent, createAgent, defineTool, InMemoryRunRegistry } from "@reinsjs/agent"
 import { need } from "../../scripts/local-env.mjs"
 
 const here = (p: string) => new URL(p, import.meta.url)
@@ -70,8 +73,9 @@ const model =
         maxOutputTokens: 16_384,
         midConversationSystem: false,
       })
-mkdirSync(here("./data/").pathname, { recursive: true })
-const store = sqliteStores(openSqlite(here("./data/mcp-demo.db").pathname))
+// fileURLToPath 而不是 .pathname：路径含中文 / 空格时 .pathname 是百分号编码的，Windows 下还多一个前导斜杠
+mkdirSync(fileURLToPath(here("./data/")), { recursive: true })
+const store = sqliteStores(openSqlite(fileURLToPath(here("./data/mcp-demo.db"))))
 
 /**
  * 签名暂停状态（续跑凭据）的密钥。没设 REINS_SECRET 就每个进程随机一把并告警一次，不用写死的开发值
@@ -122,7 +126,13 @@ export async function closeMcp(): Promise<void> {
   mcpCache.clear()
 }
 
-/** 每次请求调一次：现读配置 → 取 / 建 MCP Socket → 拼 agent。createAgent 只是拼对象，按请求重建没有代价 */
+/**
+ * 名额登记表（同一会话同时只跑一个 run、停止与中途投递靠它找到在跑的名额）：模块级只建一份，每次 buildAgent 都传同一个。
+ * 每次 createAgent 不传就各建一份：同一会话的两个请求会各自起 run、撞 seq_conflict，停止与中途投递也找不到别的请求起的 run
+ */
+const runs = new InMemoryRunRegistry()
+
+/** 每次请求调一次：现读配置 → 取 / 建 MCP Socket → 拼 agent（共用模块级的 runs） */
 export function buildAgent(): Agent {
   const config = readMcpConfig()
   const mcp = mcpSockets(config)
@@ -143,5 +153,6 @@ export function buildAgent(): Agent {
       approval(),
     ],
     secret,
+    handler: { runs },
   })
 }

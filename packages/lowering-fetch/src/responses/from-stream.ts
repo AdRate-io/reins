@@ -24,6 +24,7 @@ import {
   toolCallArgumentsMeta,
 } from "@reinsjs/core"
 import type { ModelOrigin } from "../ir.js"
+import { failedOutcome, openaiErrorRetryable, withRetryable } from "../retryable.js"
 import type { SseMessage } from "../sse.js"
 import { costOf, type ModelCost } from "../usage.js"
 
@@ -356,12 +357,12 @@ function outcomeOf(a: ResponsesAssembly, cost: ModelCost | undefined): LoweringO
   if (a.error) {
     out.stopReason = "error"
     out.errorMessage = `${a.error.code}: ${a.error.message}`
-    return out
+    return withRetryable(out, openaiErrorRetryable(a.error.code))
   }
   if (!a.sawTerminal) {
     out.stopReason = "error"
     out.errorMessage = "stream ended before response.completed"
-    return out
+    return withRetryable(out, true)
   }
   switch (a.status) {
     case "incomplete":
@@ -372,6 +373,7 @@ function outcomeOf(a: ResponsesAssembly, cost: ModelCost | undefined): LoweringO
           a.incompleteReason === "content_filter"
             ? "status=incomplete (content_filter): the provider's content filter cut this output short"
             : `status=incomplete${a.incompleteReason ? ` (${a.incompleteReason})` : ""}: the provider did not finish`
+        if (a.incompleteReason === "content_filter") out.retryable = false
       }
       return out
     case "cancelled":
@@ -408,14 +410,15 @@ export async function* consumeResponsesStream(
   } catch (err) {
     yield* a.drafts(input.origin)
     const base = outcomeOf(a, input.cost)
-    if (input.signal?.aborted) return { ...base, stopReason: "aborted", errorMessage: "aborted by host" }
+    if (input.signal?.aborted) return failedOutcome(base, "aborted", "aborted by host")
     if (input.timedOut?.())
-      return {
-        ...base,
-        stopReason: "error",
-        errorMessage: `request timed out: no data for ${input.timeoutMs ?? "?"}ms (stream ended before response.completed)`,
-      }
-    return { ...base, stopReason: "error", errorMessage: errorText(err) }
+      return failedOutcome(
+        base,
+        "error",
+        `request timed out: no data for ${input.timeoutMs ?? "?"}ms (stream ended before response.completed)`,
+        true,
+      )
+    return failedOutcome(base, "error", errorText(err))
   }
   yield* a.drafts(input.origin)
   return outcomeOf(a, input.cost)

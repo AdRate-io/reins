@@ -234,7 +234,7 @@ export interface RunPausedPayload {
    * 用户停止收尾后为 []。可选字段，不升版本；老事件与 TanStack 适配器写的 run_paused 不带
    */
   awaiting?: AwaitingCall[]
-  /** 这次暂停是停止（RunStop：用户停止或宿主收尾遗留调用）造成的，与断线中止、丢租约中止（同为 reason host）区分。可选字段，不升版本 */
+  /** 这次暂停是停止（RunStop，来源 user / host / parent / cascade，见 `stoppedBy`）造成的，与断线中止、丢租约中止（同为 reason host）区分。可选字段，不升版本 */
   stopped?: true
   /**
    * 停止来源（2026-12-15）：user / host / parent / cascade，见 `StopBy`。只在 `stopped` 时写；可选字段，不升版本。

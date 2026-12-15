@@ -1362,6 +1362,33 @@ describe("runLoop：错误、中止、上限、交接", () => {
       expect(spent).toBe(228)
     })
 
+    it("降级层结构化给出 retryable：true 压过文案照样重试，false 压过状态码直接 error（未落输出时）", async () => {
+      {
+        const log = new InMemoryEventLog()
+        const { waits, sleep } = fakeSleep()
+        const lowering = new ScriptedLowering([
+          { drafts: [], outcome: { stopReason: "error", errorMessage: "400 odd wording", retryable: true } },
+          { drafts: [say("成了")] },
+        ])
+        const { result } = await drain(runLoop(baseConfig(lowering, log, { input: "问", retry: { sleep } })))
+        expect(result.status).toBe("done")
+        expect(waits).toEqual([1000])
+      }
+      {
+        const log = new InMemoryEventLog()
+        const { waits, sleep } = fakeSleep()
+        const lowering = new ScriptedLowering([
+          { drafts: [], outcome: { stopReason: "error", errorMessage: "503 busy", retryable: false } },
+          { drafts: [say("不该到这里")] },
+        ])
+        const { result } = await drain(runLoop(baseConfig(lowering, log, { input: "问", retry: { sleep } })))
+        expect(result.status).toBe("error")
+        expect(waits).toEqual([])
+        const err = (await all(log)).find((e): e is CoreEventOf<"core.error"> => e.type === "core.error")
+        expect(err?.payload).toMatchObject({ message: "503 busy", retryable: false })
+      }
+    })
+
     it("用尽 maxAttempts 仍瞬断：最后一条 error 的 retryable=true、attempts=3；maxAttempts:1 即关闭重试", async () => {
       const log = new InMemoryEventLog()
       const { waits, sleep } = fakeSleep()

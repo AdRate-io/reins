@@ -74,10 +74,16 @@ export function createInventoryServer(items: Item[]): { server: McpServer; items
   return { server, items }
 }
 
-/** node:http ⇄ Web 标准 Request / Response 的搬运（与 @reinsjs/server/node 同一套写法） */
+/** 请求体上限：这台服务器只收 JSON-RPC 小消息，1 MiB 绰绰有余；超限回 413 */
+const MAX_BODY_BYTES = 1024 * 1024
+
+class BodyTooLarge extends Error {}
+
+/**
+ * node:http ⇄ Web 标准 Request / Response 的搬运。与 @reinsjs/server/node 把 body 以流交给 handler 不同，
+ * 这里先读完再交出（示例从简），所以边读边数、超限即停，别照抄成无上限缓冲。
+ */
 async function toRequest(req: IncomingMessage, base: string): Promise<Request> {
-  const chunks: Buffer[] = []
-  for await (const c of req) chunks.push(c as Buffer)
   const headers = new Headers()
   for (const [k, v] of Object.entries(req.headers)) {
     if (typeof v === "string") headers.set(k, v)
@@ -87,7 +93,31 @@ async function toRequest(req: IncomingMessage, base: string): Promise<Request> {
   return new Request(`${base}${req.url ?? "/"}`, {
     method,
     headers,
-    ...(method === "GET" || method === "HEAD" ? {} : { body: Buffer.concat(chunks) }),
+    ...(method === "GET" || method === "HEAD" ? {} : { body: await readBody(req, MAX_BODY_BYTES) }),
+  })
+}
+
+/**
+ * 按真正读到的字节计数（不信 Content-Length）。超限时不 destroy 请求：那会连带销毁 socket，413 就写不回去了；
+ * 只摘掉 data 监听、让余下字节流走丢弃，响应写完后 node:http 自己会把没读完的请求 dump 掉。
+ */
+function readBody(req: IncomingMessage, limit: number): Promise<Buffer<ArrayBuffer>> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = []
+    let size = 0
+    req.on("data", (chunk: Buffer) => {
+      size += chunk.byteLength
+      if (size > limit) {
+        req.removeAllListeners("data")
+        req.resume()
+        reject(new BodyTooLarge())
+        return
+      }
+      chunks.push(chunk)
+    })
+    req.once("end", () => resolve(Buffer.concat(chunks)))
+    req.once("error", reject)
+    req.once("aborted", () => reject(new Error("request aborted")))
   })
 }
 
@@ -104,6 +134,28 @@ async function pipe(response: Response, res: ServerResponse): Promise<void> {
   res.end()
 }
 
+/**
+ * 兜底：响应头还没发就回固定文案（错误原文只进 console.error，不外泄给客户端）；
+ * 已经开始写流就只能销毁连接——此时再 writeHead 会抛 ERR_HTTP_HEADERS_SENT，listener 的 promise 没人接，Node 缺省直接退出进程。
+ */
+function fail(res: ServerResponse, err: unknown): void {
+  if (err instanceof BodyTooLarge) {
+    if (!res.headersSent && !res.destroyed) {
+      res.writeHead(413, { "content-type": "application/json" })
+      res.end(JSON.stringify({ error: "payload_too_large", message: `request body exceeds ${MAX_BODY_BYTES} bytes` }))
+    }
+    return
+  }
+  console.error("[inventory] request failed", err)
+  if (res.headersSent) {
+    res.destroy()
+    return
+  }
+  if (res.destroyed) return
+  res.writeHead(500, { "content-type": "application/json" })
+  res.end(JSON.stringify({ error: "internal_error", message: "the server failed to handle the request" }))
+}
+
 /** 起服务器，返回关闭函数。run.ts 用它在同一进程里起，也可以单独 `node server.ts` */
 export async function startInventoryServer(port: number): Promise<() => Promise<void>> {
   const items = INITIAL.map((i) => ({ ...i }))
@@ -112,7 +164,7 @@ export async function startInventoryServer(port: number): Promise<() => Promise<
     try {
       await pipe(await handler.fetch(await toRequest(req, `http://127.0.0.1:${port}`)), res)
     } catch (err) {
-      res.writeHead(500).end(String(err))
+      fail(res, err)
     }
   })
   await new Promise<void>((resolve) => http.listen(port, "127.0.0.1", resolve))

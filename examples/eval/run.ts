@@ -29,6 +29,7 @@
  * REINS_MODEL 覆盖模型 id（cloudflare / relay 缺省 claude-sonnet-5，可用 claude-opus-5）。
  */
 import { mkdirSync, writeFileSync } from "node:fs"
+import { fileURLToPath } from "node:url"
 import type { BoundModel, Event } from "@reinsjs/core"
 import { approval, budget, COMPACT_RULES, compact, handoff, lazyTools, memory, perception, pins, spill } from "@reinsjs/brain"
 import { type EvalArm, type EvalOutcome, noneArm, runEval, thresholdArm, toEventsJsonl } from "@reinsjs/eval"
@@ -79,7 +80,7 @@ const DEFAULT_MODEL: Record<Provider, string> = {
 }
 const modelId = process.env.REINS_MODEL ?? DEFAULT_MODEL[provider]
 const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, "")
-const out = flag("--out", new URL(`./out/${stamp}-${modelId}`, import.meta.url).pathname)
+const out = flag("--out", fileURLToPath(new URL(`./out/${stamp}-${modelId}`, import.meta.url)))
 mkdirSync(`${out}/cells`, { recursive: true })
 
 // ---- 模型 ----

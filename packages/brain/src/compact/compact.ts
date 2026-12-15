@@ -55,15 +55,7 @@ import {
   renderCompactRequest,
   timelineSoFar,
 } from "./request.js"
-import {
-  COMPACT_NO_RECALL_RULE,
-  COMPACT_RECALL_RULE,
-  COMPACT_REQUEST_RULE,
-  COMPACT_RULES,
-  COMPACT_TOOL_NAME,
-  compactToolDescription,
-  RECALL_TOOL_NAME,
-} from "./rules.js"
+import { COMPACT_TOOL_NAME, compactRules, compactToolDescription, RECALL_TOOL_NAME } from "./rules.js"
 
 export interface CompactOptions {
   /**
@@ -72,7 +64,7 @@ export interface CompactOptions {
    */
   maxConsecutive?: number
   /**
-   * 规则提示：缺省用内置英文文案；传字符串替换；传 false 则本模块不碰系统提示（宿主自己把 COMPACT_RULES 放进去）。
+   * 规则提示：缺省用内置英文文案；传字符串替换；传 false 则本模块不碰系统提示（宿主自己放，`compactRules({ force, recall })` 给出与开关一致的缺省文案）。
    */
   rules?: string | false
   /**
@@ -310,11 +302,7 @@ export function compact(opts: CompactOptions = {}): Socket {
     },
   }
   if (opts.rules !== false) {
-    // 缺省规则只讲框架兑现得了的事：没开 force 去掉"到线会请你整理"，没给 recall 把"能取回"换成"取不回"
-    let rules = COMPACT_RULES
-    if (!force) rules = rules.replace(`${COMPACT_REQUEST_RULE}\n`, "")
-    if (!withRecall) rules = rules.replace(COMPACT_RECALL_RULE, COMPACT_NO_RECALL_RULE)
-    const prompt = opts.rules ?? rules
+    const prompt = opts.rules ?? compactRules({ force: force !== undefined, recall: withRecall })
     socket.systemPrompt = (setup) => (registers(setup) ? prompt : undefined)
   }
   return socket

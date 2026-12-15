@@ -51,6 +51,7 @@ import {
   isModelInvisibleByDefault,
   isModelOutput,
   isReplayable,
+  isStopped,
   type LandingRecord,
   type LoweringCapabilities,
   type MaybePromise,
@@ -69,6 +70,7 @@ import {
   resolveSocketPause,
   roughTokenEstimate,
   type Socket,
+  stopTextsOf,
   type TokenEstimator,
   type TokenUsage,
   type Tool,
@@ -1119,7 +1121,16 @@ export function reinsMiddleware(options: ReinsMiddlewareOptions): ReinsChatMiddl
     let result: ToolResult
     if (stored) result = stored
     else if (info.ok) result = { content: fromTanstackToolResult(info.result), isError: false }
-    else result = errorResult(`Tool execution failed: ${errorMessageOf(info.error)}`)
+    else {
+      // 与 runLoop 同一口径：可重放工具被停止掐断时落停止口径的"做了一半"，不落"执行失败"（故障字样会盖过停止者的决定）。
+      // 非停止中止在这条路径上留不了 pending（引擎已产出错误结果），照旧落失败——刻意不对称见 adapter 盘点
+      const signal = s.turn?.ctx.signal
+      const tool = toolNamed(s, info.toolName)
+      result =
+        isStopped(signal) && tool !== undefined && isReplayable(tool)
+          ? errorResult(stopTextsOf(signal?.reason).inProgress)
+          : errorResult(`Tool execution failed: ${errorMessageOf(info.error)}`)
+    }
     s.toolCallsTotal++
     if (s.turn) s.turn.ctx.budget.toolCalls = s.toolCallsTotal
 

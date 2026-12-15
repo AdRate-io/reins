@@ -42,7 +42,7 @@ import {
   clip,
   forkArgsOf,
   objectArgs,
-  stoppedNoticeOf,
+  stoppedNoticeBodyOf,
   textArg,
 } from "./reply.js"
 import {
@@ -614,8 +614,8 @@ export function branches(options: BranchesOptions): Socket {
           const text = clip(reply.text, DEFAULT_BRANCH_REPLY_MAX_CHARS)
           return ok(`${branchStoppedText(branch)}${text !== "" ? `\nIts last words:\n${text}` : ""}`)
         }
-        // 之前就被别人停了：同款停止通知去掉方括号，再说一句没什么可停的（用户停的那句不提可唤醒）
-        return ok(`${stoppedNoticeOf(branch, reply.stoppedBy).slice(1, -1)} ${NOTHING_MORE_TO_STOP}`)
+        // 之前就被别人停了：同款停止通知的无框正文，再说一句没什么可停的（用户停的那句不提可唤醒）
+        return ok(`${stoppedNoticeBodyOf(branch, reply.stoppedBy)} ${NOTHING_MORE_TO_STOP}`)
       }
     }
   }

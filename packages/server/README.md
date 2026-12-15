@@ -253,29 +253,49 @@ A user message (or a client-tool result) may carry `{ type: "image", mime, blobI
 
 This pre-check only needs ownership and `mime`, so it calls `BlobStore.stat(id)` when your store has one (the in-memory, SQLite and Postgres stores do) and falls back to `get` otherwise. The run then reads each new image's bytes once. If your `stat` reads a separate index, write it together with the object: when the two disagree, the loop's check (which uses `get`) wins and the request ends in a `200` with an `error` frame instead of a `400`.
 
-The handler does not serve blob bytes. To show the pictures in your UI, add your own route, run your session check first (the same one as `authorizeSession`), and decide with `blobUsableBy` — comparing `meta.sessionId` alone would hide a parent's pictures in a forked session. `registry` is your event registry (`createCoreRegistry()`):
+The handler does not serve blob bytes. To show the pictures in your UI, add your own route, run your session check first (the same one as `authorizeSession`), and decide with `blobUsableBy` — comparing `meta.sessionId` alone would hide a parent's pictures in a forked session. Pass the event registry your agent uses (`createCoreRegistry()`, plus your `ext.*` types if you write any — otherwise the timeline can't be read and the route fails). With a `BlobStore.stat`, the route checks the format and ownership before reading any bytes:
 
 <!-- recipe: packages/server/src/serve-image.recipe.test.ts -->
 ```ts
 /** Raster formats only: an SVG opened from your origin runs its scripts there, with the viewer's credentials. */
 const SERVABLE_IMAGES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"])
 
-/** GET /images?sessionId=…&id=… — call it only after your own session check (the same one as `authorizeSession`). */
-async function serveImage(log: EventLog, blobs: BlobStore, sessionId: string, id: string): Promise<Response> {
+/**
+ * GET /images?sessionId=…&id=… — call it only after your own session check (the same one as `authorizeSession`).
+ * `registry` is the event registry your agent uses: one that misses your `ext.*` types cannot read the timeline.
+ */
+async function serveImage(
+  log: EventLog,
+  blobs: BlobStore,
+  registry: EventSchemaRegistry,
+  sessionId: string,
+  id: string,
+): Promise<Response> {
   const notFound = () => new Response("not found", { status: 404 })
-  let blob: { bytes: Uint8Array; meta: BlobMeta }
+  const missing = (err: unknown) => err instanceof StoreError && err.code === "not_found"
+  // Metadata first when the store has `stat`: a non-image or someone else's blob is refused without reading its bytes.
+  // Without `stat`, every request reads the whole blob before it is checked.
+  let meta: BlobMeta
+  let bytes: Uint8Array | undefined
   try {
-    blob = await blobs.get(id)
+    if (blobs.stat) meta = await blobs.stat(id)
+    else ({ bytes, meta } = await blobs.get(id))
   } catch (err) {
-    if (err instanceof StoreError && err.code === "not_found") return notFound()
+    if (missing(err)) return notFound()
     throw err
   }
+  if (!SERVABLE_IMAGES.has(meta.mime)) return notFound()
   const timeline = await readTimeline(log, sessionId, { registry })
-  if (!blobUsableBy(sessionId, blob.meta, id, timeline)) return notFound()
-  if (!SERVABLE_IMAGES.has(blob.meta.mime)) return notFound()
-  return new Response(blob.bytes.slice(), {
+  if (!blobUsableBy(sessionId, meta, id, timeline)) return notFound()
+  try {
+    bytes ??= (await blobs.get(id)).bytes
+  } catch (err) {
+    if (missing(err)) return notFound()
+    throw err
+  }
+  return new Response(bytes.slice(), {
     headers: {
-      "content-type": blob.meta.mime,
+      "content-type": meta.mime,
       "cache-control": "private, max-age=31536000, immutable",
       "x-content-type-options": "nosniff",
       "content-security-policy": "default-src 'none'; sandbox",

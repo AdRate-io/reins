@@ -442,11 +442,11 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
   }
 
   /**
-   * 用户停止时的收尾（D1）：日志里每个 pending 调用落一条 isError 的 tool_result，按"有没有动过手"分三句——
+   * 停止时的收尾（来源 user / host / parent / cascade，见 `StopBy`）：日志里每个 pending 调用落一条 isError 的 tool_result，按"有没有动过手"分三句——
    * 没 started 的（含本 run 写完 started 才见到中止、确知没进 execute 的，startedNotRun）"没执行"；
    * started 且不可重放的"结果未知"（上一个进程执行中死掉的）；started 且可重放的"做了一半"（子代理）。
    * 等审批的、客户端工具的一并收尾：停止就是不做了，下一个 run 直接问模型，由它结合用户的新话决定。
-   * "没执行 / 做了一半"的口径随停止原因（`stopTextsOf`：用户停止 vs 宿主收尾遗留调用）
+   * "没执行 / 做了一半"的口径随停止来源（`stopTextsOf`：user 与 cascade 用用户停止口径，host 是收拾遗留调用，parent 是派出它的会话停的）
    */
   const settleStopped = async (texts: StopTexts): Promise<Event[]> => {
     const timeline = await readTimeline(log, sessionId, { registry })
@@ -1106,7 +1106,11 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
         ctx.budget.tokensSpent = tokensSpent
         ctx.budget.lastUsage = outcome.usage
         if (outcome.stopReason === "error")
-          failure = { kind: "outcome", message: outcome.errorMessage ?? "model response failed" }
+          failure = {
+            kind: "outcome",
+            message: outcome.errorMessage ?? "model response failed",
+            ...(outcome.retryable !== undefined ? { retryable: outcome.retryable } : {}),
+          }
       }
       ctx.budget.wallMs = now() - startedAt
       if (!failure) break
@@ -1946,12 +1950,22 @@ async function* executeToolCalls(
         payload: { toolCallId, name, content: normalized.content, isError: normalized.isError ?? false },
       }
     } catch (err) {
-      // 感知 signal 的不可重放工具被中止掐断（如 MCP 把 ctx.signal 传给 callTool）：写请求可能已经到了上游，落"结果未知"而不是"失败"
-      result = errorResult(
-        !replayable && cfg.signal?.aborted
-          ? outcomeUnknownText(tool, started.get(toolCallId))
-          : `Tool execution failed: ${errorMessageOf(err)}`,
-      )
+      if (!replayable && cfg.signal?.aborted) {
+        // 感知 signal 的不可重放工具被中止掐断（如 MCP 把 ctx.signal 传给 callTool）：写请求可能已经到了上游，落"结果未知"而不是"失败"
+        result = errorResult(outcomeUnknownText(tool, started.get(toolCallId)))
+      } else if (replayable && isStopped(cfg.signal)) {
+        // 可重放工具被停止掐断（fork / branch_* 经 throwIfAborted 抛 signal.reason、把 signal 传给 fetch 的只读工具）：
+        // 落停止口径的"做了一半"，不落"执行失败"——故障字样会盖过停止者的决定（12-14 实验）。
+        // 就地落：可重放工具没有 tool_started，交给 settleStopped 会被收成"没执行"
+        result = errorResult(stopTextsOf(cfg.signal?.reason).inProgress)
+      } else if (replayable && cfg.signal?.aborted) {
+        // 可重放工具被非停止中止掐断（丢租约、断线）：不落结果，调用留作 pending，下个 run 按既有口径补跑。
+        // 先落工具抛错前经 ctx.emit 发出的留痕（只有 settle 会 flush，直接 break 会静默丢掉）；补跑时可能再留一份，接受
+        yield* await flush()
+        break
+      } else {
+        result = errorResult(`Tool execution failed: ${errorMessageOf(err)}`)
+      }
     }
 
     // afterTool：脑子可替换结果（外溢、截断、脱敏），此时尚未 append

@@ -145,8 +145,10 @@ get. This also covers the TanStack adapter, which runs the same hook.
 **Everything else: wrap `append`.** User messages, the model's own text, client-side tool results
 the host fills in over `POST`, and events emitted by brain modules do not pass through
 `afterTool`. They all pass through `EventLog.append`, so wrap the log you hand to the store.
-Only writes are intercepted; `read`, `tail` and `fork` pass straight through, and the store never
-holds the original:
+Only writes are intercepted; `read`, `tail` and `fork` pass straight through. The example below
+cleans `user_message`, `tool_result` and `model_text` only, so the store keeps the original for
+every other event type. For full coverage also handle `tool_call` arguments, `model_thinking`,
+`compaction` summaries, `approval_request`, `handoff` summaries and `system_note` text:
 
 <!-- recipe: packages/brain/src/redaction.recipe.test.ts#log -->
 ```ts

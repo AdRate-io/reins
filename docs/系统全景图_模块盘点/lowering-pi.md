@@ -55,7 +55,7 @@
 | `src/factories.ts` | 一行拿到"模型 + 降级层"的 `anthropic(id, opts)` / `openai(id, opts)`，返回 core 的 `BoundModel`；带 `baseUrl` 即按 `ModelDefinition` 登记走代理/网关 |
 | `src/to-request.ts` | 核心翻译：`eventsToContext` 把事件流分组成三角色消息，同时逐条记 `LandingRecord`；后移队列（`deferred` / `awaiting`）在这里；L1：`tool_reference` 段展开成文本（pi-ai 请求整形改不了，无 `defer_loading` 落点）、`deferLoading` 的工具不发，能力位 `deferredTools` 恒假；视频 / 音频片段 pi-ai 无落点，一律换占位记 lossy（`MEDIA_PLACEHOLDER_NOTE`），能力位 `video` / `audio` 不设；未换回的图片引用落 `[image unavailable]`、记 lossy（2026-11-24）；白名单外的旧图片（`isSupportedImageMime` 判否）落 core `unsupportedImageText`、记 lossy（`IMAGE_UNSUPPORTED_NOTE`，2026-11-25） |
 | `src/system-note.ts` | system_note 的第二跳：内部标记（静态 `SYSTEM_NOTE_MARK` 与每请求随机的 `newSystemNoteMark()`）与包裹函数、Anthropic 归位纯函数 `midSystemSlotOf` / `midSystemSlotFollowsUser`（第一跳的落点预判与第二跳的改写共用）、Anthropic 请求体改写（含缓存断点三种处置）、OpenAI Responses 改写 |
-| `src/from-stream.ts` | 回程：`draftsOf` 把 pi-ai `AssistantMessage` 的内容块变成事件草稿（toolCall 入参交 core `unwrapToolArguments`：pi-ai 对二次编码只解一层），`consumeStream` 消费事件流、分发增量、收尾产出 `LoweringOutcome` |
+| `src/from-stream.ts` | 回程：`draftsOf` 把 pi-ai `AssistantMessage` 的内容块变成事件草稿（toolCall 入参交 core `unwrapToolArguments`：pi-ai 对二次编码只解一层），`consumeStream` 消费事件流、分发增量、收尾产出 `LoweringOutcome`（流在 done / error 之前结束、或 pi-ai 报的流提前结束时带 `retryable: true`） |
 | `src/loss-matrix.ts` | `LOSS_MATRIX`（api → 事件 type → 可能落点）与 `declaredLandings` 查询；这是"禁止静默丢弃"的合同文本 |
 | 测试（5 个 `*.test.ts`） | `loss-matrix.test.ts` 逐变体断言实际落点必在矩阵内且矩阵无死条目；`pi-lowering.test.ts` 用假 fetch 走两条协议全链、单测归位规则；`to-request.test.ts` 专测说明后移与用户消息后移；`factories.test.ts` 测两个工厂的缺省与透传；`from-stream.test.ts` 测二次编码入参多解一层 |
 
@@ -140,6 +140,7 @@
 - **说明的内部标记每请求随机一枚（`newSystemNoteMark()`，经 `PiLoweredPayload.systemNoteMark` 带到 `stream`），用户文本伪造不了；Anthropic 中途 system 落不到 user 之后时在 `eventsToContext` 就退回带标签的 user（与 fetch 版同一取向）** — 预判与改写调同一个 `midSystemSlotOf`，预判的 body 必须与线上一致：pi-ai 会整条丢掉纯空白 user，漏排除就判出不存在的前一条 user。独立调用进阶导出不传 `mark` 时退回静态标记，仍可伪造。
 - **给 `anthropic()` / `openai()` 传 `requestOptions` 是整体覆盖不是合并** — OpenAI 丢掉 `reasoningEffort` 后不开 reasoning，thinking 无签名不可回放。
 - **并行工具之间不能夹说明文本，DeepSeek 400** — `awaiting` / `deferred` 那段代码是唯一防线，改 `to-request.ts` 先跑其测试（踩坑 7）。
+- **两处给 `retryable: true`：pi-ai 流在 done / error 之前结束，以及 error 事件里 pi-ai 自己报的"流提前结束"三句（`PI_STREAM_CUT_SHORT`，0.85.1 原文）；其余透传的上游错误不给** — 上游错误交 core 按状态码与文案兜底（`terminated` 等照旧被认出）。core 已不再认任何"stream ended before …"措辞：⚠️ 升级 pi-ai 时复核那三句（它自己的 `utils/retry.js` 用同一组字样），改了就会静默不再重试。
 - **Anthropic 块级 cache 断点满 4 个时静默放弃补顶层断点** — 为避 400；感知说明殿后的 `automatic` 断点处置只在网关与 DeepSeek 实测，直连官方未测。
 
 ### fail-open 例外（本包相关行）

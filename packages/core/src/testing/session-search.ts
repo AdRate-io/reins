@@ -142,28 +142,34 @@ export function sessionSearchConformance(
     return got
   }
 
-  t.describe("会话关键词搜索一致性", () => {
-    t.it("全量：三类记录命中、全序（同 at 按会话 id 码点序、fork 会话、标点与大小写不同的 id）", async () => {
-      const b = await factory()
-      const ids = await seedSessionSearchFixture(b.log)
-      const r = await same(b, { sessionIds: ids, query: "p-42", maxHits: 100 }, "p-42 全量")
-      assertEqual(pos(r), SEARCH_FIXTURE_P42, "p-42 全量顺序")
-      assertEqual(r.exhausted, true, "全量到底")
-      assert(r.next === undefined, "到底不给 next")
-      assertEqual(r.hits[0]?.at, T + 9, "命中带 at")
-    })
+  t.describe("session keyword search conformance", () => {
+    t.it(
+      "full scan: all three record kinds match, in total order (same at ordered by session id code point, forked session, ids differing only in punctuation or case)",
+      async () => {
+        const b = await factory()
+        const ids = await seedSessionSearchFixture(b.log)
+        const r = await same(b, { sessionIds: ids, query: "p-42", maxHits: 100 }, "p-42 full scan")
+        assertEqual(pos(r), SEARCH_FIXTURE_P42, "p-42 full scan order")
+        assertEqual(r.exhausted, true, "full scan is exhausted")
+        assert(r.next === undefined, "no next once exhausted")
+        assertEqual(r.hits[0]?.at, T + 9, "hits carry at")
+      },
+    )
 
-    t.it("预筛假阳性被逐条确认剔除：键名、图片 base64、读不出的行、不在范围的类型", async () => {
-      const b = await factory()
-      const ids = await seedSessionSearchFixture(b.log)
-      for (const query of ["toSessionId", "UDQyUDQy", "broken", "lookup", "status: ok", "schemaVersion"]) {
-        const r = await same(b, { sessionIds: ids, query }, `假阳性 ${query}`)
-        assertEqual(pos(r), [], `假阳性 ${query} 不命中`)
-        assertEqual(r.exhausted, true, `假阳性 ${query} 到底`)
-      }
-    })
+    t.it(
+      "prefilter false positives are rejected one by one: key names, image base64, unreadable rows, out-of-scope types",
+      async () => {
+        const b = await factory()
+        const ids = await seedSessionSearchFixture(b.log)
+        for (const query of ["toSessionId", "UDQyUDQy", "broken", "lookup", "status: ok", "schemaVersion"]) {
+          const r = await same(b, { sessionIds: ids, query }, `false positive ${query}`)
+          assertEqual(pos(r), [], `false positive ${query} does not match`)
+          assertEqual(r.exhausted, true, `false positive ${query} is exhausted`)
+        }
+      },
+    )
 
-    t.it('查询里的 " \\ % _、非 ASCII 不折叠、中文、ASCII 大小写折叠', async () => {
+    t.it('query containing " \\ % _, non-ASCII not folded, Chinese, ASCII case folding', async () => {
       const b = await factory()
       const ids = await seedSessionSearchFixture(b.log)
       const cases: [string, string[]][] = [
@@ -178,13 +184,13 @@ export function sessionSearchConformance(
         ["HANDING OVER", ["s-a#3"]],
       ]
       for (const [query, want] of cases) {
-        const r = await same(b, { sessionIds: ids, query }, `查询 ${query}`)
-        assertEqual(pos(r), want, `查询 ${query}`)
+        const r = await same(b, { sessionIds: ids, query }, `query ${query}`)
+        assertEqual(pos(r), want, `query ${query}`)
       }
     })
 
     t.it(
-      'fork 出的会话：含 " \\ 与非 ASCII 的正文照样搜得到（存储复制时改写过 JSON 文本也不漏）',
+      'forked session: bodies containing " \\ and non-ASCII are still found (even if the store rewrote the JSON text while copying)',
       async () => {
         const b = await factory()
         await b.log.append([
@@ -203,7 +209,7 @@ export function sessionSearchConformance(
     )
 
     t.it(
-      "非 ASCII 逐码点比、不按 locale 折叠：词尾 Σ 与中间 Σ 都搜得到（ICU 库上 ILIKE 按上下文转小写会漏）",
+      "non-ASCII compared by code point without locale folding: final and medial Σ both match (ILIKE on ICU databases lowercases by context and misses them)",
       async () => {
         const b = await factory()
         await b.log.append([
@@ -216,72 +222,95 @@ export function sessionSearchConformance(
           ["ΑΣ", ["g#2"]],
           ["ας", []],
         ] as const) {
-          const r = await same(b, { sessionIds: ["g"], query }, `希腊字母 ${query}`)
-          assertEqual(pos(r), [...want], `希腊字母 ${query}`)
+          const r = await same(b, { sessionIds: ["g"], query }, `Greek ${query}`)
+          assertEqual(pos(r), [...want], `Greek ${query}`)
         }
       },
     )
 
-    t.it("只搜给定的会话集合；重复 id 按一个算；空集合直接到底", async () => {
-      const b = await factory()
-      await seedSessionSearchFixture(b.log)
-      const r = await same(b, { sessionIds: ["s-a", "s-a", "nope"], query: "P-42" }, "子集")
-      assertEqual(pos(r), ["s-a#3", "s-a#1"], "子集")
-      assertEqual(await b.search({ sessionIds: [], query: "p-42" }), { hits: [], exhausted: true }, "空集合")
-    })
+    t.it(
+      "searches only the given sessions; duplicate ids count once; an empty set is exhausted immediately",
+      async () => {
+        const b = await factory()
+        await seedSessionSearchFixture(b.log)
+        const r = await same(b, { sessionIds: ["s-a", "s-a", "nope"], query: "P-42" }, "subset")
+        assertEqual(pos(r), ["s-a#3", "s-a#1"], "subset")
+        assertEqual(
+          await b.search({ sessionIds: [], query: "p-42" }),
+          { hits: [], exhausted: true },
+          "empty set",
+        )
+      },
+    )
 
-    t.it("maxHits 停在命中上、scanBudget 按扫过的候选计；逐页续扫无重无漏", async () => {
-      const b = await factory()
-      const ids = await seedSessionSearchFixture(b.log)
-      const first = await same(b, { sessionIds: ids, query: "p-42", maxHits: 3 }, "maxHits 3")
-      assertEqual(pos(first), SEARCH_FIXTURE_P42.slice(0, 3), "前 3 条")
-      assertEqual(first.exhausted, false, "没到底")
-      assert(typeof first.next === "string", "给 next")
-      for (const [maxHits, scanBudget] of [
-        [1, 2000],
-        [2, 1],
-        [100, 2],
-        [4, 3],
-      ] as const) {
-        const seen: string[] = []
-        let after: string | undefined
-        for (let page = 0; page < 50; page++) {
-          const r = await same(
-            b,
-            {
-              sessionIds: ids,
-              query: "p-42",
-              maxHits,
-              scanBudget,
-              ...(after !== undefined ? { after } : {}),
-            },
-            `续扫 maxHits ${maxHits} scanBudget ${scanBudget} 第 ${page + 1} 页`,
+    t.it(
+      "maxHits stops on hits, scanBudget counts scanned candidates; paging covers everything with no duplicates or gaps",
+      async () => {
+        const b = await factory()
+        const ids = await seedSessionSearchFixture(b.log)
+        const first = await same(b, { sessionIds: ids, query: "p-42", maxHits: 3 }, "maxHits 3")
+        assertEqual(pos(first), SEARCH_FIXTURE_P42.slice(0, 3), "first 3")
+        assertEqual(first.exhausted, false, "not exhausted")
+        assert(typeof first.next === "string", "gives next")
+        for (const [maxHits, scanBudget] of [
+          [1, 2000],
+          [2, 1],
+          [100, 2],
+          [4, 3],
+        ] as const) {
+          const seen: string[] = []
+          let after: string | undefined
+          for (let page = 0; page < 50; page++) {
+            const r = await same(
+              b,
+              {
+                sessionIds: ids,
+                query: "p-42",
+                maxHits,
+                scanBudget,
+                ...(after !== undefined ? { after } : {}),
+              },
+              `paging maxHits ${maxHits} scanBudget ${scanBudget} page ${page + 1}`,
+            )
+            seen.push(...pos(r))
+            if (r.exhausted) break
+            assert(r.next !== undefined, "gives next until exhausted")
+            after = r.next
+          }
+          assertEqual(
+            seen,
+            SEARCH_FIXTURE_P42,
+            `paging maxHits ${maxHits} scanBudget ${scanBudget} concatenated`,
           )
-          seen.push(...pos(r))
-          if (r.exhausted) break
-          assert(r.next !== undefined, "没到底就给 next")
-          after = r.next
         }
-        assertEqual(seen, SEARCH_FIXTURE_P42, `续扫 maxHits ${maxHits} scanBudget ${scanBudget} 拼起来`)
-      }
-    })
+      },
+    )
 
-    t.it("入参不合规抛 invalid_argument：after、会话 id、会话数上限、查询", async () => {
-      const b = await factory()
-      const ids = await seedSessionSearchFixture(b.log)
-      const bad: [string, SessionSearchOptions][] = [
-        ["after 不是位置", { sessionIds: ids, query: "x", after: "garbage" }],
-        ["after 的 seq 越界", { sessionIds: ids, query: "x", after: JSON.stringify([T, "s-A", 2 ** 31]) }],
-        ["after 的 at 不是安全整数", { sessionIds: ids, query: "x", after: JSON.stringify([1.5, "s-A", 1]) }],
-        ["空会话 id", { sessionIds: [""], query: "x" }],
-        ["会话数超上限", { sessionIds: Array.from({ length: 5001 }, (_, i) => `s${i}`), query: "x" }],
-        ["查询首尾空白", { sessionIds: ids, query: " x" }],
-        ["maxHits 为 0", { sessionIds: ids, query: "x", maxHits: 0 }],
-      ]
-      for (const [name, opts] of bad) await assertThrowsCode(() => b.search(opts), "invalid_argument", name)
-    })
+    t.it(
+      "invalid arguments throw invalid_argument: after, session id, session count limit, query",
+      async () => {
+        const b = await factory()
+        const ids = await seedSessionSearchFixture(b.log)
+        const bad: [string, SessionSearchOptions][] = [
+          ["after is not a position", { sessionIds: ids, query: "x", after: "garbage" }],
+          [
+            "after seq out of range",
+            { sessionIds: ids, query: "x", after: JSON.stringify([T, "s-A", 2 ** 31]) },
+          ],
+          [
+            "after at is not a safe integer",
+            { sessionIds: ids, query: "x", after: JSON.stringify([1.5, "s-A", 1]) },
+          ],
+          ["empty session id", { sessionIds: [""], query: "x" }],
+          ["too many sessions", { sessionIds: Array.from({ length: 5001 }, (_, i) => `s${i}`), query: "x" }],
+          ["query with leading or trailing whitespace", { sessionIds: ids, query: " x" }],
+          ["maxHits is 0", { sessionIds: ids, query: "x", maxHits: 0 }],
+        ]
+        for (const [name, opts] of bad) await assertThrowsCode(() => b.search(opts), "invalid_argument", name)
+      },
+    )
 
-    t.it("已中止：抛 signal.reason", async () => {
+    t.it("already aborted: throws signal.reason", async () => {
       const b = await factory()
       const ids = await seedSessionSearchFixture(b.log)
       const c = new AbortController()
@@ -293,7 +322,7 @@ export function sessionSearchConformance(
       } catch (err) {
         got = err
       }
-      assert(got === reason, "抛的是 signal.reason")
+      assert(got === reason, "throws signal.reason")
     })
   })
 }

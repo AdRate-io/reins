@@ -128,6 +128,12 @@ export interface LoweringOutcome {
   /** 降级层按模型价目算出的美元成本；算不出则缺省 */
   costUsd?: number
   errorMessage?: string
+  /**
+   * 这次失败值不值得重试，只在 `stopReason === "error"` 时有意义。降级层**判定得出**才给：`true` = 瞬断（流提前结束、空闲超时、
+   * 厂商回了过载 / 限流），`false` = 明确永久（请求不合法、鉴权失败）；判不出就不给，交 core 按状态码与文案兜底。
+   * 给了就只按它定（core `isTransientFailure`），`errorMessage` 只给人看——core 不再从自家降级层的文案里猜意思
+   */
+  retryable?: boolean
   /** 厂商实际用的模型（可能因回退与请求的不同） */
   responseModel?: string
 }

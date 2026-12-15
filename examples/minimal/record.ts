@@ -8,6 +8,7 @@
  */
 import { mkdir, writeFile } from "node:fs/promises"
 import { dirname } from "node:path"
+import { fileURLToPath } from "node:url"
 import type { Event, RunResult } from "@reinsjs/agent"
 import { agent } from "./agent.ts"
 
@@ -16,7 +17,7 @@ if (!process.env.ANTHROPIC_API_KEY) {
   process.exit(1)
 }
 
-const out = process.argv[2] ?? new URL("./recordings/weather-deploy.jsonl", import.meta.url).pathname
+const out = process.argv[2] ?? fileURLToPath(new URL("./recordings/weather-deploy.jsonl", import.meta.url))
 
 /** 跑一次，边跑边把每条刚入日志的事件打一行，返回四态结果 */
 async function run(label: string, options: Parameters<typeof agent.run>[0]): Promise<RunResult> {

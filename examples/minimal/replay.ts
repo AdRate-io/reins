@@ -29,7 +29,8 @@ if (!input) {
   console.error("用法：node examples/minimal/replay.ts <session.jsonl> [--html 输出.html] [--agent <agent 模块路径>]")
   process.exit(1)
 }
-const htmlOut = rest[rest.indexOf("--html") + 1]
+// 没给 --html 时 indexOf 是 -1，不先判 includes 就会把 rest[0]（如 --agent）当成输出路径
+const htmlOut = rest.includes("--html") ? rest[rest.indexOf("--html") + 1] : undefined
 if (rest.includes("--html") && !htmlOut) {
   console.error("--html 后面要跟输出路径")
   process.exit(1)

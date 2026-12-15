@@ -8,6 +8,7 @@
  */
 import { mkdir, writeFile } from "node:fs/promises"
 import { createInterface } from "node:readline/promises"
+import { fileURLToPath } from "node:url"
 import type { ApprovalDecisionInput, Event, Interruption, RunResult } from "@reinsjs/agent"
 import { closeStore, EXPERT_TOOL_NAMES, lead, store } from "./agents.ts"
 import { childSessionsOf } from "./subagent-tool.ts"
@@ -114,7 +115,7 @@ while (result.status === "paused" && result.reason === "approval") {
 rl.close()
 
 // ---- 导出：父会话 + 顺着 ask_* 结果找到的每个子会话 ----
-const outDir = flag("--out-dir") ?? new URL("./recordings/", import.meta.url).pathname
+const outDir = flag("--out-dir") ?? fileURLToPath(new URL("./recordings/", import.meta.url))
 await mkdir(outDir, { recursive: true })
 async function dump(id: string): Promise<Event[]> {
   const events: Event[] = []

@@ -14,6 +14,7 @@
 import {
   digestArgs,
   isAddressableSessionId,
+  type StopBy,
   searchSnippetOf,
   type Transcript,
   type TranscriptCall,
@@ -72,6 +73,25 @@ function whoOf(row: Extract<TranscriptRow, { kind: "message" }>): string {
     : row.actor
 }
 
+/**
+ * 停止行按来源说清是谁停的：用户停的与随主会话连带停的、被主会话停的，模型据此判断能不能接着做。
+ * 来源缺失（只可能是第三方构造的 transcript）照旧只说 stopped
+ */
+function stoppedLineOf(by: StopBy | undefined): string {
+  switch (by) {
+    case "user":
+      return "run stopped by the user"
+    case "parent":
+      return "run stopped by the parent session"
+    case "cascade":
+      return "run stopped together with the parent session"
+    case "host":
+      return "run stopped (closing calls left by an interrupted run)"
+    default:
+      return "run stopped"
+  }
+}
+
 /** 一行非 tools 的记录；`limit` 是这一行正文的字符上限 */
 function rowLine(row: Exclude<TranscriptRow, { kind: "tools" }>, limit: number): string {
   switch (row.kind) {
@@ -96,7 +116,7 @@ function rowLine(row: Exclude<TranscriptRow, { kind: "tools" }>, limit: number):
       const e = row.end
       if (e.outcome === "error")
         return `${prefixOf(row.seq)} run ended with an error (${q(clipText(e.category, SESSION_DECISION_TEXT_MAX))})`
-      if (e.outcome === "stopped") return `${prefixOf(row.seq)} run stopped`
+      if (e.outcome === "stopped") return `${prefixOf(row.seq)} ${stoppedLineOf(e.stoppedBy)}`
       let detail = e.reason
       if (e.code !== undefined) detail += `, code ${q(e.code)}`
       if (e.note !== undefined) detail += `: ${bodyOf(e.note, limit, row.seq, false).body}`

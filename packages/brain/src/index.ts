@@ -17,7 +17,7 @@
  * - stop-after/：调成功名单里的工具，本轮结束即以 done 收尾（OnSet 建议 10）。只读 ctx.batch，opt-in
  * - sessions/：查自己的会话（OPT-261204-1）。session_list / session_read / session_recall（宿主给 search 时另有 session_search）读宿主 SessionSource 认可的会话，opt-in
  * - clock/：时钟（2026-12-13）。current_time 工具，模型自己看表、自己给时区（IANA），缺省只给 UTC；不注入时间、不贡献系统提示，opt-in
- * - branches/：异步分支（OPT-261203-1）。fork 把会话复制到本轮输出之前、写入任务、交宿主起分支 run；branch_send 追加消息；branchReplyOf / branchReplyDraft 把分支最后的回复投回主会话
+ * - branches/：异步分支（OPT-261203-1）。fork 把会话复制到本轮输出之前、写入任务、交宿主起分支 run；delegate 开一个只有任务消息的分支、由宿主按类（to）选 agent 跑；branch_send 追加消息；branch_stop 停下分支；branchReplyOf / branchReplyDraft 把分支最后的回复投回主会话；branchApprovalCommentsOf / approvalCommentDraft 把分支里审批人的意见同步给主会话
  * - lazy-tools/：工具懒发现（D1）。`lazy: true` 的宿主工具只以菜单进系统提示，tool_find 取回完整 schema 后才进请求工具表；已取回集合从时间线重建
  * - shared/：memory 与 skills 共用的纯函数（根目录限定的路径规范化、带行号的文件视图）；halt-on-failure 与 stop-after 共用的 batchOf、pins 与 handoff 共用的 batchEventsOf / mergeEvents；自带工具的模块共用的撞名判定 own-tools
  *
