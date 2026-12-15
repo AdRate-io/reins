@@ -547,11 +547,6 @@ export function reinsMiddleware(options: ReinsMiddlewareOptions): ReinsChatMiddl
       if (r?.editedArgs === undefined || !onNativeCard(s, call.payload.name)) continue
       if (!sameArgs(r.editedArgs, call.payload.args)) s.editRefused.set(call.payload.toolCallId, r.editedArgs)
     }
-    // ToolContext.spend（§10.1 ④）：工具代跑的子代理用量计入本 run 的预算，budget 模块按总账拦
-    s.bridge.toolContextBase.spend = (usage) => {
-      s.tokensSpent += usage.input + usage.output
-      if (s.turn) s.turn.ctx.budget.tokensSpent = s.tokensSpent
-    }
     if (!s.approvalInterruptRegistered)
       warn(
         "reinsApprovalInterrupt is not registered with chat({ interrupts }), so this run cannot ask a human for approval: every tool call that needs approval is denied (fail-closed)",
@@ -846,7 +841,7 @@ export function reinsMiddleware(options: ReinsMiddlewareOptions): ReinsChatMiddl
     s.nativeResolutions = new Map()
     const pending = pendingToolCalls(timeline)
     const awaiting = new Set(
-      awaitingOf({ timeline, pending, tools: [], interruptions: [] })
+      awaitingOf({ timeline, pending, tools: [] })
         .filter((a) => a.kind === "approval")
         .map((a) => a.toolCallId),
     )
@@ -1371,7 +1366,7 @@ export function reinsMiddleware(options: ReinsMiddlewareOptions): ReinsChatMiddl
           ...(reason !== undefined ? { reason } : {}),
         }
         try {
-          assertDecisionsAwaitApproval({ sessionId, timeline, decisions: [...accepted, decision] })
+          assertDecisionsAwaitApproval({ timeline, decisions: [...accepted, decision] })
         } catch (err) {
           if (!(err instanceof RunStateError)) throw err
           warn(`ignored an approval answer from the client: ${err.message}`)
@@ -1440,7 +1435,6 @@ export function reinsMiddleware(options: ReinsMiddlewareOptions): ReinsChatMiddl
           timeline,
           pending: pendingToolCalls(timeline),
           tools: [],
-          interruptions: [],
         }).some((a) => a.kind === "approval" && a.toolCallId === hookCtx.toolCallId)
         if (awaiting) {
           const parentId = s.callEventIds.get(hookCtx.toolCallId)

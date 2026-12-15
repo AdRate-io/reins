@@ -288,7 +288,7 @@ describe("runLoop：起步解析与中止赛跑", () => {
 describe("停止收尾 run（起步前已中止）不再被挂住的 Socket 拖住", () => {
   /**
    * 一次进程死亡留下"动过手、没结果"的调用 c1，然后 Socket 变成挂住不返回，再起一个预先停止的收尾 run
-   * （server 空闲停止 / asTool 收尾子会话的形状）。返回收尾结果文本、started 的 at、收尾 run 里贡献函数被调了几次
+   * （server 空闲停止 / 宿主收尾遗留调用的形状）。返回收尾结果文本、started 的 at、收尾 run 里贡献函数被调了几次
    */
   async function crashThenStop(opts: { hostTools: Tool[]; socketTools: Tool[]; call: string }) {
     let hang = false

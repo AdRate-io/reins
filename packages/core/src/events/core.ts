@@ -17,8 +17,8 @@ import type { ContentPart, Event } from "./base.js"
 export interface UserMessagePayload {
   content: ContentPart[]
   /**
-   * 写入方附带的读侧记录，**不进模型上下文**（降级层、transcriptOf、handoff 只取 content）。目前只有 asTool 子代理任务的
-   * `parentToolCallId`：子会话据此认出"这是父会话哪一次调用派的单"，父续跑时按它恢复结局或续跑。可选字段，不升版本。
+   * 写入方附带的读侧记录，**不进模型上下文**（降级层、transcriptOf、handoff 只取 content）。目前只有 brain 委派分支的
+   * `delegateKind`（按类委派时派的是哪一类）；升级前的老日志里还可能见到已移除的 asTool 写的 `parentToolCallId`。可选字段，不升版本。
    * 经 HTTP 进来的用户消息由 server 重建、带不进来
    */
   meta?: Record<string, unknown>
@@ -59,9 +59,9 @@ export interface ToolResultPayload {
 }
 
 /**
- * 这次工具调用**已经开始动手**（2026-11-05，停止语义与中断不重放），模型不可见。循环在两种时候写：
- * - 不可重放的工具（`isReplayable(tool)` 为假，缺省即没声明 `risk: "low"` 的写工具）在 `execute` 之前写；
- * - 任何工具返回 `subagentPause` 之后补写（子代理已经动过手了）。
+ * 这次工具调用**已经开始动手**（2026-11-05，停止语义与中断不重放），模型不可见。循环只在不可重放的工具
+ * （`isReplayable(tool)` 为假，缺省即没声明 `risk: "low"` 的写工具）`execute` 之前写；升级前的老日志里还有已移除的
+ * asTool 子代理暂停后补写的（那时 `at` 是暂停时刻，不是开始时间）。
  * 有它、没有 tool_result 的调用，续跑时不可重放的落"结果未知"、不再执行；停止时按它分辨"没执行"与"做了一半"。
  */
 export interface ToolStartedPayload {
@@ -213,7 +213,7 @@ export interface RunPausedPayload {
   reason: "approval" | "budget" | "host"
   /**
    * 这次暂停的原因码（2026-11-23，AdRate 建议 16）：Socket 暂停时给的，或内置来源的 `reins.*`（轮数兜底、budget、compact）。
-   * 只是标注，库不按它做任何分支；格式见 `PAUSE_CODE_RE`。宿主中止、用户停止、审批 / 客户端工具 / 子代理的暂停不带。
+   * 只是标注，库不按它做任何分支；格式见 `PAUSE_CODE_RE`。宿主中止、用户停止、审批 / 客户端工具的暂停不带。
    * 可选字段，不升版本
    */
   code?: string
@@ -241,24 +241,6 @@ export interface RunPausedPayload {
    * 读侧只经 `checkRunPaused`（老事件没有这个字段时按 note 推 host / user）
    */
   stoppedBy?: StopBy
-  /**
-   * 冒泡上来、却**不在**等外部答复的子代理暂停（2026-12-12，Staffcraft 建议 2）：父中止连带、子的预算 / 轮数 / Socket 暂停。
-   * 它们不进 `awaiting`（叫醒即续跑子 run），宿主靠这里找到子会话、看清子自己为什么停（如 `reins.compact_stalled`）。
-   * 只在非空时写；可选字段，不升版本
-   */
-  subagents?: PausedSubagent[]
-}
-
-/**
- * 一次暂停里冒泡上来、没在等外部答复的子代理暂停（`run_paused.subagents` 的一项）。
- * `reason` 是子 run 的暂停原因；`code` / `note` 取子 run 自己那条 budget / host 中断（嵌套时逐层往里找第一条，`subagentPauseDetailOf`）
- */
-export interface PausedSubagent {
-  toolCallId: string
-  childSessionId: string
-  reason: PauseReason
-  code?: string
-  note?: string
 }
 
 /**
@@ -266,8 +248,9 @@ export interface PausedSubagent {
  * - approval：有 approval_request、还没有 approval_decision；`requestedAt` 是那条请求的 `at`（每个调用只写一次，跨 run 不变）；
  * - client_tool：pending 且是客户端工具（`isClientTool`），等宿主回填 tool_result。只说"在等"，不保证已下发：
  *   工具批中途被非停止原因中止时，排在后面的客户端调用宿主还没收到，续跑时循环才会再发出；
- * - subagent：本次 run 里子代理暂停冒泡、且子代理（或更深一层）自己在等审批 / 客户端工具（`awaitsExternalAnswer`），
- *   按 `childSessionId` 再查子会话的状态。子代理因中止 / 预算 / Socket 暂停冒泡的不在这里，在 `run_paused.subagents`。
+ * - subagent：**只出现在升级前写下的事件里**（2026-12-15 移除同步子代理 asTool 之前：子代理在等审批 / 客户端工具时写）。
+ *   读侧照实接受、照实带出（按 `childSessionId` 可查老子会话）；循环不再写，起步沿用上一份暂停时也滤掉它。
+ *   老事件里还可能有 `run_paused.subagents` 字段，读侧忽略。
  */
 export type AwaitingCall =
   | { kind: "approval"; toolCallId: string; name: string; requestedAt: number }

@@ -61,7 +61,7 @@
 3. 空正文不造空帧：`model_text` / `user_message` 文本为空时不发 `TEXT_MESSAGE_CONTENT`；`model_thinking` 文本为空（加密 reasoning 只有 replay 没正文）时只发 `REASONING_START` + `REASONING_END`，让前端知道"这里想过"。
 4. 内容片段只有文本能进 AG-UI 正文：`partsToText` 把图片 / 视频 / 音频换成 `[<类型> <mime>]` 占位并在 `metadata.reins.dropped` 里记 `<类型>:<mime>`（P7 有损必声明）。有媒体片段时（与 `dropped` 同出同缺）另带 `metadata.reins.parts`：`displayPartsOf` 逐个对应、按白名单新建对象、永不含字节，图片引用带 `blobId`、内联媒体只给 mime、`tool_reference` 按正文写法转文本（2026-11-24，AdRate 建议 19）。
 5. `tool_result` 的 `isError` / `spilled` 在 AG-UI 没有对应字段，塞进 `metadata.reins` 不丢；有媒体片段时 `parts` 与它们并存（`TOOL_CALL_RESULT` 只有一帧）。
-6. `user_message` 的 `TEXT_MESSAGE_START` 与 `_END` 带同一份完整 `metadata.reins`（`dropped?` / `provenance?` / `parts?` / `actor?`），`_CONTENT` 只带基础字段——AG-UI 客户端拼消息时按顶层键后写整个替换（`@ag-ui/core` `mergeMetadata`），只挂 START 会被 END 冲掉（2026-11-24 前就是这样，按 `messages` 状态渲染的前端拿不到 `provenance`）。`provenance` 是 server 进行中投递的对账键 `deliveryId`（2026-11-06）；其余事件不带——tool_result 与脑子写的事件都有 provenance，全量带出会改变每条 `TOOL_CALL_RESULT` 的形状，`CUSTOM` 的 `value` 本就是整条事件。`actor`（2026-12-07，OPT-261125-6 候选 ③）只在写入者不是用户本人时带（asTool / 分支任务记 model、宿主写的与分支回复记 host），actor user 的三帧与此前逐字相同——否决全量带出，那会改动 AdRate 线上每条用户帧。
+6. `user_message` 的 `TEXT_MESSAGE_START` 与 `_END` 带同一份完整 `metadata.reins`（`dropped?` / `provenance?` / `parts?` / `actor?`），`_CONTENT` 只带基础字段——AG-UI 客户端拼消息时按顶层键后写整个替换（`@ag-ui/core` `mergeMetadata`），只挂 START 会被 END 冲掉（2026-11-24 前就是这样，按 `messages` 状态渲染的前端拿不到 `provenance`）。`provenance` 是 server 进行中投递的对账键 `deliveryId`（2026-11-06）；其余事件不带——tool_result 与脑子写的事件都有 provenance，全量带出会改变每条 `TOOL_CALL_RESULT` 的形状，`CUSTOM` 的 `value` 本就是整条事件。`actor`（2026-12-07，OPT-261125-6 候选 ③）只在写入者不是用户本人时带（分支任务记 model——老日志里的 asTool 任务也是，宿主写的与分支回复记 host），actor user 的三帧与此前逐字相同——否决全量带出，那会改动 AdRate 线上每条用户帧。
 
 ### 3.2 流式：增量与完整事件接成一条消息
 
@@ -73,7 +73,7 @@
 ### 3.3 run 收尾与 SSE 帧
 
 1. `result` 帧：`status === "error"` → `RUN_ERROR`（message 取 `r.error.payload.message`，code 取 `payload.category`）；`paused` → `RUN_FINISHED` 且 `outcome = { type: "interrupt", interrupts }`；其余（`done` / `handoff`）→ `RUN_FINISHED` + `outcome.success`。**完整的 `RunResult`（含 paused 的 state）原样放在 `result` 字段里**，供前端回传续跑。
-2. `interruptsOf` 一一对应 core 的 `Interruption`：`approval` 带 `toolCallId` / `request.summary` / `metadata.policyId`，`client_tool` 带 `toolCallId` 与 `call`，`subagent`（子代理冒泡）带 `toolCallId` 与 `metadata.{ childSessionId, childReason, awaitsAnswer, interruptions, state }`——`awaitsAnswer`（2026-12-12）调 core `awaitsExternalAnswer`，为真才需要出答复卡，前端答子的审批时把 `childSessionId` 放进 `decisions[].sessionId`，其余种类（budget / host…）合成 `id = "<kind>:<lastSeq>:<n>"`，带原因码时出 `metadata.code`（2026-11-23，AdRate 建议 16；没码不出 `metadata` 字段）。
+2. `interruptsOf` 一一对应 core 的 `Interruption`：`approval` 带 `toolCallId` / `request.summary` / `metadata.policyId`，`client_tool` 带 `toolCallId` 与 `call`，其余种类（budget / host）合成 `id = "<kind>:<lastSeq>:<n>"`，带原因码时出 `metadata.code`（2026-11-23，AdRate 建议 16；没码不出 `metadata` 字段）。2026-12-15 起不再有 `reason: "subagent"` 的中断（asTool 已移除）；回放不从日志重建中断，老日志不受影响。
 3. `end` 帧（GET 补发、本进程没有在跑的名额；或 live 流挂着的名额一段 core run 都没跑就结束——server submit 只记录，2026-12-07）也翻成 `RUN_FINISHED(success)`，`result` 是一条合成的 `{ status: "replayed", sessionId, lastSeq }`；server 给了 `state`（最后一条 run 标记是带状态的 `run_paused`，其后只跟着 run 之外的消息也算）就原样并进 `result`，outcome 仍是 success——补发只有日志，拼不出 live result 的 interruptions，确认卡从补发里的 `approval_request` 画（AdRate 建议 8）。
 4. `frames()` 只给一批事件的**最后一帧**挂 `id: String(seq)`，这样 `Last-Event-ID` 永远指向已完整送达的时间线事件，重连不会从半条消息中间接上。控制帧（RUN_STARTED / RUN_FINISHED / RUN_ERROR）不带 id。
 

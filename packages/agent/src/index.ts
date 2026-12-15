@@ -12,17 +12,4 @@
 export * from "@reinsjs/core"
 export * from "@reinsjs/server"
 export * from "@reinsjs/ui-agui"
-export {
-  type AsToolOptions,
-  asTool,
-  defaultChildSessionId,
-  SUBAGENT_SUPERSEDED_TEXT,
-  SUBAGENT_TASK_SCHEMA,
-  SUBAGENT_TASK_SOURCE,
-  type SubagentOutcome,
-  type SubagentTask,
-  type SubagentUsage,
-  subagentOutcomesOf,
-  usageOf,
-} from "./as-tool.js"
 export { type Agent, type CreateAgentOptions, createAgent, type RunOptions } from "./create-agent.js"

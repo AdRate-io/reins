@@ -9,7 +9,7 @@
  *   `canRead` 只认字面 `true`，否则与真不存在同一句话（越权当不存在）。翻不翻、翻哪个是模型的判断。
  *
  * **授权依据（宿主必读）**：回调里的 `sessionId` 是**发起读取的会话**，宿主必须由它推出会话主人再判；
- * `principal` 只作参考——同一会话可能由不同 principal 起 run（审批人续跑、多人共用、asTool 子 run 继承），
+ * `principal` 只作参考——同一会话可能由不同 principal 起 run（审批人续跑、多人共用），
  * 按 principal 判会让同事读到审批人自己的会话（与 memory namespace 的警示同一条）。`cursor` 经模型原样回传、可被伪造，
  * 宿主不能把授权信息编进去。id 不合 core `isAddressableSessionId` 的会话不能被跨会话读取（本会话除外）。
  *

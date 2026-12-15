@@ -1,6 +1,6 @@
 /**
  * user_message 的写入者不改变模型看到的内容（2026-12-07，查自己的会话方案第七节）：pi 版只看 trust === "untrusted"
- * 决定包不包标记，asTool 子代理任务改记 actor model + trust model + provenance 后，交给 pi-ai 的 context 逐字相同。
+ * 决定包不包标记，asTool 子代理任务（已移除，老日志与分支任务同形）改记 actor model + trust model + provenance 后，交给 pi-ai 的 context 逐字相同。
  */
 import { createCoreEvent, createCoreRegistry, type Event } from "@reinsjs/core"
 import { describe, expect, it } from "vitest"

@@ -85,21 +85,6 @@ describe("branchReplyOf：结局映射", () => {
       stopped: false,
       text: "answer",
     })
-    // 分支的子代理卡住（core run_paused.subagents）原样带出，与分支自己的预算暂停分得开
-    const subagents = [
-      { toolCallId: "p1", childSessionId: "b:p1", reason: "budget", code: "reins.compact_stalled" },
-    ]
-    expect(
-      branchReplyOf(build([...base, ["core.run_paused", { reason: "budget", awaiting: [], subagents }]])),
-    ).toEqual({
-      status: "paused",
-      seq: 5,
-      reason: "budget",
-      stopped: false,
-      awaiting: [],
-      subagents,
-      text: "answer",
-    })
     const awaiting = [{ kind: "approval", toolCallId: "c1", name: "t", requestedAt: 1 }]
     expect(
       branchReplyOf(

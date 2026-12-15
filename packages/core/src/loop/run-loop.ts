@@ -28,8 +28,6 @@ import type {
   CoreEvent,
   CoreEventOf,
   ErrorPayload,
-  PausedSubagent,
-  TokenUsage,
 } from "../events/core.js"
 import { createEvent, type EventDraft } from "../events/create.js"
 import { uuidv7 } from "../events/id.js"
@@ -51,10 +49,9 @@ import {
   judgeImageRef,
   prefetchImageRefs,
 } from "./media-refs.js"
-import { MAX_TURNS_PAUSE_CODE, pauseDetailOf, pausedSubagentsOf, resolveSocketPause } from "./pause-code.js"
+import { MAX_TURNS_PAUSE_CODE, pauseDetailOf, resolveSocketPause } from "./pause-code.js"
 import { raceAbort } from "./race-abort.js"
 import { type ModelCallFailure, resolveRetry } from "./retry.js"
-import { checkRunPaused, isPausedSubagent } from "./run-marker.js"
 import { awaitingOf } from "./run-status.js"
 import {
   assertDecisionsAwaitApproval,
@@ -82,7 +79,6 @@ import {
   stopTextsOf,
   toolStartedAt,
 } from "./stop.js"
-import { isSubagentPause } from "./subagent.js"
 import {
   deferredToolSpecOf,
   errorMessageOf,
@@ -303,7 +299,7 @@ function checkInputToolResults(input: readonly EventDraft[], timeline: readonly 
   const pendingCalls = pendingToolCalls(timeline)
   const pending = new Map(pendingCalls.map((c) => [c.payload.toolCallId, c.payload.name]))
   const awaitingApproval = new Set(
-    awaitingOf({ timeline, pending: pendingCalls, tools: [], interruptions: [] })
+    awaitingOf({ timeline, pending: pendingCalls, tools: [] })
       .filter((a) => a.kind === "approval")
       .map((a) => a.toolCallId),
   )
@@ -344,7 +340,7 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
   // Socket 的静态贡献在这里并入：工具表与系统提示整个 run 不变（prompt cache），续跑补齐 pending 时也在场。
   // 算法在 static.ts，server 的恢复预校验用同一份，configHash 才对得上。可 await：MCP 模块在此 tools/list（P1）。
   // 与 signal 赛跑（BUG-261125-2）：signal 经 SocketSetup 传给各 Socket（MCP 握手与 tools/list 据此放手），不看它的 Socket 挂住也不等——
-  // 中止即放弃这次解析，下面按"本轮开始前中止"暂停。起步前已中止的 run（server 空闲停止、asTool 收尾子会话）根本不解析：
+  // 中止即放弃这次解析，下面按"本轮开始前中止"暂停。起步前已中止的 run（server 空闲停止、宿主收尾遗留调用）根本不解析：
   // 它只收尾、不问模型，没必要对 MCP 服务器握手。此时工具表只剩宿主工具（同一算法、不带 Socket），停止收尾里
   // Socket 贡献的工具按"工具未知"落文案（outcomeUnknownText 不缀开始时间），续跑状态的摘要也按这张表算
   const resolved = await raceAbort(() => resolveSocketContributions(cfg), cfg.signal)
@@ -444,7 +440,7 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
   /**
    * 停止时的收尾（来源 user / host / parent / cascade，见 `StopBy`）：日志里每个 pending 调用落一条 isError 的 tool_result，按"有没有动过手"分三句——
    * 没 started 的（含本 run 写完 started 才见到中止、确知没进 execute 的，startedNotRun）"没执行"；
-   * started 且不可重放的"结果未知"（上一个进程执行中死掉的）；started 且可重放的"做了一半"（子代理）。
+   * started 且不可重放的"结果未知"（上一个进程执行中死掉的）；started 且可重放的"做了一半"（老日志里 asTool 子代理补写的 started，或宿主后来把工具改成了可重放）。
    * 等审批的、客户端工具的一并收尾：停止就是不做了，下一个 run 直接问模型，由它结合用户的新话决定。
    * "没执行 / 做了一半"的口径随停止来源（`stopTextsOf`：user 与 cascade 用用户停止口径，host 是收拾遗留调用，parent 是派出它的会话停的）
    */
@@ -458,7 +454,7 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
         const { toolCallId, name } = call.payload
         const tool = baseTools.find((t) => t.name === name)
         const startedAt = started.get(toolCallId)
-        // "结果未知"按条件缀开始时间（AdRate 建议 10，口径见 outcomeUnknownText）；"做了一半"不缀——子代理的 started 是暂停后补写的
+        // "结果未知"按条件缀开始时间（AdRate 建议 10，口径见 outcomeUnknownText）；"做了一半"不缀——这类 started 可能是老日志里子代理暂停后补写的，`at` 不是开始时间
         const text =
           startedAt === undefined || startedNotRun.has(toolCallId)
             ? texts.notExecuted
@@ -507,22 +503,12 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
       ? await carriedPauseOf(timeline, await computePendingDigest(pending))
       : undefined
     // 等外部答复的调用以日志 pending 为准（awaitingOf），停止收尾后 pending 已清空即 []
-    const fresh = awaitingOf({ timeline, pending, tools: baseTools, interruptions })
+    const fresh = awaitingOf({ timeline, pending, tools: baseTools })
     // 沿用凭据时 awaiting 仍按当前时间线重算：那次暂停之后调用可能已批准、动手、进程又死（pending 不变），照搬会留一张
-    // 答不了的审批卡。只有重算判不出的才沿用——宿主工具表里没有 Socket 贡献的客户端工具，子代理冒泡也不在本次中断里；
+    // 答不了的审批卡。只有重算判不出的才沿用——宿主工具表里没有 Socket 贡献的客户端工具；
     // "等审批"只看时间线、重算必对，所以沿用的审批条目一律不要（独立审查 2026-11-30）
     const awaiting =
       carried?.awaiting === undefined ? fresh : mergeCarriedAwaiting(pending, fresh, carried.awaiting)
-    // 冒泡上来、没在等外部答复的子代理暂停（Staffcraft 建议 2）：不进 awaiting（叫醒即续跑），宿主经这里找到子会话与子自己的原因。
-    // 沿用凭据时本次中断里没有子代理，上一份暂停列过、调用仍 pending 且不在 awaiting 的照搬（这个 run 没碰过子会话，那份仍是事实）
-    // 写入与读取过同一道守卫（isPausedSubagent）：不合规的项只丢那一项——它只是给宿主看的说明，awaiting 与叫醒判定不受影响
-    const subagents = pausedSubagentsOf({ pending, interruptions, awaiting }).filter(isPausedSubagent)
-    if (carried?.subagents !== undefined) {
-      const listed = new Set([...awaiting, ...subagents].map((a) => a.toolCallId))
-      const stillPending = new Set(pending.map((c) => c.payload.toolCallId))
-      for (const s of carried.subagents)
-        if (stillPending.has(s.toolCallId) && !listed.has(s.toolCallId)) subagents.push(s)
-    }
     const state =
       carried?.state ??
       (await serializeRunState({
@@ -548,18 +534,11 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
             awaiting,
             ...(texts ? { stopped: true as const, stoppedBy: stopByOf(cfg.signal?.reason) } : {}),
             ...pauseDetailOf(interruptions),
-            ...(subagents.length > 0 ? { subagents } : {}),
           },
         },
       ])),
     ]
     return { events, result: { status: "paused", sessionId, lastSeq, reason, interruptions, state } }
-  }
-
-  /** ToolContext.spend 的实现：工具代跑的模型用量（子代理）计入本 run 的 tokensSpent，父 budget 模块按总账拦（§10.1 ④） */
-  const spendInto = (ctx: TurnContext) => (usage: TokenUsage) => {
-    tokensSpent += usage.input + usage.output
-    ctx.budget.tokensSpent = tokensSpent
   }
 
   /**
@@ -604,14 +583,8 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
   }
 
   // ---- 恢复与审批结论：先做完全部校验（不通过就抛，一条日志都不写），再写 run_resumed 与 approval_decision ----
-  // 结论按 sessionId 分两路（§10.1）：本会话的校验并记事件；指向别的会话（子代理）的不校验、不记，原样经 ToolContext.decisions 转发给工具
-  const ownDecisions = (cfg.decisions ?? []).filter(
-    (d) => d.sessionId === undefined || d.sessionId === sessionId,
-  )
-  const forwardedDecisions: readonly ApprovalDecisionInput[] = (cfg.decisions ?? []).filter(
-    (d) => d.sessionId !== undefined && d.sessionId !== sessionId,
-  )
-  const resuming = cfg.resume !== undefined || ownDecisions.length > 0
+  const decisionInputs: readonly ApprovalDecisionInput[] = cfg.decisions ?? []
+  const resuming = cfg.resume !== undefined || decisionInputs.length > 0
   // 起步解析输给了中止（BUG-261125-2）且这是续跑：续跑校验要完整工具表算的 configHash 与摘要，拿不到就不能放行——
   // 与校验不过同一取向，resume / decisions / input 一条都不记（结论下次再交），直接走"本轮开始前中止"出口。
   // 不是续跑的照常往下：input 照写（与解析赢了、随后才中止同一结局），循环顶部见 signal 已中止即暂停；
@@ -640,14 +613,14 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
       })
     }
     // 结论只收正在等审批的调用（不只是 pending）：口径在 state.ts，server 的 HTTP 预校验调同一个函数
-    assertDecisionsAwaitApproval({ sessionId, timeline, decisions: ownDecisions })
+    assertDecisionsAwaitApproval({ timeline, decisions: decisionInputs })
   }
 
   // ---- 工具表快照（P1）：每次 run 起步一条模型不可见的 tools_bound；与上一条比对有增删则再追加模型可见的说明 ----
   // 放在校验之后（校验不过一条日志都不写）、run_resumed / approval_decision 与新输入之前：tools_bound 是每个 run 的第一条事件，
   // 带 marksEnd 承诺本 run 以终结事件收尾（会话运行状态）。审批结论若排在它前面，进程死在两者之间时最后一条标记仍是旧的
   // paused(approval)，而那个调用其实已有结论。说明先于用户这次的话，模型读到问题时已知道手里的工具变了。
-  // 起步时已中止的 run（server 空闲停止、asTool 收尾子会话）不问模型，快照与说明一起跳过：只跳说明的话，
+  // 起步时已中止的 run（server 空闲停止、宿主收尾遗留调用）不问模型，快照与说明一起跳过：只跳说明的话，
   // 下一个真 run 与这条快照比对不出变化，模型就永远收不到"工具变了"；这种 run 仍以 run_paused 收尾。
   // 起步解析赢了、却在其后几次 await（算 configHash、读起步时间线、校验图片引用）里被中止的 run 同样跳过，记在 boundWritten 里，
   // 下面的回填收尾据此不放行——没有 tools_bound 的 run 只许以 run_paused 收尾
@@ -667,7 +640,7 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
   }
 
   if (resuming) {
-    const decisions = ownDecisions
+    const decisions = decisionInputs
     if (cfg.resume !== undefined) {
       const by = decisions[0]?.by
       yield* await append([
@@ -899,8 +872,6 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
         sockets,
         append,
         flush,
-        forwardedDecisions,
-        spend: spendInto(ctx),
         batch,
         imageCache,
         startedNotRun,
@@ -1271,8 +1242,6 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
         sockets,
         append,
         flush,
-        forwardedDecisions,
-        spend: spendInto(ctx),
         batch,
         imageCache,
         startedNotRun,
@@ -1522,7 +1491,7 @@ function socketHookError(failure: SocketHookFailure, extra: Record<string, unkno
 }
 
 /**
- * 批中途被中止（批里还有没落结果的调用）时一律追加宿主中断说明，即使同批已有审批 / 客户端工具 / 子代理中断——
+ * 批中途被中止（批里还有没落结果的调用）时一律追加宿主中断说明，即使同批已有审批 / 客户端工具中断——
  * 原因仍按 pauseReasonOf 定（审批优先），但 run_paused 必须带 note：server 的 call_not_evaluated 闸靠"中止的暂停带 note"
  * 认出批里排在后面、没走过判定的调用，漏了 note 客户端工具就能免审批回填（发版前终审）。
  * 没中止、只有别的中断时原样返回；什么中断都没有（如用户停止落在批末）照旧补这一条
@@ -1580,7 +1549,6 @@ async function carriedPauseOf(
   | {
       state: SerializedRunState
       awaiting?: CoreEventOf<"core.run_paused">["payload"]["awaiting"]
-      subagents?: PausedSubagent[]
     }
   | undefined
 > {
@@ -1594,23 +1562,20 @@ async function carriedPauseOf(
   const state = pausedStateOf(last)
   if (state === undefined || state.pendingDigest !== pendingDigest) return undefined
   const awaiting = (last as CoreEventOf<"core.run_paused">).payload.awaiting
-  // subagents 过读侧同一道守卫：不合规的不沿用（照搬会让新的 run_paused 也读不出）
-  const subagents = checkRunPaused(last?.payload)?.subagents
-  return {
-    state,
-    ...(awaiting !== undefined ? { awaiting } : {}),
-    ...(subagents !== undefined ? { subagents } : {}),
-  }
+  return { state, ...(awaiting !== undefined ? { awaiting } : {}) }
 }
 
-/** 按 pending 顺序合并：重算出的优先；重算没列、上一份暂停列为客户端工具 / 子代理的照搬 */
+/**
+ * 按 pending 顺序合并：重算出的优先；重算没列、上一份暂停列为客户端工具的照搬。
+ * 升级前写下的 `kind: "subagent"` 条目（asTool 已移除）不沿用：新事件里不再出现它，这类老会话下次暂停即可被叫醒补跑（落"结果未知"）
+ */
 function mergeCarriedAwaiting(
   pending: readonly ToolCallEvent[],
   fresh: readonly AwaitingCall[],
   carried: readonly AwaitingCall[],
 ): AwaitingCall[] {
   const freshById = new Map(fresh.map((a) => [a.toolCallId, a]))
-  const carriedById = new Map(carried.filter((a) => a.kind !== "approval").map((a) => [a.toolCallId, a]))
+  const carriedById = new Map(carried.filter((a) => a.kind === "client_tool").map((a) => [a.toolCallId, a]))
   const out: AwaitingCall[] = []
   for (const call of pending) {
     const id = call.payload.toolCallId
@@ -1621,10 +1586,8 @@ function mergeCarriedAwaiting(
 }
 
 function pauseReasonOf(interruptions: readonly Interruption[]): PauseReason {
-  // 审批优先：宿主最需要知道的是"有东西等人批"；子代理冒泡的按它自己的原因算
-  const reasons = interruptions.map((i) =>
-    i.kind === "subagent" ? i.reason : i.kind === "client_tool" ? "host" : i.kind,
-  )
+  // 审批优先：宿主最需要知道的是"有东西等人批"
+  const reasons = interruptions.map((i) => (i.kind === "client_tool" ? "host" : i.kind))
   if (reasons.includes("approval")) return "approval"
   if (reasons.includes("budget")) return "budget"
   return "host"
@@ -1635,9 +1598,6 @@ interface ExecuteDeps {
   sockets: readonly Socket[]
   append: (drafts: readonly EventDraft[]) => Promise<Event[]>
   flush: () => Promise<Event[]>
-  /** 宿主给别的会话（子代理）的审批结论，原样进 ToolContext.decisions */
-  forwardedDecisions: readonly ApprovalDecisionInput[]
-  spend: (usage: TokenUsage) => void
   /** 本轮的 ctx.batch 本体：结果落日志后登记 results，挂起时登记 held */
   batch: MutableToolBatch
   /** run 级图片缓存：工具结果里的图片引用校验通过后字节放进去，下一轮换回直接用 */
@@ -1709,17 +1669,7 @@ async function* executeToolCalls(
   timeline: readonly Event[],
   deps: ExecuteDeps,
 ): AsyncGenerator<Event, ExecuteSummary> {
-  const {
-    cfg,
-    sockets,
-    flush,
-    forwardedDecisions,
-    spend,
-    batch,
-    imageCache,
-    startedNotRun,
-    truncatedCallId,
-  } = deps
+  const { cfg, sockets, flush, batch, imageCache, startedNotRun, truncatedCallId } = deps
   /** 落日志后把 tool_result 登记进 ctx.batch.results（审批请求等其它事件不登记）；不改 flush 语义 */
   const append = async (drafts: readonly EventDraft[]): Promise<Event[]> => {
     const events = await deps.append(drafts)
@@ -1840,8 +1790,6 @@ async function* executeToolCalls(
       ...(ctx.memory ? { memory: ctx.memory } : {}),
       ...(ctx.signal ? { signal: ctx.signal } : {}),
       emit: ctx.emit,
-      ...(forwardedDecisions.length > 0 ? { decisions: forwardedDecisions } : {}),
-      spend,
     }
 
     // 审批：Socket 说 defer，或工具自己声明 needsApproval 且尚无批准 —— 都转审批暂停
@@ -1929,16 +1877,6 @@ async function* executeToolCalls(
     try {
       summary.executed++
       const out = await tool.execute(args, toolCtx)
-      // 子代理暂停冒泡（§10.1）：不落 tool_result，这次调用留作 pending；父 run 整体暂停，宿主处理完子的中断后续跑父，
-      // 补齐 pending 时工具再续跑子 run
-      if (isSubagentPause(out)) {
-        // 子代理已经动过手了：补写 started。不靠它防重放（asTool 可重放），而是让停止时认出"做了一半"、asTool 认出"父在补跑同一个调用"
-        yield* markStarted()
-        summary.interruptions.push({ kind: "subagent", toolCallId, call: call.payload, ...out.detail })
-        batch.held.push(toolCallId)
-        if (cfg.signal?.aborted) break
-        continue
-      }
       const normalized = tool.toModelOutput ? { content: tool.toModelOutput(out) } : normalizeToolOutput(out)
       result = {
         type: "core.tool_result",

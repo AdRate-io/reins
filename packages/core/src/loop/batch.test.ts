@@ -159,7 +159,7 @@ describe("TurnContext.batch：runLoop 随落随更", () => {
     })
     snaps.length = 0
     const second = await drain(
-      runLoop({ ...cfg, decisions: [{ sessionId: SESSION, toolCallId: "c1", approved: false, by: "boss" }] }),
+      runLoop({ ...cfg, decisions: [{ toolCallId: "c1", approved: false, by: "boss" }] }),
     )
     expect(second.status).toBe("done")
     // 审批被拒的调用不经 beforeTool，直接落拒绝结果；补跑轮预置的是上次已落的 c3 与宿主回填的 c2

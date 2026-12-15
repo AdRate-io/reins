@@ -227,7 +227,7 @@ describe("createAgent", () => {
     const logged = await store.log.tail(result.value.sessionId, 20)
     expect(logged.filter((e) => e.type === "core.user_message")).toHaveLength(2)
 
-    // 每次 run 的字段：不进 definition（否则 HTTP run 与 asTool 子 run 会拿父宿主的回调拉父的队列）
+    // 每次 run 的字段：不进 definition（否则 HTTP run 会拿宿主进程内的回调拉队列）
     createAgent({
       model: scripted(),
       store: memoryStore(),

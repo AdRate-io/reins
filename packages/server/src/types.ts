@@ -27,7 +27,7 @@ import type { RunRegistry } from "./runs.js"
 /**
  * 一个 agent = 一份跨请求不变的循环配置：模型、工具、脑子（sockets）、存储、密钥……
  * 每次请求才知道的字段（sessionId、input、resume、decisions、signal、onDelta、principal）由 handler 按请求填。
- * `pullInput` 也是每次 run 的：放进定义会让 HTTP run、停止收尾 run、asTool 子 run 都拿父宿主的回调去拉父的队列，
+ * `pullInput` 也是每次 run 的：放进定义会让 HTTP run、停止收尾 run 都拿宿主进程内的回调去拉队列，
  * 只经进程内 `runLoop` / `agent.run({ pullInput })` 传；handler 名额里的 run 都从名额的信箱拉（HTTP 投递与 submit，刻意不对称）。
  */
 export type AgentDefinition = Omit<
@@ -41,7 +41,7 @@ export type AgentDefinition = Omit<
  * POST 请求体。五种用法都是同一个形状：
  * - 新会话：只给 input（sessionId 缺省由服务端生成，回在 start 帧与 `X-Reins-Session` 头里）
  * - 续聊：sessionId + input
- * - 审批后续跑：sessionId + resume（上次 result 帧里的 state）+ decisions（子代理的审批带 `sessionId: childSessionId`，见 Interruption(kind=subagent)）
+ * - 审批后续跑：sessionId + resume（上次 result 帧里的 state）+ decisions（只针对本会话；带 `sessionId` 的条目回 400）
  * - 补发缺口：任何一种加 lastSeq —— 先把 (lastSeq, 当前末尾] 的事件补给客户端，再开始新的 run
  * - 停止：`{ sessionId, stop: true }`（2026-11-05）——回 JSON（`StopResponse`）而不是 SSE，见 `stop` 字段
  * - 进行中投递：开了 `HandlerOptions.midRunInput` 时，续聊打在本进程正在跑的 run 上回 202 JSON（`QueuedResponse`），见该选项
@@ -163,7 +163,7 @@ export interface SessionAuthzInput {
    */
   isNew: boolean
   /**
-   * 这次请求带的审批结论：已过壳校验、按请求体原样给出（含指向子代理会话的条目）；GET / STOP / 没带时是空数组。
+   * 这次请求带的审批结论：已过壳校验、按白名单重建（只留 toolCallId / approved / by / reason）；GET / STOP / 没带时是空数组。
    *
    * 审批人与会话主人不是同一人时靠它把关——`request` 只能读 header，没有它就分不出这次 POST 是不是在交结论。
    * 通常只拦批准、不拦拒绝：`decisions.some((d) => d.approved)` 且 principal 不是审批人就返回 false；
@@ -182,7 +182,7 @@ export type SlotOrigin = "http" | "submit"
 
 /** 传给 `HandlerOptions.onEvent` 的上下文：这条事件属于哪条会话、由谁占的名额、来自哪个请求。 */
 export interface EventObserverInput {
-  /** 事件所属会话（= run 的会话；子代理会话的事件不经这里，见 `onEvent` 说明） */
+  /** 事件所属会话（= run 的会话；别的 handler 名额里的会话不经这里，见 `onEvent` 说明） */
   sessionId: string
   /** 占这个名额时的主事人：HTTP 是 `principal` 钩子的解析结果，submit 是宿主传的；没有时为 undefined（匿名） */
   principal: Principal | undefined
@@ -208,7 +208,7 @@ export type AgentHandler = (request: Request, ctx?: HandlerContext) => Promise<R
  * - "auto"（缺省）：像来了一条新消息那样叫醒；会话被停下（暂停、停止、交接，断线与丢租约留下的 paused(host) 也在此列）时只记录；
  * - "always"：连被停下的会话也叫醒，但只对这次真正带来新内容的投递生效（只叫醒、或草稿早已写入时按 "auto" 判）；
  * - "never"：只记录。
- * 在等外部答复（审批、客户端工具、自己在等这两样的子代理）的会话任何策略都不叫醒；子代理因中止 / 预算 / Socket 暂停冒泡的与父同因暂停一样判（叫醒即续跑子代理）
+ * 在等外部答复（审批、客户端工具）的会话任何策略都不叫醒（升级前写下的在等子代理的老暂停同此）
  */
 export type WakePolicy = "auto" | "always" | "never"
 
@@ -225,7 +225,7 @@ export interface SubmitInput {
   drafts: readonly EventDraft[]
   /**
    * 缺省 "auto"：像来了一条新消息那样叫醒，会话被停下（暂停、停止、交接）时只记录；"always" 连这些也叫醒，但只对这次真正带来新内容的投递生效
-   * （只叫醒、或草稿早已写入时按 "auto" 判，已写入的再交不会推翻之后的停止）；"never" 只记录。在等外部答复（审批、客户端工具、自己在等这两样的子代理）的会话任何策略都不叫醒；子代理因中止 / 预算 / Socket 暂停冒泡的与父同因暂停一样判（叫醒即续跑子代理）
+   * （只叫醒、或草稿早已写入时按 "auto" 判，已写入的再交不会推翻之后的停止）；"never" 只记录。在等外部答复（审批、客户端工具）的会话任何策略都不叫醒（升级前写下的在等子代理的老暂停同此）
    */
   wake?: WakePolicy
   /**
@@ -377,7 +377,7 @@ export interface HandlerOptions {
    *
    * 边界：
    * - **只有 live 事件**：补发（POST 带 `lastSeq`、GET 重连）从日志重读的事件不再调，否则同一条事件会被观测两次。
-   * - 只有本会话的事件：`asTool` 子代理跑在自己的会话里，不经 handler，这里看不到它们的内部事件（父会话里的 tool_call / tool_result 看得到）。
+   * - 只有本 handler 名额里的 run：进程内直接 `agent.run()` 的不经这里。
    * - **不挡 run**：先把事件推给 SSE 订阅者再调钩子；返回 promise 的话按事件顺序串成一条链，但 run 不等它就拉下一条事件。
    *   按段等链：名额里每段（一段 core run 或一次落盘）结束时等这段的整条链，名额每次判定都在此前的钩子跑完之后；
    *   所以 result 帧与 `ActiveRun.done` 都在最后一次观测之后，Workers 的 `waitUntil(run.done)` 覆盖得到。

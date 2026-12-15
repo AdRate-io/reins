@@ -80,7 +80,7 @@ export interface Agent {
 }
 
 export function createAgent(options: CreateAgentOptions): Agent {
-  // pullInput 是每次 run 的字段：类型上 CreateAgentOptions 不收，运行时也摘掉（JS 宿主 / 变量传参），否则 asTool 子 run 会继承它
+  // pullInput 是每次 run 的字段：类型上 CreateAgentOptions 不收，运行时也摘掉（JS 宿主 / 变量传参），否则 handler 名额里的 HTTP run 会拿到宿主进程内的回调
   const {
     model,
     store,

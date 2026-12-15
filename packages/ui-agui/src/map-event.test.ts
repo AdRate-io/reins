@@ -220,7 +220,7 @@ describe("字段细节", () => {
       expect(out[2]?.metadata?.reins).toStrictEqual({ ...base, actor })
       assertValidAgui(out)
     }
-    // 子代理任务：actor 与 provenance 同带
+    // 老日志里的 asTool 子代理任务（已移除，读侧照常）：actor 与 provenance 同带
     const task = mapEvent({
       ...plain,
       actor: "model",

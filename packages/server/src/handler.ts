@@ -214,6 +214,35 @@ function isUserMessageInput(
 const NO_DECISIONS: readonly ApprovalDecisionInput[] = Object.freeze([])
 
 /**
+ * 审批结论按白名单重建（客户端输入两道白名单之一，与 input 的重建同一做法）：每条只留 `ApprovalDecisionInput` 的键，
+ * 多余键丢弃，`reason` 在场就必须是字符串（它会进 approval_decision 与模型可见的拒绝说明）。
+ * 带 `sessionId` 的条目一律拒（2026-12-15 移除 asTool 前它用来给子会话转发结论）：字段没了以后照常对账的话，
+ * 一条本想给子会话的结论 toolCallId 撞上本会话在等审批的调用时会批错调用。返回字符串即 400 的说明
+ */
+function rebuildDecisions(raw: unknown): ApprovalDecisionInput[] | string {
+  const shape =
+    "every decisions entry must carry toolCallId (string), approved (boolean) and by (string); reason is optional and must be a string"
+  if (!Array.isArray(raw)) return shape
+  const out: ApprovalDecisionInput[] = []
+  for (const d of raw as unknown[]) {
+    if (typeof d !== "object" || d === null || Array.isArray(d)) return shape
+    const e = d as Record<string, unknown>
+    if ("sessionId" in e)
+      return "decisions[].sessionId is no longer supported: decisions only address the session of this request"
+    if (typeof e.toolCallId !== "string" || typeof e.approved !== "boolean" || typeof e.by !== "string")
+      return shape
+    if (e.reason !== undefined && typeof e.reason !== "string") return shape
+    out.push({
+      toolCallId: e.toolCallId,
+      approved: e.approved,
+      by: e.by,
+      ...(e.reason !== undefined ? { reason: e.reason } : {}),
+    })
+  }
+  return out
+}
+
+/**
  * 请求体只做壳校验；resume 的形状与签名交给 core 的 validateResume，草稿的类型白名单在 checkInput 与循环。
  * 例外是数组 input：在这里无条件按白名单重建成内容片段——不带 resume / decisions 的请求不经过 checkInput，
  * 而循环层认草稿数组（只给进程内宿主），放过去就能从网络写进 system 信任的说明（踩坑 10 同类）
@@ -245,34 +274,18 @@ function parseBody(raw: unknown): { ok: true; body: AgentRequestBody } | { ok: f
       return { ok: false, error: "input must be a string, an array of content parts, or an event draft" }
   }
   if (b.decisions !== undefined) {
-    const okDecisions =
-      Array.isArray(b.decisions) &&
-      b.decisions.every(
-        (d) =>
-          typeof d === "object" &&
-          d !== null &&
-          typeof d.toolCallId === "string" &&
-          typeof d.approved === "boolean" &&
-          typeof d.by === "string" &&
-          (d.sessionId === undefined || isValidSessionId(d.sessionId)),
-      )
-    if (!okDecisions)
-      return {
-        ok: false,
-        error:
-          "every decisions entry must carry toolCallId / approved / by (sessionId is optional and addresses a subagent session; it follows the same character rules as the request's sessionId)",
-      }
+    const decisions = rebuildDecisions(b.decisions)
+    if (typeof decisions === "string") return { ok: false, error: decisions }
+    b.decisions = decisions
     // 同一调用两条结论时循环按后写覆盖；宿主在 authorizeSession 里若按第一条判就会被骗过——入口只许一条，口径唯一
     const seen = new Set<string>()
-    for (const d of b.decisions as readonly ApprovalDecisionInput[]) {
-      const scope = d.sessionId === undefined || d.sessionId === b.sessionId ? "" : d.sessionId
-      const key = `${scope}\u0000${d.toolCallId}`
-      if (seen.has(key))
+    for (const d of decisions) {
+      if (seen.has(d.toolCallId))
         return { ok: false, error: `decisions has more than one entry for call ${d.toolCallId}` }
-      seen.add(key)
+      seen.add(d.toolCallId)
     }
     // 审批结论必须连同上一次暂停签的续跑状态一起交（BUG-261105-2）：不带状态时循环只核对 pending、不验签也不查漂移。
-    // 状态在 result 帧与补发 end 帧都拿得到。只在网络边界收紧——进程内 runLoop 仍收（asTool 子 run 本就只带结论）
+    // 状态在 result 帧与补发 end 帧都拿得到。只在网络边界收紧——进程内 runLoop 仍收只带结论的（宿主自担）
     if ((b.decisions as readonly ApprovalDecisionInput[]).length > 0 && b.resume === undefined)
       return {
         ok: false,
@@ -436,7 +449,7 @@ function checkInput(
     }
     // 客户端工具也要审批时，先有结论才轮到客户端执行；在等审批时直接回填结果会绕过审批（结论只能经 decisions 交，
     // authorizeSession 才看得见）。"在等审批"的判定与循环暂停时同一口径：core awaitingOf
-    if (awaitingOf({ timeline, pending: [call], tools, interruptions: [] })[0]?.kind === "approval") {
+    if (awaitingOf({ timeline, pending: [call], tools })[0]?.kind === "approval") {
       return {
         ok: false,
         status: 409,
@@ -1111,10 +1124,9 @@ export function createAgentHandler(
           })
         }
         const pending = pendingToolCalls(timeline)
-        // 与 runLoop 调同一个真源（core assertDecisionsAwaitApproval）：本会话的结论只收正在等审批的调用，
-        // 带别的 sessionId 的是给子代理会话的，原样下传、由 asTool 在子会话里校验。两处一分叉，要么经 HTTP 续跑子代理审批 409
-        // （2026-09-10 审查修），要么预批一个没请求过审批的调用拿到 200 + error 帧而不是 409（BUG-261125-1）
-        assertDecisionsAwaitApproval({ sessionId, timeline, decisions: body.decisions ?? [] })
+        // 与 runLoop 调同一个真源（core assertDecisionsAwaitApproval）：结论只收正在等审批的调用。
+        // 两处一分叉，预批一个没请求过审批的调用就会拿到 200 + error 帧而不是 409（BUG-261125-1）
+        assertDecisionsAwaitApproval({ timeline, decisions: body.decisions ?? [] })
         const checked = checkInput(body.input, timeline, pending, contributions.tools)
         if (!checked.ok) return json(checked.status, { error: checked.error, message: checked.message })
         input = checked.input

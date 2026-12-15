@@ -84,15 +84,10 @@ const rl = createInterface({ input: process.stdin, output: process.stdout })
 const startedAt = Date.now()
 let result = await runOnce({ ...(sessionId ? { sessionId } : {}), ...(input ? { input } : {}) })
 sessionId = result.sessionId
-/** 逐条问审批；专家（子代理）冒泡上来的审批带上子会话 id，父续跑时会原样转给专家工具续跑子 run（§10.1） */
-async function askAll(interruptions: readonly Interruption[], childSessionId?: string): Promise<ApprovalDecisionInput[]> {
+/** 逐条问编排者的审批（专家不装 approval、暂停不冒泡：子 run 的暂停以 isError 结果交还编排者的模型） */
+async function askAll(interruptions: readonly Interruption[]): Promise<ApprovalDecisionInput[]> {
   const decisions: ApprovalDecisionInput[] = []
   for (const i of interruptions) {
-    if (i.kind === "subagent") {
-      console.log(`  专家会话 ${i.childSessionId} 暂停（${i.reason}）：`)
-      decisions.push(...(await askAll(i.interruptions, i.childSessionId)))
-      continue
-    }
     if (i.kind !== "approval") continue
     const summary = `${i.call.name}(${JSON.stringify(i.call.args)})`
     let approved = approveAll
@@ -104,7 +99,6 @@ async function askAll(interruptions: readonly Interruption[], childSessionId?: s
       toolCallId: i.toolCallId,
       approved,
       by: approveAll ? "auto" : principal.id,
-      ...(childSessionId !== undefined ? { sessionId: childSessionId } : {}),
     })
   }
   return decisions

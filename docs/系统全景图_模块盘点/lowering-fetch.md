@@ -153,7 +153,7 @@
 
 **Responses 线 reasoning 的回放判据是 `encrypted_content`，推理模型缺省永远带 include**（F3 定形 ②）— pi 版只在请求带 effort 时才带 include、`thinkingReplay` 随 requestOptions 变，但 gpt-5 缺省就开推理，不带 include 就会产出无法回放的 reasoning 项。整项 JSON 存 `replay.thinkingSignature`（summary 拆分与 id 都要原样回去；与 pi 版互换），写侧整项原样放回；没有加密项 / 别家的 dropped 不降正文（F0 R3b：伪造加密项 400，回放的必须是原件）。`responses.encryptedReasoning: false` 关掉，`thinkingReplay` 如实报 false。
 
-**Responses 线两个 id 分开存**（F3 定形 ④）— `toolCallId = call_id`（core 各处用的短 id：pending 配对、asTool 子会话 id），`fc_` 项 id 在 `replay.itemId` 且只在同一模型回放时带回（OpenAI 校验 fc 项与 rs 项的配对，pi-ai 同一取向）；正文项 id 在 `replay.textSignature`（裸 msg_ id，pi 版 JSON 也认），没有就补 `msg_reins_<n>`（pi-ai 也这么补，厂商接受）。
+**Responses 线两个 id 分开存**（F3 定形 ④）— `toolCallId = call_id`（core 各处用的短 id：pending 配对、审批与回填认领），`fc_` 项 id 在 `replay.itemId` 且只在同一模型回放时带回（OpenAI 校验 fc 项与 rs 项的配对，pi-ai 同一取向）；正文项 id 在 `replay.textSignature`（裸 msg_ id，pi 版 JSON 也认），没有就补 `msg_reins_<n>`（pi-ai 也这么补，厂商接受）。
 
 **内置表同 id 两协议各一份，OpenAI 官方 id 无协议解析缺省 Responses** — `findBuiltin(provider, id, api?)` 带协议精确取（工厂总是带），F1 时只有 Chat 条目、当时缺省是 Chat；Responses 是 OpenAI 的主协议、推理系列只有它，所以缺省改成它，Chat 用 `openaiChat()` 或自己声明。边界：测试目标模型要显式取条目。
 

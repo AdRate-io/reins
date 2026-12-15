@@ -39,35 +39,60 @@ for await (const event of agent.run({ input: "Ship staging" })) console.log(even
 
 `run()` yields every event of this session as it is appended (a handoff's opening events are in the new session — read them from `toSessionId`) and returns `done | paused | handoff | error`. A `paused` result carries a small signed `state`; resume from any process with `agent.run({ sessionId, resume: state, decisions: [{ toolCallId, approved: true, by: "alice" }] })`.
 
-Messages that reach your host while a run is going can be handed to the model before its next call: pass `agent.run({ input, pullInput })` (see "Input that arrives mid-run" in `@reinsjs/core`). It is a per-run option — `createAgent` does not take it, and `asTool` sub-agents never pull. Over HTTP, `handler: { midRunInput: true }` queues a message that arrives while the session's run is active into that run instead of answering `409` (see "Messages during a run" in `@reinsjs/server`). Words of your own host (a finished background job, a scheduled task) go through `agent.submit({ sessionId, drafts, wake, principal })`: same run slot, lease and `onEvent` as HTTP runs, shell fields kept as you wrote them, deduplicated by `provenance` — see "In-process delivery" in `@reinsjs/server`. `agent.stop({ sessionId, by })` stops a session from your code and records who stopped it (`"user"`, `"host"`, `"parent"` or `"cascade"`); it returns `settled` to wait on, or `busy` when it could not stop — see "In-process stop" in `@reinsjs/server`.
+Messages that reach your host while a run is going can be handed to the model before its next call: pass `agent.run({ input, pullInput })` (see "Input that arrives mid-run" in `@reinsjs/core`). It is a per-run option — `createAgent` does not take it. Over HTTP, `handler: { midRunInput: true }` queues a message that arrives while the session's run is active into that run instead of answering `409` (see "Messages during a run" in `@reinsjs/server`). Words of your own host (a finished background job, a scheduled task) go through `agent.submit({ sessionId, drafts, wake, principal })`: same run slot, lease and `onEvent` as HTTP runs, shell fields kept as you wrote them, deduplicated by `provenance` — see "In-process delivery" in `@reinsjs/server`. `agent.stop({ sessionId, by })` stops a session from your code and records who stopped it (`"user"`, `"host"`, `"parent"` or `"cascade"`); it returns `settled` to wait on, or `busy` when it could not stop — see "In-process stop" in `@reinsjs/server`.
 
-## Agents as tools
+## Delegating work
 
+Hand work off with `branches()` from `@reinsjs/brain`: `fork` sends a copy of the current agent with everything it knows right now, `delegate` sends an agent you defined per kind. Branches run asynchronously in their own sessions, with their own budgets and approvals; the user can keep talking to the main agent while they work and stop any of them. See "Branches" in the `@reinsjs/brain` README.
+
+For a one-off offline script that just needs to ask an expert and wait, wrap the expert agent in a tool yourself:
+
+<!-- recipe: packages/agent/src/subagent-tool.recipe.test.ts -->
 ```ts
-import { asTool } from "@reinsjs/agent"
+import { type Agent, createAgent, defineTool, isStopReason, type Tool } from "@reinsjs/agent"
+
+function expertTool(expert: Agent, name: string, description: string): Tool {
+  return defineTool<{ task: string }>({
+    name,
+    description,
+    inputSchema: { type: "object", properties: { task: { type: "string" } }, required: ["task"] },
+    risk: "low",
+    async execute({ task }, ctx) {
+      const run = expert.run({
+        input: task,
+        ...(ctx.principal ? { principal: ctx.principal } : {}),
+        ...(ctx.signal ? { signal: ctx.signal } : {}), // the expert stops with the parent
+      })
+      let answer = ""
+      let step = await run.next()
+      while (!step.done) {
+        if (step.value.type === "core.model_text") answer = (step.value.payload as { text: string }).text
+        step = await run.next()
+      }
+      const reason: unknown = ctx.signal?.reason
+      if (step.value.status === "paused" && isStopReason(reason)) throw reason // recorded as stopped, not as a failure
+      const outcome = { childSessionId: step.value.sessionId, status: step.value.status, answer }
+      return {
+        content: [{ type: "text", text: JSON.stringify(outcome) }],
+        isError: step.value.status !== "done",
+      }
+    },
+  })
+}
 
 const lead = createAgent({
   model, store,
-  tools: [
-    asTool(analyst, { name: "ask_analyst", description: "Ask the inventory analyst. Give a self-contained question." }),
-    asTool(writer,  { name: "ask_writer",  description: "Ask the copywriter for customer-facing copy.", abort: "detached" }),
-  ],
-  sockets: [approval(), budget({ limits: { totalTokens: 500_000 } })],
+  tools: [expertTool(analyst, "ask_analyst", "Ask the inventory analyst. Give a self-contained question.")],
 })
 ```
 
-Whether to call an expert, what to ask, and whether to trust the answer are the parent model's decisions; there is no orchestrator. `asTool` handles what a hand-rolled wrapper gets wrong: when the child pauses for approval the **parent pauses too** (`Interruption { kind: "subagent" }` carries the child's interruptions), the host answers with `decisions: [{ toolCallId, sessionId: childSessionId, approved, by }]`, and the child's tokens count against the parent's budget. With the default `abort: "linked"`, stopping the parent (`abort(new RunStop())`) stops the child too and closes its pending calls; a later call to the same expert starts a fresh task instead of resuming the stopped one. Only a child waiting for an approval or a client tool puts the call into the parent's `run_paused.awaiting`; a child that was aborted (any reason other than a stop), ran out of `budget` / `maxTurns`, or was paused by a socket leaves the parent paused with an empty `awaiting` and the child listed in `run_paused.subagents` — `submit` with `wake: "always"` resumes the parent, which replays the call and resumes the child with a fresh per-run budget of its own. Bound what one wake may spend with the child's own `budget` / `maxTurns`; the parent's budget cannot interrupt a child run in progress (see the server README, "Waking"). The task is recorded in the child session as written by the parent model — `actor: "model"`, `provenance: { source: SUBAGENT_TASK_SOURCE, ref: parentSessionId }` (since 0.10; older child sessions keep `actor: "user"`); what the child model sees is unchanged. `examples/team` in the repository is a complete three-role setup on Postgres.
+The child session id is in the result (except when the run is stopped: the call then lands as stopped), so you can find the expert's session later. This wrapper has three limits; use `branches()` when any of them matters:
 
-**Recovery.** The task message also carries `payload.meta: { parentToolCallId }` — the parent call that delegated it; it never reaches any model. When the parent run replays that call (its result was not saved, or the parent process died while the expert was working), `asTool` looks the delegation up in the child session instead of starting over:
+- the parent run waits on the call until the expert finishes;
+- the user cannot talk to the parent meanwhile — `pullInput` is only consulted before a model call, so the only way in is to stop the run;
+- when the expert pauses (approval, budget, an abort) the pause does not reach your host: the call returns `isError` and the parent model decides what to do.
 
-- the expert already finished (`run_ended`): the outcome is rebuilt from the child log and returned without running the expert again — byte-for-byte the result the first execution produced;
-- the expert is still mid-task (waiting for approval, or cut off by the crash): the child run is resumed where it stopped; the task is not sent again;
-- later input reached the same child session first (another call to the same expert with a fixed `childSessionId`, or your host ran it directly): the call returns `isError` with `SUBAGENT_SUPERSEDED_TEXT` — its outcome is unknown, and the expert is not resumed into someone else's conversation;
-- no delegation found (child sessions written before this release, a call with an empty id, or the same call id with a different task): the previous rule applies — resume if the parent log has `core.tool_started` for the call, otherwise start a new task.
-
-A delegation is identified by the parent session, the parent call id **and** the task text, because the TanStack AI adapter does not rewrite duplicate call ids the way the default loop does. Two calls in one parent session with the same id and the same task are still treated as one delegation: the second returns the first one's outcome. For the same reason the task must be deterministic: if a parent-side socket rewrites the `task` argument in a way that differs between runs (appending a timestamp, say), the replayed call no longer matches its delegation and the previous rule applies, as it did before this release.
-
-The outcome is computed from the delegation's segment of the child log, from its task message to the run that ended it: `answer` is the text after the last tool call in that segment — so a delegation that paused and was resumed also includes text written before the pause — and `usage` counts the child session up to the end of that segment, not runs your host started there afterwards. Child runs do not take the run lease: if another instance takes over the parent while the original process is still running the expert, both can run the child and one fails with `seq_conflict`.
+Its spend is not counted against the parent's budget; every session's `budget_usage` is in the log if you need a total. `examples/team` in the repository is a complete three-role setup on Postgres built this way.
 
 ## What you get for free
 

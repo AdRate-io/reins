@@ -110,7 +110,7 @@ reins（缰绳）是 Boss 与我（AI 技术合伙人）从零建起、现在由
 可嵌入的 Agent 库：装上、配自己的模型，得到一辆有驾驭经验的车。不是框架、不是运行时、不是应用、不是平台。
 
 ```
-@reinsjs/agent（createAgent / asTool，总包）─ @reinsjs/server ─ @reinsjs/ui-agui
+@reinsjs/agent（createAgent，总包）─ @reinsjs/server ─ @reinsjs/ui-agui
                           │
                      @reinsjs/core ←── @reinsjs/brain（十五个 Socket；/node 有 fsSkillSource）
                           ↑           @reinsjs/lowering-pi（pi-ai）
@@ -158,7 +158,7 @@ docs/                # 维护者文档（中文），见文档索引
 
 - 每个脑子模块是 `xxx(options): Socket`，可单独关闭、按模型族配置；新机制先问"能不能是一个 Socket"，不能才动 core。
 - 上游类型（pi-ai、`@tanstack/ai`、MCP SDK）只在各自包内出现，对外用本库自己的类型。唯一书面豁免：lowering-pi 进阶导出（`draftsOf` / `consumeStream` 等）签名含 pi-ai 类型——边界是其它 `@reinsjs/*` 包不依赖它们（OPT-260910-3）。
-- 不做 MCP 动态注册（工具表 run 内不变）；不自造前端协议（AG-UI 一等输出）；多智能体只做子代理即工具与 handoff。
+- 不做 MCP 动态注册（工具表 run 内不变）；不自造前端协议（AG-UI 一等输出）；多智能体只做分支（fork / delegate）与 handoff。
 
 ### 熵控基线（同一件事只有一种做法）
 
@@ -184,7 +184,7 @@ docs/                # 维护者文档（中文），见文档索引
 全文（含 decisions / resume / 回填的逐项口径）见 server 盘点「维护警示」。
 
 - **server 两层鉴权**：`principal(request)` 认人，`authorizeSession(...)` 在读写日志之前定能碰哪条会话；**只有字面 `true` 放行，拒绝回 404**（不用 403）。`handler.submit` / `handler.stop` 是进程内 API，不经这两层。
-- **客户端输入两道类型白名单（循环层 `inputDrafts`、server 层 `parseBody` 重建），哪道都不能删**（伪造审批事件曾可绕过审批，踩坑 10）。审批结论只走 `decisions`，只认正在等审批的调用（`assertDecisionsAwaitApproval`）：经 HTTP 必须连同 `resume` 交（宿主给 `secret` 时验签）；进程内 runLoop 收只带结论的、宿主自担；审批人不是会话主人时宿主在 `authorizeSession` 里看 `decisions` 把关。
+- **客户端输入两道类型白名单（循环层 `inputDrafts`、server 层 `parseBody` 重建，decisions 同样重建），哪道都不能删**（伪造审批事件曾可绕过审批，踩坑 10）。审批结论只走 `decisions`，只认正在等审批的调用（`assertDecisionsAwaitApproval`）：经 HTTP 必须连同 `resume` 交（宿主给 `secret` 时验签）；进程内 runLoop 收只带结论的、宿主自担；审批人不是会话主人时宿主在 `authorizeSession` 里看 `decisions` 把关。
 - **客户端工具回填有两道 409**：等审批的不许直接回填（`approval_pending`，判定走 core `awaitingOf`）；会话最后一条 run 标记不是普通暂停时不收（`call_not_evaluated`——宿主中止后批里排在后面的调用没走过判定，放宽就能绕过审批）。
 - **trust**：工具结果缺省 untrusted，降级层包 `<untrusted source="tool:<name>">…</untrusted>`；只有 `Tool.resultTrust: "system"` 的成功结果是 system（`skill_read`、`tool_find`）。
 - **越权资源一律当不存在**：未授权会话 404、未被本会话引用的 blob id "不存在"、技能路径越界"不存在"。
@@ -237,17 +237,17 @@ pnpm changeset    # 改公开行为就加一条；发布前 pnpm changeset versi
 | DeepSeek `reasoning_content`：`deepseek()` vs `openaiChat()` | 前者缺省开方言、每条历史 assistant 字段必在；后者不带 |
 | 阈值兜底口径 vs `targetTokens` | 兜底比"估算 + 固定开销"；`targetTokens` 仍是真实上下文口径，别把开销减进它 |
 | 进程内 `input` vs HTTP `AgentRequestBody.input` | 进程内收草稿数组（可带 system 信任）；HTTP 只收重建过的内容片段与两种草稿——网络边界不能写 system 信任的说明 |
-| `pullInput`：进程内 run vs handler 名额 / asTool 子 run | 只有进程内 run 用宿主回调；handler 名额里的 run 从名额信箱拉；`AgentDefinition` 排除它；asTool 子 run 不拉 |
+| `pullInput`：进程内 run vs handler 名额 | 只有进程内 run 用宿主回调；handler 名额里的 run 从名额信箱拉；`AgentDefinition` 排除它 |
 | run 结束时未拉走的中途消息 | 进程内宿主须自己再查队列；HTTP 投递随名额丢弃（客户端按时间线判未送达重发）；submit 的续一段或落盘 |
 | 输入校验不合规：起步 `input` / 中途 `pullInput` / `submit` | 起步与 submit 抛 RangeError、一条不写；中途走 `fail()` 落 `core.error(input)`；回调抛错是 fail-open |
-| "在跑"：handler + 租约的 run vs 其余 | 只有前者判得出 running；`agent.run()` / asTool 子 run / TanStack 只有结局 |
+| "在跑"：handler + 租约的 run vs 其余 | 只有前者判得出 running；`agent.run()` / TanStack 只有结局 |
 | 配了 `route` 的 MCP：`tools/list` vs `tools/call` | list 只看目录凭据；call 走 `keyOf` 选的凭据，选不出不发出、不回退 |
 | 回填 `tool_result`：进程内 vs HTTP | 都拒不在 pending、重复、在等审批的；HTTP 另拒回填服务端工具 |
 | MCP 注解 vs MCP spec | 没写 `destructiveHint` 不当破坏性（缺省 medium），要严用 `override` 或 `approval({ unmatched: "ask" })` |
 | 分支草稿：进程内入口 vs HTTP | 进程内壳字段原样；HTTP 重建成 actor user、principal 信任，分支认不出自己 |
 | 停止通知：用户停的 vs 连带停 / 主会话自停 | 前者不提可唤醒（先问用户）；后两者提（连带停的写"不是故障、`branch_send` 可接着做"） |
 | `recall` vs `session_recall` | 前者只读本会话、恒可读；后者跨会话、先问 `canRead`、直读 BlobStore——别合并；`session_search` 命中一律指向 `session_recall` |
-| runLoop vs TanStack 适配器（14 对：defer、子代理暂停、`ctx.batch`、`ToolBatch.events`、入参二次编码、停止、审批可信度、工具表、parentId、续跑校验、运行状态、图片引用、toolCallId、fork） | TanStack 路径受引擎形状约束，多处弱于 runLoop 且刻意不绕；逐对见 adapter-tanstack-ai 盘点「维护警示」，改适配器前必读 |
+| runLoop vs TanStack 适配器（13 对：defer、`ctx.batch`、`ToolBatch.events`、入参二次编码、停止、审批可信度、工具表、parentId、续跑校验、运行状态、图片引用、toolCallId、fork） | TanStack 路径受引擎形状约束，多处弱于 runLoop 且刻意不绕；逐对见 adapter-tanstack-ai 盘点「维护警示」，改适配器前必读 |
 
 ### fail-open 例外登记表
 
@@ -290,7 +290,7 @@ pnpm changeset    # 改公开行为就加一条；发布前 pnpm changeset versi
 - **投影输出顺序刻意与 seq 不一致**；`resolveSocketContributions` 依次 await 不并发（同名先到者赢）。
 - **`validateResume` 漏传 `model` 或基础工具表时退回 configHash 整体比对**（更严）；工具摘要别传 beforeModel 改过的本轮工具表。
 - **`toolSpecOf` 刻意单参**；**user_message 的 actor 不等于用户本人**，降级层与脑子模块要区分只看 `provenance.source`。
-- 子代理暂停与 `ctx.spend`、decisions 跨会话转发、"结果未知"时间缀、起步解析与中止赛跑：见 core 盘点「维护警示」。
+- "结果未知"时间缀、起步解析与中止赛跑、asTool 移除前老日志的读法：见 core 盘点「维护警示」。
 
 ### 脑子模块（brain）
 
@@ -397,4 +397,4 @@ pnpm changeset    # 改公开行为就加一条；发布前 pnpm changeset versi
 
 ## 待执行迁移（发布前必须执行的一次性动作；执行完清空）
 
-- 下次发版：Release 头条写 `forks()`→`branches()` 破坏性改名，告知 Staffcraft。
+- 下次发版：Release 头条写 `forks()`→`branches()` 改名与移除 `asTool` 两件破坏性改动，告知 Staffcraft。

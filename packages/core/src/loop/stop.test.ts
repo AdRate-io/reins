@@ -8,6 +8,8 @@
 import { describe, expect, it } from "vitest"
 import type { Event } from "../events/base.js"
 import type { CoreEvent, CoreEventOf } from "../events/core.js"
+import { createCoreEvent } from "../events/create.js"
+import { createCoreRegistry } from "../events/registry.js"
 import { InMemoryEventLog } from "../store/in-memory.js"
 import { callTool, ScriptedLowering, type ScriptedTurn, say } from "../testing/scripted-lowering.js"
 import { toolBatchOf } from "./batch.js"
@@ -34,7 +36,6 @@ import {
   toolStartedAt,
   withStartedAt,
 } from "./stop.js"
-import { subagentPause } from "./subagent.js"
 import { defineTool } from "./tools.js"
 import type { LoopConfig, RunResult, Socket, Tool, ToolBatch } from "./types.js"
 
@@ -299,28 +300,25 @@ describe("D1：用户停止时收尾 pending（各暂停出口 × 停止 / 非�
     const log = new InMemoryEventLog()
     const executed: string[] = []
     const gated: Tool = { ...writeTool("gated", executed), needsApproval: true }
-    const expertTool: Tool = {
-      ...writeTool("expert", executed),
-      replayable: true,
-      execute: () =>
-        subagentPause({
-          childSessionId: "x",
-          reason: "approval",
-          interruptions: [],
-          state: {
-            v: 1,
-            sessionId: "x",
-            lastSeq: 1,
-            pendingToolCallIds: [],
-            configHash: "h",
-            pendingDigest: "d",
-          },
-        }),
-    }
-    const lowering = new ScriptedLowering([
-      { drafts: [callTool("c1", "gated", { x: 1 }), callTool("c2", "expert", { x: 2 })] },
+    const expertTool: Tool = { ...writeTool("expert", executed), replayable: true }
+    // 手写夹具：c1 没动过手；c2 可重放、有 started 无结果（老日志里 asTool 子代理暂停后补写的形状）
+    const registry = createCoreRegistry()
+    const raw = (seq: number, type: "core.tool_call" | "core.tool_started", payload: object) =>
+      createCoreEvent(registry, {
+        id: `r${seq}`,
+        sessionId: SESSION,
+        seq,
+        at: 1_000 + seq,
+        type,
+        actor: type === "core.tool_call" ? "model" : "system",
+        payload: payload as never,
+      })
+    await log.append([
+      raw(1, "core.tool_call", { toolCallId: "c1", name: "gated", args: { x: 1 } }),
+      raw(2, "core.tool_call", { toolCallId: "c2", name: "expert", args: { x: 2 } }),
+      raw(3, "core.tool_started", { toolCallId: "c2" }),
     ])
-    await drain(runLoop(cfgOf(lowering, log, { tools: [gated, expertTool], input: "go" })))
+    const lowering = new ScriptedLowering([])
     const stop = new AbortController()
     stop.abort(new RunStop("host"))
     const { result } = await drain(
@@ -331,9 +329,10 @@ describe("D1：用户停止时收尾 pending（各暂停出口 × 停止 / 非�
     expect(result.interruptions[0]?.kind === "host" && result.interruptions[0].note).not.toMatch(/user/)
     expect(await resultTexts(log)).toEqual({
       c1: INTERRUPTED_NOT_EXECUTED_TEXT,
-      // 子代理"做了一半"不缀时间：它的 started 是暂停后补写的，at 不是开始时间
+      // "做了一半"不缀时间：这类 started 可能是暂停后补写的，at 不是开始时间
       c2: INTERRUPTED_IN_PROGRESS_TEXT,
     })
+    expect(executed).toEqual([])
   })
 
   it("重试等待时：停止收尾并 paused(host, stopped by the user)；非停止仍是 'host aborted while waiting to retry'", async () => {
@@ -555,7 +554,7 @@ describe("D1：用户停止时收尾 pending（各暂停出口 × 停止 / 非�
     expect((await resultTexts(log)).c1).toBe(STOPPED_NOT_EXECUTED_TEXT)
   })
 
-  it("有 started 的写工具（上一个进程执行中死掉）停止时落'结果未知'；做了一半的子代理落 Interrupted", async () => {
+  it("有 started 的写工具（上一个进程执行中死掉）停止时落'结果未知'；有 started 的可重放调用落 Interrupted", async () => {
     const log = new InMemoryEventLog()
     const hang: Tool = {
       name: "hang",
@@ -570,49 +569,43 @@ describe("D1：用户停止时收尾 pending（各暂停出口 × 停止 / 非�
     await drain(runLoop(cfgOf(lowering, log, { tools: [hang], signal: stop.signal })))
     expect((await resultTexts(log)).c1).toBe(await startedText(log, "c1", OUTCOME_UNKNOWN_TEXT))
 
-    // 子代理：返回 subagentPause 后补写了 started，父被停止时落"做了一半"
+    // 可重放的调用有 started、无结果（老日志里 asTool 子代理暂停后补写的，或同名替换成可重放工具）：停止时落"做了一半"
     const log2 = new InMemoryEventLog()
-    const ac = new AbortController()
+    const registry = createCoreRegistry()
+    const raw = (seq: number, type: "core.tool_call" | "core.tool_started", payload: object) =>
+      createCoreEvent(registry, {
+        id: `r${seq}`,
+        sessionId: SESSION,
+        seq,
+        at: 1_000 + seq,
+        type,
+        actor: type === "core.tool_call" ? "model" : "system",
+        payload: payload as never,
+      })
+    await log2.append([
+      raw(1, "core.tool_call", { toolCallId: "p1", name: "ask", args: {} }),
+      raw(2, "core.tool_started", { toolCallId: "p1" }),
+    ])
     const expert: Tool = {
       name: "ask",
       description: "",
       inputSchema: {},
       replayable: true,
       execute: () => {
-        ac.abort(new RunStop())
-        return subagentPause({
-          childSessionId: "child",
-          reason: "host",
-          interruptions: [],
-          state: {
-            v: 1,
-            sessionId: "child",
-            lastSeq: 1,
-            pendingToolCallIds: [],
-            configHash: "h",
-            pendingDigest: "d",
-          },
-        })
+        throw new Error("must not run")
       },
     }
-    const lowering2 = new ScriptedLowering([{ drafts: [callTool("p1", "ask", {})] }])
+    const ac = new AbortController()
+    ac.abort(new RunStop())
     const { result } = await drain(
-      runLoop(cfgOf(lowering2, log2, { tools: [expert], input: "go", signal: ac.signal })),
+      runLoop(cfgOf(new ScriptedLowering([]), log2, { tools: [expert], signal: ac.signal })),
     )
     expect(result).toMatchObject({
       status: "paused",
       reason: "host",
       interruptions: [{ note: STOPPED_NOTE }],
     })
-    expect(types(await all(log2))).toEqual([
-      "tools_bound",
-      "user_message",
-      "tool_call",
-      "tool_started",
-      "budget_usage",
-      "tool_result",
-      "run_paused",
-    ])
+    expect(types(await all(log2))).toEqual(["tool_call", "tool_started", "tool_result", "run_paused"])
     expect((await resultTexts(log2)).p1).toBe(STOPPED_IN_PROGRESS_TEXT)
   })
 
@@ -740,7 +733,7 @@ describe("D2：中断后写工具不重放", () => {
     const lowering = new ScriptedLowering([{ drafts: [callTool("c1", "hang", {})] }, { drafts: [say("ok")] }])
     await crashDuringTool(cfgOf(lowering, log, { tools: [hang], input: "go" }))
     await drain(runLoop(cfgOf(lowering, log, { tools: [] })))
-    // 工具不在表里：判不出 started 是不是执行前写的（子代理是暂停后补写），不缀时间
+    // 工具不在表里：判不出 started 是不是执行前写的（老日志里 asTool 子代理是暂停后补写），不缀时间
     expect((await resultTexts(log)).c1).toBe(OUTCOME_UNKNOWN_TEXT)
   })
 

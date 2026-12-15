@@ -171,7 +171,7 @@ export type RunStateErrorCode =
   | "config_mismatch" // 模型 / 工具集 / 系统提示与暂停时不同
   | "log_behind" // 日志比状态还短：连的不是同一份日志
   | "pending_mismatch" // 日志里的 pending 调用与状态不一致：被改过或续跑错了会话
-  | "unknown_tool_call" // decisions 指向一个并不 pending 的调用
+  | "unknown_tool_call" // decisions 指向一个并不在等审批的调用，或带了已不支持的 sessionId 键
 
 export class RunStateError extends Error {
   constructor(
@@ -329,31 +329,33 @@ export async function validateResume(input: {
  * pending、有 approval_request、还没有结论，判定只走 `awaitingOf`（与 run_paused.awaiting 同一口径）。
  * 只查 pending 的话，一个从没发出审批请求的调用（工具批中途被普通中止、排在后面的）也能被"预先批准"，
  * needsApproval、审批策略的 defer 与 ttl 都会被跳过。同一调用在一批结论里出现两次也拒（第一条落下后它就不在等了）。
- * 指向别的会话（子代理）的结论不在这里校验，原样转发。不合规抛 `RunStateError("unknown_tool_call")`，调用方须在写日志前调。
+ * 带 `sessionId` 键的条目一律拒（2026-12-15 移除 asTool 前它用来给子会话转发结论）：字段没了以后照常对账的话，
+ * 一条本想给子会话的结论 toolCallId 恰好撞上本会话一个在等审批的调用时会批错调用。经 JS / 类型断言传进来的同样拦住。不合规抛 `RunStateError("unknown_tool_call")`，调用方须在写日志前调。
  * server 的 decisions 预校验调本函数（HTTP 回 409），与 runLoop 同判由 server/handler.test.ts 穿过两个入口的用例锁住
  */
 export function assertDecisionsAwaitApproval(input: {
-  sessionId: string
   timeline: readonly Event[]
   decisions: readonly ApprovalDecisionInput[]
 }): void {
   const pending = pendingToolCalls(input.timeline)
   const pendingIds = new Set(pending.map((c) => c.payload.toolCallId))
   const awaiting = new Set(
-    awaitingOf({ timeline: input.timeline, pending, tools: [], interruptions: [] })
+    awaitingOf({ timeline: input.timeline, pending, tools: [] })
       .filter((a) => a.kind === "approval")
       .map((a) => a.toolCallId),
   )
   const seen = new Set<string>()
   for (const d of input.decisions) {
-    if (d.sessionId !== undefined && d.sessionId !== input.sessionId) continue
-    const problem = !pendingIds.has(d.toolCallId)
-      ? "which is not pending"
-      : !awaiting.has(d.toolCallId)
-        ? "which is not waiting for approval"
-        : seen.has(d.toolCallId)
-          ? "more than once in the same request"
-          : undefined
+    const problem =
+      "sessionId" in d
+        ? "with a sessionId, which is no longer supported (decisions only address this session)"
+        : !pendingIds.has(d.toolCallId)
+          ? "which is not pending"
+          : !awaiting.has(d.toolCallId)
+            ? "which is not waiting for approval"
+            : seen.has(d.toolCallId)
+              ? "more than once in the same request"
+              : undefined
     if (problem !== undefined) {
       throw new RunStateError(
         "unknown_tool_call",

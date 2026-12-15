@@ -1,11 +1,20 @@
 /**
- * 手写范式（对照版）的五件事，用脚本化降级层逐条验证（机制正确性；行为正确性看 recordings/ 里的真模型录像）。
- * 示例实际用的 asTool 版本的用例在 packages/agent/src/as-tool.test.ts。
+ * 同步专家工具的五件事，用脚本化降级层逐条验证（机制正确性；行为正确性看 recordings/ 里的真模型录像）。
  */
 import { ScriptedLowering, type ScriptedTurn } from "@reinsjs/core/testing"
-import { type Agent, createAgent, defineTool, type Event, type RunResult, type ToRequestInput, memoryStore } from "@reinsjs/agent"
+import {
+  type Agent,
+  createAgent,
+  defineTool,
+  type Event,
+  memoryStore,
+  type RunResult,
+  RunStop,
+  STOPPED_IN_PROGRESS_TEXT,
+  type ToRequestInput,
+} from "@reinsjs/agent"
 import { describe, expect, it } from "vitest"
-import { childSessionsOf, type ExpertOutcome, expertTool } from "./subagent-tool.handwritten.ts"
+import { childSessionsOf, type ExpertOutcome, expertTool } from "./subagent-tool.ts"
 
 const MODEL = { provider: "scripted", id: "s" }
 const text = (t: string): ScriptedTurn => ({ drafts: [{ type: "core.model_text", actor: "model", payload: { text: t } }] })
@@ -100,6 +109,23 @@ describe("子代理即工具（examples/team/subagent-tool.ts）", () => {
     expect(outcome.usage.requests).toBe(1)
     expect(result.status).toBe("paused")
     expect(result.status === "paused" && result.reason).toBe("host")
+  })
+
+  it("① linked + 父被用户停止：工具抛出停止原因，循环落停止口径的'做了一半'（不是故障口吻），父 paused(host, stopped)", async () => {
+    const ac = new AbortController()
+    const expert = makeExpert({ onTurn: (turn) => turn === 0 && ac.abort(new RunStop()) })
+    const tool = expertTool({ name: "ask_expert", role: "expert", agent: expert.agent, description: "问专家" })
+    const { events, result } = await drain(makeLead(tool), { signal: ac.signal })
+
+    const tr = events.find((e) => e.type === "core.tool_result")?.payload as {
+      isError: boolean
+      content: { text?: string }[]
+    }
+    expect(tr.isError).toBe(true)
+    expect(tr.content[0]?.text).toBe(STOPPED_IN_PROGRESS_TEXT)
+    expect(childSessionsOf(events, new Set(["ask_expert"]))).toEqual([])
+    expect(result).toMatchObject({ status: "paused", reason: "host" })
+    expect(events.at(-1)?.payload).toMatchObject({ stopped: true, stoppedBy: "user" })
   })
 
   it("① detached：父中止时子做完为止 —— 子 done、答案完整落进父日志，父才 paused(host)", async () => {

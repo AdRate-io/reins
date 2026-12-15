@@ -81,7 +81,7 @@ export interface ReinsMetadata {
   /**
    * 写入者（时间线的 actor）。**只在 `core.user_message` 的 TEXT_MESSAGE_START / END 上、且 actor 不是 "user" 时出现**
    * （与 provenance 同样两帧同带）。没有这个字段 = 记为用户本人。host：宿主进程内以 actor host 写的消息（含分支回复）；
-   * model：模型写的（asTool / 分支任务、自拟的交接触发消息）。经 HTTP 进来的消息（含进行中投递）一律记为用户本人，不带此字段；
+   * model：模型写的（分支任务、自拟的交接触发消息；老日志里还有已移除的 asTool 子代理任务）。经 HTTP 进来的消息（含进行中投递）一律记为用户本人，不带此字段；
    * 逐字取自旧会话用户消息的交接触发消息照搬原 actor。帧类型不变（仍是 role user 的消息）。
    * 前端按 AG-UI 习惯取"最新一条 user 消息"回传 input 时要跳过带它的消息，否则别人写的话会被重新记成用户本人说的
    */

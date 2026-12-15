@@ -107,7 +107,7 @@ describe("stopAfter", () => {
     const cfg = config(lowering, log, [stopAfter({ tools: ["end_run"] })])
     expect((await drain(runLoop({ ...cfg, input: "go" }))).status).toBe("paused")
     const second = await drain(
-      runLoop({ ...cfg, decisions: [{ sessionId: SESSION, toolCallId: "d", approved: true, by: "boss" }] }),
+      runLoop({ ...cfg, decisions: [{ toolCallId: "d", approved: true, by: "boss" }] }),
     )
     expect(second.status).toBe("done")
     expect(lowering.requests).toHaveLength(1)
@@ -125,7 +125,7 @@ describe("stopAfter", () => {
       runLoop({
         ...cfg,
         input: "还有一件事",
-        decisions: [{ sessionId: SESSION, toolCallId: "d", approved: true, by: "boss" }],
+        decisions: [{ toolCallId: "d", approved: true, by: "boss" }],
       }),
     )
     expect(second.status).toBe("done")

@@ -60,7 +60,7 @@ options: { sessionId, log, blobs?, memory?, sockets?, principal?,
 | `src/messages.ts` | 事件 ⇄ TanStack `ModelMessage` 的纯函数翻译：出口 `toModelMessages`（含 trust 标注：untrusted 内容调 core `markUntrusted` 包 `<untrusted>`，`trustMarkers` 可关）、入口 `importModelMessages`（每条草稿的 `provenance.ref` 是幂等键 `importRef`：消息 id 或客户端数组位置）与 `dedupeImportedUserMessages`（R5 去重），外加 `trailingUserMessages`、`framedSystemNote`、`parseArgs`。 |
 | `src/assembler.ts` | `BlockAssembler`：把流式 AG-UI chunk（TEXT_* / REASONING_* / TOOL_CALL_*）拼成完整内容块的 `EventDraft`，`finish()` 收尾未闭合的块。 |
 | `src/content.ts` | 内容片段互译：`toTanstackParts` / `toTanstackContent` / `fromTanstackContent` / `fromTanstackToolResult`，data 源的图片 / 视频 / 音频双向逐字翻译（TanStack 没有时长字段：导出丢 `durationSec`、导入没有时长），URL 源、文档、mime 前缀不符以及形状不合规的（缺 mimeType、value 不是字符串——导入草稿直接 append、不经 runLoop 白名单，所以造出的片段一律过 core `isContentPart`）留占位文本并报 `dropped`（如 `video(url)`）；`partAsText` 是纯文本语境的唯一写法（`[<类型> <mime>]`）。；图片引用不换回，落 `IMAGE_REF_PLACEHOLDER`（`[image unavailable]`），`messages.ts` 记 lossy（2026-11-24，刻意不对称）；白名单外的旧图片（core `isSupportedImageMime` 判否）落 core `unsupportedImageText`、记 lossy（`IMAGE_UNSUPPORTED_NOTE`，与两个降级层同口径，2026-11-25）；落点 note 统一经 `placeholderNoteOf` |
-| `src/tools.ts` | 工具桥接：`viewOfTanstackTool`（宿主工具 → reins 只读视图，打 `NATIVE_TOOL` 标记；`metadata.reins` 的 `risk` / `replayable`（`ReinsToolMetadata`）抄进视图，值不合规当没声明并告警——全库审查 2026-11-25 #31）、`toTanstackTool`（reins 工具 → TanStack 工具，包 `ToolContext` 并把归一结果存进 `ToolBridge.outputs`；工具返回 core 的 `subagentPause` 时降级为 isError——TanStack 边界不能只暂停一个工具，子会话保留可续跑）。`toolContextBase.spend` 由 middleware 提供，子代理用量计入 `s.tokensSpent`。 |
+| `src/tools.ts` | 工具桥接：`viewOfTanstackTool`（宿主工具 → reins 只读视图，打 `NATIVE_TOOL` 标记；`metadata.reins` 的 `risk` / `replayable`（`ReinsToolMetadata`）抄进视图，值不合规当没声明并告警——全库审查 2026-11-25 #31）、`toTanstackTool`（reins 工具 → TanStack 工具，包 `ToolContext` 并把归一结果存进 `ToolBridge.outputs`）。 |
 | `src/interrupt.ts` | `reinsApprovalInterrupt`（`defineInterrupt`）：动态审批在 TanStack 里的落点，含 payload / response 两个 schema 与 `REINS_APPROVAL_INTERRUPT_ID = "reins.approval"`；头注释写明类型层 + 运行时两道漏登记保护（R7）。 |
 | `src/schema.ts` | `reinsSchema()`：手写的 Standard Schema（同时满足 `StandardSchemaV1` 与 `StandardJSONSchemaV1`），只为 `defineInterrupt` 服务，不引 zod；附 `isRecord`。 |
 | `src/loss-matrix.ts` | `TANSTACK_LOSS_MATRIX`：本路径每种事件类型的可能落点（exact / lossy / dropped），与 lowering-pi 的矩阵同形；宿主扩展事件按通配键 `"ext.*"` 查。 |
@@ -135,7 +135,6 @@ options: { sessionId, log, blobs?, memory?, sockets?, principal?,
 | 对子 | 刻意差异 |
 | --- | --- |
 | runLoop vs TanStack 适配器遇 `defer` | runLoop 只挡需要审批的那个调用；TanStack 在 `beforeTools` 边界暂停，整轮工具全停（引擎形状决定，不绕） |
-| asTool 子代理暂停：默认循环 vs TanStack | 默认循环 `subagentPause` 冒泡成父 paused；TanStack 路径降级为 isError（子会话保留可续跑） |
 | `ctx.batch`：默认循环 vs TanStack | 默认循环逐个判、beforeTool 看得见同批前面的结果；TanStack 整批先判，同批结果不可见、`held` 恒空、补跑批没有 onTurnEnd——`haltOnFailure` 只拦得住补跑预置的失败，`stopAfter` 兑现不了"审批后收尾"；与审批同批的 handoff 照样兑现（下一轮从日志重建，用例锁住）。TanStack 内部也不齐：UIMessage `approval-responded` 通道补记批准后在执行前重跑管线，此时看得见同批已落的结果（`haltOnFailure` 会因同批失败拦下已批准的调用），resume 通道在边界整批先判、看不到。起步 input 补齐上次那批最后几个客户端结果时 runLoop 先走回填收尾轮（`resumed`、先 onTurnEnd 再问模型），TanStack 没有；补跑 / 收尾批 runLoop 计入 `ctx.budget.toolCalls`、budget 批末只查 run 级四维，TanStack 补跑批的预算到下一次模型请求后才查 |
 | `ToolBatch.events` 里的运维类事件：runLoop vs TanStack | 只对工具活动（结果、审批请求、started、没执行回执）与 Socket 留痕作保证；runLoop 的批含执行后落的 `budget_usage`，TanStack 经 `approval-responded` 通道补记批准时含 `run_resumed` / `approval_decision`——别按运维类事件判断 |
 | 工具入参二次编码：fetch / pi 降级层 vs TanStack 适配器 | 前者读侧多解一层并标 `meta.argumentsUnwrapped`；后者不解——它的历史按 `JSON.stringify(args)` 送回，模型看到的就是自己写的二次编码，与执行一致，没有"说法不一"，代价只是多一轮往返（要补走 `transformArgs`，OPT-261102-2） |
@@ -146,7 +145,7 @@ options: { sessionId, log, blobs?, memory?, sockets?, principal?,
 | 续跑校验：runLoop / server vs TanStack 适配器 | 前两者调同一个 `validateResume`（D4 收窄）；TanStack 路径本来就不做续跑校验，只为 `tools_bound` 算 configHash，写的 `run_paused` 也不带 `state` |
 | 会话运行状态：runLoop vs TanStack 适配器 | runLoop 的 `tools_bound` 带 `marksEnd`、`run_paused` 带 `awaiting` / `stopped`；TanStack 都不带（InterruptReplaySignal 等出口不调终结钩子，承诺不了收尾），只剩 tools_bound 时判 unknown 而不是 interrupted；`note` 也只有 Socket 暂停那条带，TanStack 自己写的审批 / 客户端工具 / 中止暂停不带 |
 | 图片引用：runLoop vs TanStack 适配器 | runLoop 写入前校验归属、`toRequest` 前把视野内的引用换回内联；TanStack 不校验也不换回，引用落 `[image unavailable]` 记 lossy，工具结果落日志前引用一律换成占位文本（不校验的路径绝不能写出引用，否则会被 `mediaRefsOf` 当成"本会话已引用"放行） |
-| 会话内 toolCallId 去重：runLoop vs TanStack 适配器 | runLoop 落 tool_call 前把撞 id / 空 id 改写成 `reins_…`；TanStack 的 tool_call 由引擎产出、调用与结果按引擎的 id 配对，适配器不改写（改了引擎配不上）——asTool 委派身份因此连任务原文一起认，TanStack 路径上 id 与任务都相同的两次调用仍认作同一单（第二次拿第一次的结局） |
+| 会话内 toolCallId 去重：runLoop vs TanStack 适配器 | runLoop 落 tool_call 前把撞 id / 空 id 改写成 `reins_…`；TanStack 的 tool_call 由引擎产出、调用与结果按引擎的 id 配对，适配器不改写（改了引擎配不上） |
 | fork：runLoop 路径 vs TanStack 适配器 | runLoop 支持；TanStack 路径运行期拒绝（判据：最后一条 tools_bound 不带 `marksEnd`）——分叉点依赖一轮输出在日志里连续，该路径不保证，toolCallId 也不改写 |
 
 ### fail-open 例外（本包相关行）

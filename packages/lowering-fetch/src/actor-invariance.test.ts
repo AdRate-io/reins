@@ -1,5 +1,5 @@
 /**
- * user_message 的写入者不改变模型看到的字节（2026-12-07，查自己的会话方案第七节）：asTool 子代理任务从
+ * user_message 的写入者不改变模型看到的字节（2026-12-07，查自己的会话方案第七节）：asTool 子代理任务（已移除，老日志与分支任务同形）从
  * actor user + trust principal 改记 actor model + trust model + provenance subagent.task，降级层只看 trust === "untrusted"
  * 决定包不包标记，三条线的请求体必须逐字相同。这条用例锁住"模型可见不变"。
  */

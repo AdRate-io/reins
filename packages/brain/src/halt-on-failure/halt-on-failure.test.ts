@@ -172,7 +172,7 @@ describe("haltOnFailure", () => {
     expect(first.status).toBe("paused")
     expect(textOf((await results(log)).get("a"))).toContain("(deploy, x) is still waiting")
     const second = await drain(
-      runLoop({ ...cfg, decisions: [{ sessionId: SESSION, toolCallId: "x", approved: true, by: "boss" }] }),
+      runLoop({ ...cfg, decisions: [{ toolCallId: "x", approved: true, by: "boss" }] }),
     )
     expect(second.status).toBe("done")
     expect(executed).toEqual(["deploy"])

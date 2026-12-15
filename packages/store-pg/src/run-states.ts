@@ -19,16 +19,14 @@ export const PG_RUN_STATES_MAX = 500
  * 不存在"先读租约、再读日志"两次查询之间的空档。
  *
  * **前提**：run 经 `@reinsjs/server` handler 起、且 handler 用租约登记（`createAgent` + `pgStores` 缺省即是）。
- * `agent.run()`、asTool 子 run、TanStack 路径不占租约：结局照样查得到，"在跑"判不出（在跑时显示为 interrupted 或 unknown）。
+ * `agent.run()`、TanStack 路径不占租约：结局照样查得到，"在跑"判不出（在跑时显示为 interrupted 或 unknown）。
  *
  * 已知误判窗口（不用代码兜）：
  * - 续期抛错只告警不中止：存储持续不可用到租约过期而 run 还在跑，误判 interrupted，下一次心跳恢复后自愈；
  * - 释放失败只告警：最多 ttl（缺省 30 s）内误判 running，删除会话的"运行中拒绝"也会多拒这么久；
  * - 进程被杀：要等租约到期才显示 interrupted；
  * - run 中途 fork 出来的会话继承"未收尾"，判 interrupted；
- * - 起步时已中止的续跑 run 若恰好死在 approval_decision 与 run_paused 之间，仍显示上一个 paused(approval)；
- * - 子代理冒泡暂停后下一个父 run 在补跑到这次调用之前被中止（非停止）：判 paused(host)、awaiting / subagents 里都没有子代理，
- *   子会话其实还在等；叫醒后补跑、子代理再冒泡一次即恢复。
+ * - 起步时已中止的续跑 run 若恰好死在 approval_decision 与 run_paused 之间，仍显示上一个 paused(approval)。
  *
  * 删除会话前的"运行中拒绝"（建议 11）：`(await pgRunStates(client, [id])).get(id)?.state === "running"`。
  */

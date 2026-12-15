@@ -1,7 +1,7 @@
 /**
  * 分支回复的取法与文案、追加消息的重建（异步分支 fork 方案第二节「回复怎么回去」）。
  *
- * - `branchReplyOf`：分支最后一个 run 的结局 + 本次 run 最后的回复（与 asTool 同一取法：最后一次工具调用之后的正文）；
+ * - `branchReplyOf`：分支最后一个 run 的结局 + 本次 run 最后的回复（最后一次工具调用之后的正文）；
  * - `branchReplyDraft`：把回复做成投回主会话的草稿（actor host、untrusted、来源 `fork.reply`，ref 带 seq 作幂等键）；
  * - `branchMessagesOf`：从主会话日志重建发给某分支的全部 branch_send 消息，与当初 dispatch 的草稿逐字相同（宿主进程死后原样再交）。
  *
@@ -16,7 +16,6 @@ import {
   type EventSchemaRegistry,
   isEventShell,
   lastRunMarker,
-  type PausedSubagent,
   type PauseReason,
   RUN_MARKER_TYPES,
   type RunStatus,
@@ -64,8 +63,6 @@ export type BranchReply =
       stoppedBy?: StopBy
       code?: string
       awaiting?: AwaitingCall[]
-      /** 冒泡上来、没在等外部答复的子代理暂停（core `run_paused.subagents`）：分出"分支自己触顶"与"分支的子代理卡住" */
-      subagents?: PausedSubagent[]
       /**
        * 本分支任务以来（任务之后，不含从主会话复制来的历史）触了 budget 单次运行上限的暂停次数，含这一次
        * （`reason: "budget"`、未停止、`code === BUDGET_PAUSE_CODE`）。只在这一次本身就是这种暂停时给出；
@@ -124,7 +121,6 @@ export function branchReplyOf(
         ...(status.stopped ? { stoppedBy: status.stoppedBy ?? "user" } : {}),
         ...(status.code !== undefined ? { code: status.code } : {}),
         ...(Array.isArray(status.awaiting) ? { awaiting: status.awaiting } : {}),
-        ...(status.subagents !== undefined ? { subagents: status.subagents } : {}),
         ...(isPerRunBudgetPause(status)
           ? { budgetPauses: perRunBudgetPausesOf(shells, taskSeq, registry) }
           : {}),
@@ -197,7 +193,7 @@ export function clip(text: string, max: number): string {
 }
 
 /**
- * 投回主会话的草稿：core.user_message、actor host、trust untrusted（分支可能读过外部内容，与 asTool 结果同一信任级）、
+ * 投回主会话的草稿：core.user_message、actor host、trust untrusted（分支可能读过外部内容）、
  * provenance `{ source: BRANCH_REPLY_SOURCE, ref: "<branch>#<seq>" }`（建议宿主拿 ref 当投回的幂等键；submit 按它查重）。
  * 正文超过 maxChars（缺省 20000，≥ 1000 的整数）时截断并在末尾注明全文在哪个会话
  */

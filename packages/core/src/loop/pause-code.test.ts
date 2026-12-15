@@ -427,7 +427,7 @@ describe("isPauseCode / pauseDetailOf / runStatusOf 守卫", () => {
     for (const x of bad) expect(isPauseCode(x), String(x)).toBe(false)
   })
 
-  it("pauseDetailOf：只取 budget / host 那条；其余三种中断不贡献", () => {
+  it("pauseDetailOf：只取 budget / host 那条；审批 / 客户端工具中断不贡献", () => {
     const call = { toolCallId: "c1", name: "deploy", args: {} }
     const approval: Interruption = {
       kind: "approval",
@@ -436,18 +436,8 @@ describe("isPauseCode / pauseDetailOf / runStatusOf 守卫", () => {
       request: { toolCallId: "c1", policyId: "p", summary: "s" } as never,
     }
     const clientTool: Interruption = { kind: "client_tool", toolCallId: "c1", call }
-    const subagent: Interruption = {
-      kind: "subagent",
-      toolCallId: "c1",
-      call,
-      childSessionId: "s1:c1",
-      reason: "budget",
-      // 子自己的码留在子的中断里，不上浮
-      interruptions: [{ kind: "budget", note: "child", code: "acme.child" }],
-      state: {} as never,
-    }
     expect(pauseDetailOf([])).toEqual({})
-    expect(pauseDetailOf([approval, clientTool, subagent])).toEqual({})
+    expect(pauseDetailOf([approval, clientTool])).toEqual({})
     expect(pauseDetailOf([{ kind: "host", note: "n" }])).toEqual({ note: "n" })
     expect(pauseDetailOf([approval, { kind: "budget", note: "n", code: "reins.budget" }])).toEqual({
       code: "reins.budget",

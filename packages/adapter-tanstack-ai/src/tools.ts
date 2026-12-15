@@ -10,7 +10,6 @@
  */
 import {
   errorMessageOf,
-  isSubagentPause,
   normalizeToolOutput,
   type Tool as ReinsTool,
   type ToolContext,
@@ -134,21 +133,9 @@ export function toTanstackTool(tool: ReinsTool, bridge: ToolBridge): AnyTool {
         throw new Error(result.content[0]?.type === "text" ? result.content[0].text : "Invalid arguments")
       }
       const raw = await execute(input, ctx)
-      // 子代理暂停冒泡（§10.1）在 TanStack 路径做不到：TanStack 在边界只能整轮暂停，且中断由它自己的 interrupts 表达，
-      // 没法把"子会话等审批"翻成一个可续跑的中断。fail-closed：按失败交给模型，子会话保留（末条 run_paused），宿主可另行续跑
-      const result: ToolResult = isSubagentPause(raw)
-        ? {
-            content: [
-              {
-                type: "text",
-                text: `subagent session ${raw.detail.childSessionId} is paused (${raw.detail.reason}) and waiting on the host; this path cannot bubble the pause up to the parent run, so the call is treated as unfinished`,
-              },
-            ],
-            isError: true,
-          }
-        : tool.toModelOutput
-          ? { content: tool.toModelOutput(raw) }
-          : normalizeToolOutput(raw)
+      const result: ToolResult = tool.toModelOutput
+        ? { content: tool.toModelOutput(raw) }
+        : normalizeToolOutput(raw)
       bridge.outputs.set(toolCallId, result)
       // isError 在 TanStack 里只能以"执行抛错"表达；正文已存在 outputs，抛出去的文本只给 TanStack 的客户端看
       if (result.isError) throw new Error(textOf(result))

@@ -2,7 +2,7 @@
  * 停止语义与中断不重放（2026-11-05，AdRate 建议 1 / 2）。
  *
  * "补齐 pending"这条路原先不分 pending 是怎么来的：用户点了停止、执行途中进程死亡，下一个 run 一开头都会把调用再跑一遍。
- * 对改用户广告的写工具，重复执行就是重复花钱。这里放三件纯东西，循环与 asTool 共用：
+ * 对改用户广告的写工具，重复执行就是重复花钱。这里放三件纯东西，runLoop 与 TanStack 适配器共用：
  *
  * - `RunStop` / `isStopReason`：停止是中止的一种原因。宿主 `controller.abort(new RunStop())`，循环在暂停时把 pending 收尾成
  *   "没执行"等结果，下一个 run 直接问模型；其它中止原因（丢租约、断线）落在工具批中途时照旧留 pending、恢复时补跑（落在模型响应中途时那次响应里的调用收尾成"响应被中断"）。
@@ -23,7 +23,7 @@ export const STOPPED_NOTE = "stopped by the user"
 export const STOPPED_NOT_EXECUTED_TEXT =
   "Not executed: the run was stopped by the user before this call started."
 
-/** 用户停止：可重放的调用（子代理）做了一半 */
+/** 用户停止：可重放的调用做了一半（执行中被停止掐断，或老日志里有 started 的可重放调用） */
 export const STOPPED_IN_PROGRESS_TEXT =
   "Interrupted: the run was stopped by the user while this call was in progress; it may have partly taken effect."
 
@@ -79,11 +79,11 @@ export const APPROVAL_CHECK_FAILED_TEXT =
 export const AFTER_TOOL_FAILED_TEXT =
   "The tool ran, but the host failed while processing its result, so the result is unavailable. Check the current state before retrying."
 
-/** 宿主收尾遗留调用（`RunStop("host")`，如 asTool 开新一轮前）：调用还没开始。不说"用户停止"——多半是进程中途死亡留下的 */
+/** 宿主收尾遗留调用（`RunStop("host")`）：调用还没开始。不说"用户停止"——多半是进程中途死亡留下的 */
 export const INTERRUPTED_NOT_EXECUTED_TEXT =
   "Not executed: an earlier run was interrupted before this call started."
 
-/** 宿主收尾遗留调用：可重放的调用（子代理）做了一半 */
+/** 宿主收尾遗留调用：可重放的调用做了一半 */
 export const INTERRUPTED_IN_PROGRESS_TEXT =
   "Interrupted: an earlier run was interrupted while this call was in progress; it may have partly taken effect."
 
@@ -95,7 +95,7 @@ export const OUTCOME_UNKNOWN_TEXT =
  * 停止来源（2026-12-15，子代理按类委派与分支停止 §3.1）。落盘在 `run_paused.stoppedBy`，读侧只经 `checkRunPaused`：
  *
  * - `user`：用户停的；
- * - `host`：宿主收拾遗留调用（中断的 run 留下的 pending，asTool 新一轮前的收尾）。不是"宿主主动停一个在跑的 run"，
+ * - `host`：宿主收拾遗留调用（中断的 run 留下的 pending，经 `handler.stop({ by: "host" })` 等）。不是"宿主主动停一个在跑的 run"，
  *   那种情况今天没有对应来源，需要时另议；
  * - `parent`：派出它的会话（主人格）停的；
  * - `cascade`：派出它的会话被用户停了、它随之停下。
@@ -218,7 +218,7 @@ export function startedToolCallIds(timeline: Iterable<Event>): Set<string> {
 
 /**
  * 时间线里已经开始动手的调用 → 其 `core.tool_started` 的 `at`（循环时钟，毫秒）；同一调用若有多条 started，取第一条。
- * 注意：只有不可重放的调用 started 写在 execute 之前、`at` 才是开始时间；可重放的（子代理）是返回 subagentPause 后补写的，
+ * 注意：只有不可重放的调用 started 写在 execute 之前、`at` 才是开始时间；老日志里还有已移除的 asTool 子代理暂停后补写的，
  * `at` 是暂停时刻。拿它当开始时间对外说只能经 `outcomeUnknownText`
  */
 export function toolStartedAt(timeline: Iterable<Event>): Map<string, number> {
@@ -248,8 +248,8 @@ export function withStartedAt(text: string, at: number | undefined): string {
  * "结果未知"的完整文案（真源索引）：runLoop 三处与 TanStack 适配器两处只经这里。
  *
  * 模型"先查再定"时要在查回的业务对象里认出哪条是这次调用产生的；参数相同的旧对象只能靠创建时间区分，而模型看不到事件的 `at`。
- * 只在工具已知且不可重放时缀时间：这时 started 写在 execute 之前，`at` 才是开始时间。工具不在表里时 started 可能是子代理
- * 暂停后补写的（`at` 是暂停时刻，比它建出的对象还晚），说错的锚点会让模型把这次建出的对象当成旧的、再做一遍，宁可不给。
+ * 只在工具已知且不可重放时缀时间：这时 started 写在 execute 之前，`at` 才是开始时间。工具不在表里时 started 可能是老日志里
+ * 已移除的 asTool 子代理暂停后补写的（`at` 是暂停时刻，比它建出的对象还晚），说错的锚点会让模型把这次建出的对象当成旧的、再做一遍，宁可不给。
  * 同理"做了一半"两句（只落给可重放的调用）不缀
  */
 export function outcomeUnknownText(tool: Tool | undefined, startedAt: number | undefined): string {

@@ -5,7 +5,7 @@
  * 是同一份判据的两个读者：一处收紧、另一处不跟，就会出现"状态说 unknown、记录里却显示正常暂停"之类的说法不一。
  * 只给 core 内部用，不进公开导出（loop/index.ts 不转出本文件）。
  */
-import type { AwaitingCall, PausedSubagent } from "../events/core.js"
+import type { AwaitingCall } from "../events/core.js"
 import { isPauseCode } from "./pause-code.js"
 import { STOP_BY, type StopBy, stopTextsOf } from "./stop.js"
 import type { PauseReason } from "./types.js"
@@ -23,33 +23,10 @@ function isAwaitingCall(x: unknown): x is AwaitingCall {
   if (!isNonEmptyString(a.toolCallId) || typeof a.name !== "string") return false
   if (a.kind === "approval") return typeof a.requestedAt === "number" && Number.isFinite(a.requestedAt)
   if (a.kind === "client_tool") return true
+  // 升级前（2026-12-15 移除 asTool 之前）写下的在等子代理的条目：照实接受、照实带出，删掉这支老暂停会整条读成 unknown、永远叫不醒
   if (a.kind === "subagent")
     return isNonEmptyString(a.childSessionId) && typeof a.reason === "string" && PAUSE_REASONS.has(a.reason)
   return false
-}
-
-/**
- * `run_paused.subagents` 的一项：toolCallId / childSessionId 非空、reason 在闭集、code 在场就必须合规（与 awaiting 同严）；
- * note 不参与合规判定（同顶层 note：形状不对就当没写），由 `normalizeSubagent` 丢掉。
- * 写入侧（runLoop 的 `pause()`）也过它：宿主工具自拼的 `subagentPause` 带空 childSessionId / 怪 reason 时只丢那一项，
- * 不能让整条 run_paused 读不出（读不出即 unknown，会话永远叫不醒）
- */
-export function isPausedSubagent(x: unknown): x is PausedSubagent {
-  if (typeof x !== "object" || x === null) return false
-  const a = x as Record<string, unknown>
-  if (!isNonEmptyString(a.toolCallId) || !isNonEmptyString(a.childSessionId)) return false
-  if (typeof a.reason !== "string" || !PAUSE_REASONS.has(a.reason)) return false
-  return a.code === undefined || isPauseCode(a.code)
-}
-
-function normalizeSubagent(a: PausedSubagent): PausedSubagent {
-  return {
-    toolCallId: a.toolCallId,
-    childSessionId: a.childSessionId,
-    reason: a.reason,
-    ...(a.code !== undefined ? { code: a.code } : {}),
-    ...(typeof a.note === "string" ? { note: a.note } : {}),
-  }
 }
 
 /** 通过守卫的 run_paused 载荷里读侧要用的字段 */
@@ -65,8 +42,6 @@ export interface CheckedRunPaused {
   code?: string
   /** 只在原载荷里是字符串时给出；不参与合规判定（给人看的说明，形状不对就当没写） */
   note?: string
-  /** 冒泡上来、没在等外部答复的子代理暂停；原载荷没有这个字段时不给 */
-  subagents?: PausedSubagent[]
 }
 
 /** run_paused 载荷 → 合规时的字段；不合规返回 undefined（读侧判 unknown / unreadable） */
@@ -78,8 +53,7 @@ export function checkRunPaused(payload: unknown): CheckedRunPaused | undefined {
     return undefined
   // 原因码在场就必须合规（与写入同一个 isPauseCode）：绕过循环写进来的怪值不往下游传
   if (p.code !== undefined && !isPauseCode(p.code)) return undefined
-  if (p.subagents !== undefined && !(Array.isArray(p.subagents) && p.subagents.every(isPausedSubagent)))
-    return undefined
+  // 老事件里的 `subagents`（asTool 移除前写的）不校验也不带出：形状怪也不该让整条读不出
   const stopped = p.stopped === true
   return {
     reason: p.reason as PauseReason,
@@ -88,9 +62,6 @@ export function checkRunPaused(payload: unknown): CheckedRunPaused | undefined {
     awaiting: p.awaiting as AwaitingCall[] | undefined,
     ...(p.code !== undefined ? { code: p.code } : {}),
     ...(typeof p.note === "string" ? { note: p.note } : {}),
-    ...(p.subagents !== undefined
-      ? { subagents: (p.subagents as PausedSubagent[]).map(normalizeSubagent) }
-      : {}),
   }
 }
 

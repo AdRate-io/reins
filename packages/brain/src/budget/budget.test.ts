@@ -446,7 +446,7 @@ describe("budget × 补跑批（BUG-261212-4）", () => {
     })
     return { counts, tools: [gated, second] }
   }
-  const approve = [{ sessionId: SESSION, toolCallId: "c1", approved: true, by: "boss" }]
+  const approve = [{ toolCallId: "c1", approved: true, by: "boss" }]
 
   it("toolCalls: 1，审批续跑：补跑执行 1 次后即暂停，模型不再被问、第二个工具执行 0 次", async () => {
     const log = new InMemoryEventLog()

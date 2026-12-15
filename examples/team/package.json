@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.0.0",
   "type": "module",
-  "description": "reins 多角色团队：编排者 + 两个专家，专家以工具形式挂在编排者工具表上（子代理即工具，技术方案 §10.1，P3）",
+  "description": "reins 多角色团队：编排者 + 两个专家，专家以手写同步工具挂在编排者工具表上（离线脚本写法示范，交出去的活在产品里用 branches()）",
   "scripts": {
     "run": "node run.ts",
     "replay": "node replay.ts"

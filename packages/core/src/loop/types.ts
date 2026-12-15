@@ -64,16 +64,6 @@ export interface ToolContext {
   signal?: AbortSignal
   /** 工具想留痕（如 memory_op）：草稿由循环补齐后、在 tool_result 之前 append */
   emit(draft: EventDraft): void
-  /**
-   * 宿主本次续跑给**别的会话**（子代理）的审批结论（`ApprovalDecisionInput.sessionId` 指向非本会话的那些），循环不校验、不记事件，
-   * 原样转发；`asTool` 把它们交给子 run，多层嵌套逐层下传。没有就缺省（§10.1）
-   */
-  decisions?: readonly ApprovalDecisionInput[]
-  /**
-   * 把工具代跑的模型用量（子代理的 run）计入本 run 的预算：只加 `TurnContext.budget.tokensSpent`，父的 budget 模块按总账拦。
-   * 不追加父的 budget_usage 事件（那条是感知校准上下文大小的依据）。宿主循环提供；没提供的环境里工具只把用量写进结果
-   */
-  spend?(usage: TokenUsage): void
 }
 
 /**
@@ -105,7 +95,7 @@ export interface Tool<TInput = unknown> {
   /**
    * 开始动手后中断（进程死亡、执行中被掐断）、没留下结果时，续跑能不能再执行一遍。缺省按 risk：只有 `"low"` 可重放（`isReplayable`）。
    * 不可重放的调用在 execute 之前落一条 `core.tool_started`，续跑时见到它就落"结果未知"让模型先查再定，不再执行——写工具重复执行
-   * 就是重复改用户的东西。幂等的写工具可以显式 `true`；asTool 子代理显式 `true`（子会话自己能续跑）
+   * 就是重复改用户的东西。幂等的写工具可以显式 `true`
    */
   replayable?: boolean
   /**
@@ -251,7 +241,7 @@ export interface ToolBatch {
    * 补跑时预置上次已落的（含宿主经 input 回填的客户端工具结果）
    */
   readonly results: readonly ToolResultEvent[]
-  /** 本批已处理但被挂起、没落结果的 toolCallId（等审批 / 等客户端回填 / 子代理暂停）。TanStack 路径恒为空（defer 让整批暂停） */
+  /** 本批已处理但被挂起、没落结果的 toolCallId（等审批 / 等客户端回填）。TanStack 路径恒为空（defer 让整批暂停） */
   readonly held: readonly string[]
   /**
    * 本批没有新的模型输出、是上次那批的收尾：续跑补齐上次遗留的调用（补跑批），或宿主经 input 回填补齐了最后几个结果、
@@ -357,28 +347,6 @@ export type Interruption =
   /** `code`：Socket 给的原因码，或内置来源的 `reins.*`（见 pause-code.ts）；宿主中止、用户停止不带 */
   | { kind: "budget"; note: string; code?: string }
   | { kind: "host"; note: string; code?: string }
-  | SubagentInterruption
-
-/**
- * 子代理即工具（§10.1，`asTool`）的暂停冒泡：工具里跑的子 run 暂停了，父 run 不落这条 tool_result（调用留作 pending），
- * 而是整体暂停并把子的中断带给宿主。宿主处理子的审批时，结论带 `sessionId: childSessionId` 放进父的 `decisions` 续跑父 run，
- * 父续跑补齐这条 pending 时工具再续跑子 run。子 run 任何原因的暂停（approval / budget / host）都冒泡，父的 reason 综合取最需要人的那个。
- * 只有子（或更深一层）在等审批 / 客户端工具时（`awaitsExternalAnswer`）这次调用才进父 `run_paused.awaiting`；中止连带、预算 / 轮数 /
- * Socket 暂停冒泡的与父同因暂停一样可被叫醒（叫醒即补跑、续跑子 run），宿主经 `run_paused.subagents` 看子会话与子的原因。
- * 宿主自写的工具返回 `subagentPause` 时 `interruptions: []` 按在等外部答复对待（fail-closed）
- */
-export interface SubagentInterruption {
-  kind: "subagent"
-  toolCallId: string
-  call: ToolCallPayload
-  childSessionId: string
-  /** 子 run 的暂停原因 */
-  reason: PauseReason
-  /** 子 run 自己的中断（可能再嵌 subagent） */
-  interruptions: Interruption[]
-  /** 子 run 的可序列化状态，给宿主看（续跑子 run 由工具凭 childSessionId 完成，不需要宿主传回） */
-  state: SerializedRunState
-}
 
 /**
  * 可序列化的 run 状态。只含引用，内容全部从 EventLog 重读，小到能放 URL 参数或 KV。
@@ -403,18 +371,17 @@ export interface SerializedRunState {
   sig?: string
 }
 
-/** 宿主对某次 pending 调用的审批结论；循环记成 approval_decision 事件后按它办 */
+/**
+ * 宿主对某次 pending 调用的审批结论；循环记成 approval_decision 事件后按它办。
+ * 结论只针对本会话：带 `sessionId` 键的条目（2026-12-15 移除 asTool 前用来给子会话转发结论）一律拒绝，
+ * 否则它会被当成本会话的结论、toolCallId 撞上时批错调用（`assertDecisionsAwaitApproval`）
+ */
 export interface ApprovalDecisionInput {
   toolCallId: string
   approved: boolean
   /** 谁批的：用户标识或策略 ID */
   by: string
   reason?: string
-  /**
-   * 结论针对哪个会话，缺省本会话。指向别的会话（子代理，见 `SubagentInterruption.childSessionId`）的结论本循环不校验、不记事件，
-   * 经 `ToolContext.decisions` 原样转发给工具
-   */
-  sessionId?: string
 }
 
 export type RunResult =
@@ -478,7 +445,7 @@ export interface LoopConfig {
    * - 拉完发现已中止：拉到的不写，按"本轮开始前中止"暂停。
    * 宿主须在处理到写入事件时（await 完）完成认领再继续迭代，否则下一次会再拉到同一批；推荐草稿带 `provenance.ref` 记投递 id。
    * 最后一次拉取到 run 结束之间来的消息不会进本 run：run 结束后宿主仍须查一次队列。回调挂住不返回 run 就挂住，超时由宿主自带。
-   * 每次 run 的字段：不进 `AgentDefinition`（handler 名额里的 run 拉信箱，asTool 子 run 不拉）。
+   * 每次 run 的字段：不进 `AgentDefinition`（handler 名额里的 run 拉信箱）。
    */
   pullInput?: (ctx: PullInputContext) => MaybePromise<readonly EventDraft[]>
   principal?: Principal

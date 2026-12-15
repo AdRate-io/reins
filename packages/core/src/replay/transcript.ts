@@ -40,7 +40,7 @@ export type TranscriptRow =
       kind: "message"
       seq: number
       at: number
-      /** 写入方记下的身份，原样：字符串 / HTTP 进来的 input 都是 user，asTool 子代理任务（2026-12-07 起）与分支任务是 model */
+      /** 写入方记下的身份，原样：字符串 / HTTP 进来的 input 都是 user，分支任务（与老日志里已移除的 asTool 子代理任务）是 model */
       actor: Actor
       /** `provenance.source`（字符串才带） */
       source?: string

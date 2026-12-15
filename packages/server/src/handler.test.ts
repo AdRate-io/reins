@@ -699,6 +699,9 @@ describe("请求校验与鉴权", () => {
       { sessionId: "" },
       { input: 42 },
       { decisions: [{ toolCallId: "c1" }] },
+      { decisions: [{ toolCallId: "c1", approved: true, by: "u", reason: 42 }] },
+      { decisions: [{ toolCallId: "c1", approved: true, by: "u", sessionId: "s1" }] },
+      { decisions: "c1" },
       { resume: "nope" },
       [1, 2],
     ]) {
@@ -1357,9 +1360,9 @@ describe("BUG-261105-2 第二步：authorizeSession 看得见这次带的审批�
     return result
   }
 
-  it("按请求原样给出（含指向子会话的条目）；POST 不带、GET、STOP 都是空数组", async () => {
+  it("按白名单重建后给出（多余键丢弃）；带 sessionId 的结论 400、钩子不被调、一条不写；POST 不带、GET、STOP 都是空数组", async () => {
     const seen: { method: string; decisions: readonly unknown[] }[] = []
-    const { handler } = setup(
+    const { handler, log } = setup(
       SCRIPT,
       [deployTool],
       { secret: "k" },
@@ -1372,11 +1375,31 @@ describe("BUG-261105-2 第二步：authorizeSession 看得见这次带的审批�
     )
     const paused = await pauseAsOwner(handler)
     await (await handler(getRequest({ sessionId: "s1" }))).text()
-    const decisions = [
-      { toolCallId: "c1", approved: true, by: "boss" },
-      { toolCallId: "x9", approved: false, by: "boss", sessionId: "s1:other" },
-    ]
-    const resumed = await handler(asUser("owner", { sessionId: "s1", resume: paused.state, decisions }))
+    const before = (await logged(log, "s1")).length
+    // 曾经用来给子会话转发结论的 sessionId（asTool 已移除）：不拦的话会被当成本会话的结论、撞号时批错调用
+    for (const sessionId of ["s1:other", "s1"]) {
+      const rejected = await handler(
+        asUser("owner", {
+          sessionId: "s1",
+          resume: paused.state,
+          decisions: [{ toolCallId: "c1", approved: true, by: "boss", sessionId }],
+        }),
+      )
+      expect(rejected.status).toBe(400)
+      expect(await rejected.json()).toMatchObject({
+        error: "bad_request",
+        message: expect.stringContaining("sessionId is no longer supported"),
+      })
+    }
+    expect(await logged(log, "s1")).toHaveLength(before)
+    const decisions = [{ toolCallId: "c1", approved: true, by: "boss" }]
+    const resumed = await handler(
+      asUser("owner", {
+        sessionId: "s1",
+        resume: paused.state,
+        decisions: [{ ...decisions[0], extra: "dropped" }],
+      }),
+    )
     expect(resultOf(parseFrames(await resumed.text()))?.status).toBe("done")
     await (await handler(postRequest({ sessionId: "s1", stop: true }))).json()
 
@@ -1476,7 +1499,7 @@ describe("BUG-261105-2 第二步：authorizeSession 看得见这次带的审批�
         resume: paused.state,
         decisions: [
           { toolCallId: "c1", approved: false, by: "owner" },
-          { toolCallId: "c1", sessionId: "s1", approved: true, by: "owner" },
+          { toolCallId: "c1", approved: true, by: "owner" },
         ],
       }),
     )

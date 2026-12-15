@@ -399,7 +399,7 @@ describe("renderTranscript", () => {
     const { text, nextFromSeq } = page([
       U("hi there"),
       U("from cron", { actor: "host", trust: "system", provenance: { source: "cron" } }),
-      // 对应 @reinsjs/agent 导出的 SUBAGENT_TASK_SOURCE
+      // 老日志里已移除的 asTool 写的子代理任务来源
       U("do X", { actor: "model", trust: "model", provenance: { source: "subagent.task", ref: "p" } }),
       [
         "core.user_message",

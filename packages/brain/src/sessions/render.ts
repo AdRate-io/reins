@@ -65,7 +65,7 @@ function bodyOf(text: string, limit: number, seq: number, recallable = true): { 
   }
 }
 
-/** 用户消息行的发言者：user 原样，其余带来源（asTool 任务、分支回复等） */
+/** 用户消息行的发言者：user 原样，其余带来源（分支任务、分支回复、老日志里的 asTool 任务等） */
 function whoOf(row: Extract<TranscriptRow, { kind: "message" }>): string {
   if (row.actor === "user") return "user"
   return row.source !== undefined

@@ -13,11 +13,10 @@
  * 被改正（码丢掉、reason 退成 host），改正处记一条模型不可见的非终结 `core.error`——不静默，也不把受控暂停变成 error。
  *
  * 这里是口径的唯一一处（真源索引）：格式判定 `isPauseCode` 写入与读取共用；Socket 的暂停意见怎么变成一条中断
- * （`resolveSocketPause`）、中断怎么变成 `run_paused` 里的字段（`pauseDetailOf`），runLoop 与 TanStack 适配器调同一对函数；
- * 冒泡上来、没在等外部答复的子代理暂停怎么变成 `run_paused.subagents`（`pausedSubagentsOf`）只有 runLoop 用（TanStack 路径子代理暂停降级为 isError）。
+ * （`resolveSocketPause`）、中断怎么变成 `run_paused` 里的字段（`pauseDetailOf`），runLoop 与 TanStack 适配器调同一对函数。
  */
-import type { AwaitingCall, ErrorPayload, PausedSubagent } from "../events/core.js"
-import type { Interruption, SubagentInterruption, ToolCallEvent } from "./types.js"
+import type { ErrorPayload } from "../events/core.js"
+import type { Interruption } from "./types.js"
 
 /**
  * 原因码的格式：小写字母或数字开头，其后小写字母 / 数字 / `_` `.` `:` `-`，总长 1～64。
@@ -100,8 +99,7 @@ export function resolveSocketPause(pause: {
 
 /**
  * 一次暂停的中断列表 → 写进 `core.run_paused` 的原因码与说明：取 budget / host 那一条（一次暂停里至多一条）。
- * 审批 / 客户端工具 / 子代理的暂停没有这一条，返回空对象——父的 `code` / `note` 只表示父自己的原因。
- * 子代理自己的原因不上浮到这里：在等外部答复的子代理在 `awaiting`（按 `childSessionId` 查子会话），其余在 `subagents`（`pausedSubagentsOf`）
+ * 审批 / 客户端工具的暂停没有这一条，返回空对象
  */
 export function pauseDetailOf(interruptions: readonly Interruption[]): { code?: string; note?: string } {
   for (const i of interruptions) {
@@ -109,52 +107,4 @@ export function pauseDetailOf(interruptions: readonly Interruption[]): { code?: 
     return { ...(i.code !== undefined ? { code: i.code } : {}), note: i.note }
   }
   return {}
-}
-
-/**
- * 一条子代理中断的原因码与说明：先取子 run 自己那条 budget / host（同 `pauseDetailOf`），没有就逐层往嵌套的子代理里找第一条。
- * 都没有（子在等审批 / 客户端工具，或宿主工具给了空的中断列表）返回空对象。入参按运行时可能不合规对待：中断列表不是数组当空
- */
-export function subagentPauseDetailOf(sub: SubagentInterruption): { code?: string; note?: string } {
-  const list: readonly Interruption[] = Array.isArray(sub.interruptions) ? sub.interruptions : []
-  const own = pauseDetailOf(list)
-  if (own.code !== undefined || own.note !== undefined) return own
-  for (const i of list) {
-    if (i.kind !== "subagent") continue
-    const nested = subagentPauseDetailOf(i)
-    if (nested.code !== undefined || nested.note !== undefined) return nested
-  }
-  return {}
-}
-
-/**
- * 一次暂停的中断列表 → 写进 `core.run_paused.subagents` 的条目（2026-12-12，Staffcraft 建议 2）：本次冒泡上来、调用仍 pending、
- * 却**不在** `awaiting` 里的子代理中断（`awaitingOf` 只收在等外部答复的）。按 pending 顺序；没有返回空数组（调用方空时不写字段）。
- * `code` / `note` 只在合规时写（码过 `isPauseCode`、说明是字符串）；其余字段（childSessionId、reason）的合规由调用方过读侧同一道守卫
- * `isPausedSubagent`（run-marker.ts）——宿主工具自己拼的 `subagentPause` 可能带怪值，不能让 run_paused 读不出
- */
-export function pausedSubagentsOf(input: {
-  pending: readonly ToolCallEvent[]
-  interruptions: readonly Interruption[]
-  awaiting: readonly AwaitingCall[]
-}): PausedSubagent[] {
-  const awaited = new Set(input.awaiting.map((a) => a.toolCallId))
-  const out: PausedSubagent[] = []
-  for (const call of input.pending) {
-    const id = call.payload.toolCallId
-    if (awaited.has(id)) continue
-    const sub = input.interruptions.find(
-      (i): i is SubagentInterruption => i.kind === "subagent" && i.toolCallId === id,
-    )
-    if (sub === undefined) continue
-    const { code, note } = subagentPauseDetailOf(sub)
-    out.push({
-      toolCallId: id,
-      childSessionId: sub.childSessionId,
-      reason: sub.reason,
-      ...(isPauseCode(code) ? { code } : {}),
-      ...(typeof note === "string" ? { note } : {}),
-    })
-  }
-  return out
 }

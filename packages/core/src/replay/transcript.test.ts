@@ -245,7 +245,7 @@ describe("transcriptOf：消息身份", () => {
     expect(t.rows[2]).toMatchObject({ kind: "message", actor: "model", source: "subagent.task" })
   })
 
-  it("payload.meta（asTool 委派身份）不进抽取：带与不带逐字相同", () => {
+  it("payload.meta（老日志里 asTool 的委派身份）不进抽取：带与不带逐字相同", () => {
     const task = { actor: "model", trust: "model", provenance: { source: "subagent.task", ref: "parent" } }
     const plain = transcriptOf([user(1, "do X", task), text(2, "done")])
     const withMeta = transcriptOf([

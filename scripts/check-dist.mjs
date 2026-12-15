@@ -18,7 +18,7 @@ const packagesDir = new URL("packages/", root)
 
 /** 每个入口至少要有的导出名（抽样，不求全） */
 const EXPECTED = {
-  "@reinsjs/core": ["runLoop", "createCoreRegistry", "project", "readTimeline", "subagentPause", "markUntrusted"],
+  "@reinsjs/core": ["runLoop", "createCoreRegistry", "project", "readTimeline", "runStatusOf", "markUntrusted"],
   "@reinsjs/core/testing": ["ScriptedLowering", "callTool", "say"],
   "@reinsjs/brain": ["perception", "compact", "pins", "spill", "handoff", "memory", "approval", "budget", "skills", "inlineSkills"],
   "@reinsjs/brain/node": ["fsSkillSource"],
@@ -47,7 +47,7 @@ const EXPECTED = {
   "@reinsjs/adapter-tanstack-ai": ["reinsMiddleware", "reinsApprovalInterrupt"],
   "@reinsjs/tools-mcp": ["mcpTools", "httpTransport"],
   "@reinsjs/tools-mcp/node": ["stdioTransport"],
-  "@reinsjs/agent": ["createAgent", "asTool", "runLoop"],
+  "@reinsjs/agent": ["createAgent", "runLoop"],
 }
 
 /** 允许出现 `node:` 的入口：只有 /node 子路径 */
