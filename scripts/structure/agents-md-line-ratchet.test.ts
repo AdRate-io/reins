@@ -14,8 +14,11 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { describe, expect, it } from "vitest"
 
-/** 字符数上限（JS 字符串长度，中文一字计 1） */
-const AGENTS_MD_MAX_CHARS = 22_000
+/**
+ * 字符数上限（JS 字符串长度，中文一字计 1）。2026-12-16 Boss 决定 22000 → 23000：近期频繁撞线，先小幅放宽；
+ * 日常照旧克制，下次撞线时再评估是缩文档还是调上限
+ */
+const AGENTS_MD_MAX_CHARS = 23_000
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..")
 
 describe("AGENTS.md 体积棘轮", () => {
