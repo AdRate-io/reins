@@ -94,21 +94,22 @@ describe("子代理即工具（examples/team/subagent-tool.ts）", () => {
     expect(childLog.every((e) => e.sessionId === outcome.childSessionId)).toBe(true)
   })
 
-  it("① linked：父中止时子一起停 —— 子 paused(host)，工具以 isError 如实上报，父随后 paused(host)", async () => {
+  it("① linked + 断线（非停止的中止）：子一起停，父不落结果、调用留作 pending，恢复后自动再问一遍专家", async () => {
     const ac = new AbortController()
-    // 专家第一轮开始时，模拟宿主中止父 run
+    // 专家第一轮开始时，模拟断线中止父 run
     const expert = makeExpert({ onTurn: (turn) => turn === 0 && ac.abort() })
     const tool = expertTool({ name: "ask_expert", role: "expert", agent: expert.agent, description: "问专家", abort: "linked" })
-    const { events, result } = await drain(makeLead(tool), { signal: ac.signal })
+    const lead = makeLead(tool)
+    const first = await drain(lead, { signal: ac.signal })
+    // 没有"被中止了"之类的结果落进父日志：调用 pending
+    expect(first.events.some((e) => e.type === "core.tool_result")).toBe(false)
+    expect(first.result).toMatchObject({ status: "paused", reason: "host" })
 
-    const outcome = outcomeOf(events, "ask_expert")
-    expect(outcome.status).toBe("paused")
-    expect(outcome.detail).toMatch(/aborted by the host/)
-    expect((events.find((e) => e.type === "core.tool_result")?.payload as { isError: boolean }).isError).toBe(true)
-    // 子只跑了第一轮（工具调用），没来得及作答
-    expect(outcome.usage.requests).toBe(1)
-    expect(result.status).toBe("paused")
-    expect(result.status === "paused" && result.reason).toBe("host")
+    // 恢复：补跑这次调用，专家在新的子会话里重新作答
+    const second = await drain(lead, { sessionId: first.result.sessionId })
+    expect(second.result.status).toBe("done")
+    const outcome = outcomeOf(second.events, "ask_expert")
+    expect(outcome).toMatchObject({ status: "done", answer: "专家的答案" })
   })
 
   it("① linked + 父被用户停止：工具抛出停止原因，循环落停止口径的'做了一半'（不是故障口吻），父 paused(host, stopped)", async () => {

@@ -29,7 +29,7 @@ node examples/team/replay.ts examples/team/recordings/<父会话 id>.jsonl
 
 `execute` 就是 `agent.run({ input: task, principal, signal })` 跑到底再把结果交给父模型，五处标号与代码一一对应：
 
-1. **中止传递由使用者自决。** `abort: "linked"`（缺省）把父的 `ctx.signal` 传给子：父停子停，省钱；父被停止（`RunStop`）时工具抛出 `signal.reason`，循环按停止口径收尾（缺省 `risk: "low"` 落"做了一半"；提到 high 时落"结果未知"）——不写"被宿主中止"之类的故障口吻，免得盖过停止者的决定；停止时父拿不到子会话 id。`abort: "detached"` 不传：父中止时子做完为止——循环层保证正在执行的工具跑完、结果落进父日志，父才 `paused(host)`。示例里"问分析师"是问答，用 linked；"交给文案"是接力，用 detached。联停与否是编排语义的一部分，不是库该替你定的。
+1. **中止传递由使用者自决。** `abort: "linked"`（缺省）把父的 `ctx.signal` 传给子：父停子停，省钱；父被中止时工具抛出 `signal.reason`，交给循环按库的口径收尾、不自己写"被中止了"：用户停止落停止口径（缺省 `risk: "low"` 落"做了一半"，提到 high 时落"结果未知"），不说故障，免得盖过停止者的决定；断线、丢租约这类意外不落结果、调用留作 pending，恢复后自动再问一遍专家（断线前的进度作废）。被中止时父拿不到子会话 id。`abort: "detached"` 不传：父中止时子做完为止——循环层保证正在执行的工具跑完、结果落进父日志，父才 `paused(host)`。示例里"问分析师"是问答，用 linked；"交给文案"是接力，用 detached。联停与否是编排语义的一部分，不是库该替你定的。
 2. **身份传递。** `principal` 原样下传。子会话的鉴权、以及记忆前缀 `(ctx) => /roles/analyst/users/${ctx.principal.id}` 才对得上——三个角色共用一张记忆表，靠前缀隔离；要按角色分表，`pgStores(client, { memoryTable })` 各建一套（P2）。
 3. **时间线关联。** 子会话的 `sessionId` 写进父 `tool_result` 的 JSON（模型可见）。`replay.ts` 只凭父录像就能顺着它找到子录像；eval 同理。
 4. **用量。** 子 run 的 `budget_usage` 记在子会话里，父的 budget 模块看不见。这里把子用量（请求数、token、工具次数）汇总写进父结果给模型看；要总账的宿主在宿主层汇总（各会话的 `budget_usage` 都在日志里）。

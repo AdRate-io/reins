@@ -11,7 +11,6 @@ import {
   createAgent,
   defineTool,
   type Event,
-  isStopReason,
   memoryStore,
   type RunResult,
   RunStop,
@@ -38,8 +37,8 @@ function expertTool(expert: Agent, name: string, description: string): Tool {
         if (step.value.type === "core.model_text") answer = (step.value.payload as { text: string }).text
         step = await run.next()
       }
-      const reason: unknown = ctx.signal?.reason
-      if (step.value.status === "paused" && isStopReason(reason)) throw reason // recorded as stopped, not as a failure
+      // aborted: let the loop record it (a stop as stopped, a dropped connection as a call to replay)
+      if (step.value.status === "paused") ctx.signal?.throwIfAborted()
       const outcome = { childSessionId: step.value.sessionId, status: step.value.status, answer }
       return {
         content: [{ type: "text", text: JSON.stringify(outcome) }],
@@ -109,6 +108,41 @@ describe("README 配方：离线脚本里的同步专家", () => {
     const payload = resultOf(events)
     expect(payload.isError).toBe(true)
     expect(JSON.parse(textOf(payload))).toMatchObject({ status: "paused" })
+  })
+
+  it("断线（非停止的中止）：父不落结果、调用留作 pending，恢复后补跑、专家重新作答", async () => {
+    const ac = new AbortController()
+    const lookup = defineTool<Record<string, never>>({
+      name: "lookup",
+      description: "",
+      inputSchema: {},
+      risk: "low",
+      execute: () => "data",
+    })
+    const expert = agentOf(
+      (turn) => {
+        if (turn === 0) {
+          ac.abort(new Error("connection lost"))
+          return { drafts: [callTool("k1", "lookup", {})] }
+        }
+        return { drafts: [say("Sell J-201 first.")] }
+      },
+      [lookup],
+    )
+    const lead = agentOf(
+      [{ drafts: [callTool("p1", "ask_analyst", { task: "Which SKU?" })] }, { drafts: [say("Done.")] }],
+      [expertTool(expert, "ask_analyst", "Ask the inventory analyst.")],
+    )
+    const first = await drain(lead, { input: "go", signal: ac.signal })
+    expect(first.result).toMatchObject({ status: "paused", reason: "host" })
+    expect(first.events.some((e) => e.type === "core.tool_result")).toBe(false)
+
+    const second = await drain(lead, { sessionId: first.result.sessionId })
+    expect(second.result.status).toBe("done")
+    expect(JSON.parse(textOf(resultOf(second.events)))).toMatchObject({
+      status: "done",
+      answer: "Sell J-201 first.",
+    })
   })
 
   it("父被用户停止：专家随之停下，父的这次调用落停止口径的'做了一半'", async () => {

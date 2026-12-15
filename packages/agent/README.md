@@ -49,7 +49,7 @@ For a one-off offline script that just needs to ask an expert and wait, wrap the
 
 <!-- recipe: packages/agent/src/subagent-tool.recipe.test.ts -->
 ```ts
-import { type Agent, createAgent, defineTool, isStopReason, type Tool } from "@reinsjs/agent"
+import { type Agent, createAgent, defineTool, type Tool } from "@reinsjs/agent"
 
 function expertTool(expert: Agent, name: string, description: string): Tool {
   return defineTool<{ task: string }>({
@@ -69,8 +69,8 @@ function expertTool(expert: Agent, name: string, description: string): Tool {
         if (step.value.type === "core.model_text") answer = (step.value.payload as { text: string }).text
         step = await run.next()
       }
-      const reason: unknown = ctx.signal?.reason
-      if (step.value.status === "paused" && isStopReason(reason)) throw reason // recorded as stopped, not as a failure
+      // aborted: let the loop record it (a stop as stopped, a dropped connection as a call to replay)
+      if (step.value.status === "paused") ctx.signal?.throwIfAborted()
       const outcome = { childSessionId: step.value.sessionId, status: step.value.status, answer }
       return {
         content: [{ type: "text", text: JSON.stringify(outcome) }],
@@ -86,7 +86,7 @@ const lead = createAgent({
 })
 ```
 
-The child session id is in the result (except when the run is stopped: the call then lands as stopped), so you can find the expert's session later. This wrapper has three limits; use `branches()` when any of them matters:
+The child session id is in the result, so you can find the expert's session later. When the parent is aborted mid-call the wrapper hands the abort back to the loop instead of writing a result: a stop is recorded as stopped (not as a failure), and a dropped connection or lost lease leaves the call pending, so resuming asks the expert again from scratch. This wrapper has three limits; use `branches()` when any of them matters:
 
 - the parent run waits on the call until the expert finishes;
 - the user cannot talk to the parent meanwhile — `pullInput` is only consulted before a model call, so the only way in is to stop the run;

@@ -10,9 +10,10 @@
  *
  * 手写要做对的五件事，逐条标号：
  *
- *   ① 中止传递由使用者自决：`abort: "linked"`（缺省，父停子停，省钱）把 ctx.signal 传给子 run；父被停止（RunStop）时
- *      抛出 `signal.reason`，交给循环按停止口径收尾（`risk: "low"` 可重放时落"做了一半"，提到 high 时先记 started、落"结果未知"；
- *      都不说"故障"，免得盖过停止者的决定）。非停止的中止（断线、丢租约）照旧以 isError 说明交给父模型。
+ *   ① 中止传递由使用者自决：`abort: "linked"`（缺省，父停子停，省钱）把 ctx.signal 传给子 run；父被中止时
+ *      抛出 `signal.reason`，交给循环按库的口径收尾，不自己写"被中止了"：用户停止落"做了一半"（`risk: "low"`；提到 high
+ *      时先记 started、落"结果未知"），不说"故障"，免得盖过停止者的决定；断线、丢租约这类意外不落结果、调用留作 pending，
+ *      恢复后自动再问一遍专家（只读专家可重放；断线前子会话里的进度作废，多花一次专家调用）。
  *      `abort: "detached"`（接力语义，如"分析做完必须交给文案写完"）不传，父中止时子做完为止 ——
  *      循环层保证正在执行的工具会跑完、结果落进父日志，父才 paused(host)。
  *   ② 身份传递：principal 原样下传，子会话的鉴权、记忆前缀（`namespace: (ctx) => .../users/${ctx.principal.id}`）才对得上。
@@ -30,7 +31,6 @@ import {
   type Agent,
   type BudgetUsagePayload,
   defineTool,
-  isStopReason,
   type RunResult,
   type Tool,
   type ToolResult,
@@ -147,10 +147,10 @@ export function expertTool(opts: ExpertToolOptions): Tool {
         }
       }
 
-      // ① 父被停止（RunStop）：抛出停止原因，循环按停止口径落"做了一半"——不写"被宿主中止"之类的故障口吻。
-      // 子会话里的进度留在子会话（它已按停止收尾），父模型拿不到 childSessionId，需要接着做的请改用 branches()
-      const stopReason: unknown = ctx.signal?.reason
-      if (result.status === "paused" && abort === "linked" && isStopReason(stopReason)) throw stopReason
+      // ① 父被中止（linked 时子随之暂停）：抛出中止原因交给循环收尾，不自己写"被中止了"——
+      // 用户停止落停止口径（不说故障），断线 / 丢租约留作 pending、恢复后补跑。
+      // 子会话里的进度留在子会话，父模型拿不到 childSessionId，需要接着做的请改用 branches()
+      if (result.status === "paused" && abort === "linked") ctx.signal?.throwIfAborted()
 
       // ③ childSessionId 一定在结果里，无论成败
       const outcome: ExpertOutcome = { role: opts.role, childSessionId: result.sessionId, status: result.status, usage }
@@ -172,7 +172,7 @@ export function expertTool(opts: ExpertToolOptions): Tool {
               ? `expert stopped: a tool call needs human approval (${result.interruptions.length} pending). It was not resumed. Decide: retry with a narrower task, or report this to the user.`
               : result.reason === "budget"
                 ? "expert stopped: budget exhausted before finishing. Its partial work is in its session; narrow the task or report."
-                : "expert stopped: the run was aborted by the host."
+                : "expert stopped before finishing: its run was paused on its side. Its partial work is in its session; narrow the task or report."
           break
         case "error":
           isError = true
