@@ -94,3 +94,16 @@ describe("isContentPart：图片 mime 白名单（全库审查 2026-11-25 #9）"
     expect(normalizeToolOutput(bad)).toEqual({ content: [{ type: "text", text: JSON.stringify(bad) }] })
   })
 })
+
+describe("isContentPart：文本片段的 trust（可信通道 §3.1）", () => {
+  it("缺省或四档之一合规；非法值不合规（输入草稿拒写、工具输出整体转 JSON 文本）", () => {
+    expect(isContentPart({ type: "text", text: "a" })).toBe(true)
+    for (const trust of ["principal", "system", "model", "untrusted"])
+      expect(isContentPart({ type: "text", text: "a", trust })).toBe(true)
+    expect(isContentPart({ type: "text", text: "a", trust: "root" })).toBe(false)
+    expect(isContentPart({ type: "text", text: "a", trust: null })).toBe(false)
+    expect(normalizeToolOutput([{ type: "text", text: "a", trust: "toString" }]).content).toEqual([
+      { type: "text", text: '[{"type":"text","text":"a","trust":"toString"}]' },
+    ])
+  })
+})

@@ -198,16 +198,44 @@ export function draftShellProblem(r: Record<string, unknown>): { field: string; 
 const identity: Upcaster = (payload) => payload
 
 /**
+ * v2 → v3（可信通道 §3.2）：剥掉每个文本片段上名叫 `trust` 的字段。v3 起文本片段的 `trust` 是片段信任（读侧当真）；
+ * v2 及以前 `isContentPart` 允许片段带多余字段并原样保留，工具把外部 JSON 展开成片段时旧日志里可能已有同名字段，
+ * 不剥就会被新规则当成真的片段信任（外部内容自报 system）。载荷形状不对的原样返回（注册表不校验载荷）
+ */
+const stripPartTrust: Upcaster = (payload) => {
+  const content = (payload as { content?: unknown } | null)?.content
+  if (!Array.isArray(content)) return payload
+  const parts = content.map((p: unknown) => {
+    if (
+      typeof p !== "object" ||
+      p === null ||
+      (p as { type?: unknown }).type !== "text" ||
+      !Object.hasOwn(p, "trust")
+    )
+      return p
+    const { trust: _trust, ...rest } = p as Record<string, unknown>
+    return rest
+  })
+  return { ...(payload as object), content: parts }
+}
+
+/**
  * 当前版本不是 v1 的内置事件。升版本时在此加 upcasters，并在 core.ts 改载荷类型。
  *
  * - core.user_message / core.tool_result v2（2026-11-24 媒体引用方案）：内容片段多了图片引用形态
  *   `{ type: "image", mime, blobId }`。v1 → v2 恒等；**一律**按 v2 写、不按载荷选版本——
  *   注册表读时把 schemaVersion 改写成当前版本，按载荷选会让同一事件实时下发是 v1、补发读回是 v2。
  *   代价：写过 v2 的会话不能交给 ≤ core 0.15 的实例读（future_version 拒读，fail-closed），全实例须同时升级
+ * - 同两种 v3（2026-12-15 可信通道）：文本片段可带片段信任 `trust`。v2 → v3 **不是恒等**，剥掉旧片段上的同名字段（`stripPartTrust`）。
+ *   代价同上：写过 v3 的会话旧实例拒读，新旧实例不能混跑同一存储
  */
 const UPGRADED: Readonly<Record<string, EventSchema>> = {
-  "core.user_message": { type: "core.user_message", version: 2, upcasters: { 1: identity } },
-  "core.tool_result": { type: "core.tool_result", version: 2, upcasters: { 1: identity } },
+  "core.user_message": {
+    type: "core.user_message",
+    version: 3,
+    upcasters: { 1: identity, 2: stripPartTrust },
+  },
+  "core.tool_result": { type: "core.tool_result", version: 3, upcasters: { 1: identity, 2: stripPartTrust } },
 }
 
 /** 内置事件的 schema 表：缺省 v1，升过版本的见 UPGRADED */

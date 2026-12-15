@@ -66,6 +66,12 @@ export type ContentPart = TextPart | ImagePart | VideoPart | AudioPart | ToolRef
 export interface TextPart {
   type: "text"
   text: string
+  /**
+   * 这段话的信任（可信通道 §3.1）：只写比事件更可信的段，缺省继承事件 trust（读侧 `partTrustOf`）。
+   * 落盘时由 `createEvent` 整理成"事件 trust 是最低一档、标高的段显式写"（`normalizeTrust`）；
+   * 工具输出里的段在边界按工具资格截断（`capTrust`），工具自报不出比资格高的信任。经 HTTP 进来的片段由 server 重建、带不进来
+   */
+  trust?: Trust
 }
 
 /**

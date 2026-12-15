@@ -20,6 +20,7 @@
 import type { Event, Trust } from "../events/base.js"
 import type { CoreEvent } from "../events/core.js"
 import { createCoreEvent } from "../events/create.js"
+import { weakerTrust } from "../events/trust.js"
 import { estimateBudgetOf, estimateTotal } from "./estimate.js"
 import { isCompaction, isPinNote, supersededIds } from "./fold.js"
 import {
@@ -127,16 +128,14 @@ export const defaultThresholdSummary: ThresholdSummarizer = (removed, ctx) => {
 }
 
 /** 信任由弱到强。兜底摘要的 trust 取 system 与被并入旧摘要里最弱的一档 */
-const TRUST_STRENGTH: Readonly<Record<Trust, number>> = { untrusted: 0, model: 1, principal: 2, system: 3 }
-
 /**
  * 兜底摘要的 trust：旧摘要原文会被并入（缺省摘要逐字带入，自定义摘要函数也拿得到），所以取 system 与它们里最弱的一档。
  * compact 模块的摘要是模型写的（actor model、trust model），并入后整条按 model 落——框架的事实陈述随之降一档，
- * 方向是 fail-closed；只并入框架自己的兜底摘要时仍是 system。拆成"框架事实 / 被并入原文"两条留给可信通道的设计（OPT-261214-2）。
+ * 方向是 fail-closed；只并入框架自己的兜底摘要时仍是 system。compaction 不拆片段信任（可信通道方案 §2：compaction 长相不变）。
  */
 function thresholdTrustOf(priorCompactions: readonly Event[]): Trust {
   let trust: Trust = "system"
-  for (const c of priorCompactions) if (TRUST_STRENGTH[c.trust] < TRUST_STRENGTH[trust]) trust = c.trust
+  for (const c of priorCompactions) trust = weakerTrust(trust, c.trust)
   return trust
 }
 

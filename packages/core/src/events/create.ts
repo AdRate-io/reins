@@ -6,6 +6,7 @@ import { type Actor, DEFAULT_TRUST, type Event, type EventBase, type Provenance,
 import type { CoreEventOf, CoreEventPayloads, CoreEventType } from "./core.js"
 import { uuidv7 } from "./id.js"
 import type { EventSchemaRegistry } from "./registry.js"
+import { normalizeTrust } from "./trust.js"
 
 /**
  * 事件草稿：还没进日志的事件，缺 id / seq / at / sessionId / schemaVersion。
@@ -57,7 +58,27 @@ export function createEvent<T extends string, P>(
   if (input.parentId !== undefined) base.parentId = input.parentId
   if (input.provenance !== undefined) base.provenance = input.provenance
   if (input.replay !== undefined) base.replay = input.replay
-  return { ...base, type: input.type, payload: input.payload }
+  const payload = settledPayload(input.type, base, input.payload)
+  return { ...base, type: input.type, payload }
+}
+
+/** 带内容片段、落盘前要整理成片段信任落盘形状的两种事件 */
+const CONTENT_TYPES: ReadonlySet<string> = new Set(["core.user_message", "core.tool_result"])
+
+/**
+ * user_message / tool_result 的内容整理成落盘形状（可信通道 §3.1）：事件 trust 取写入方 trust 与各文本段里最低的一档，
+ * 标高的段显式写 `trust`。只整理、不截断（`normalizeTrust`），已标高的片段不被压回；会改写 `base.trust`。
+ * 载荷形状不对（没有 content 数组）的原样返回——形状校验是写入方的事
+ */
+function settledPayload<P>(type: string, base: EventBase, payload: P): P {
+  if (!CONTENT_TYPES.has(type)) return payload
+  const content = (payload as { content?: unknown } | null)?.content
+  if (!Array.isArray(content)) return payload
+  const settled = normalizeTrust(base.trust, content)
+  base.trust = settled.trust
+  // 片段都没变就原样返回同一个载荷（调用方可能按引用比对）
+  if (settled.parts.every((p, i) => p === content[i])) return payload
+  return { ...payload, content: settled.parts }
 }
 
 /** 内置事件的强类型版本：type 与 payload 联动校验。 */

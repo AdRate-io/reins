@@ -209,7 +209,7 @@ describe("runLoop：换回", () => {
     ])
     const stored = (await all(log, "s1")).find((e) => e.type === "core.user_message")
     expect(stored?.type === "core.user_message" && stored.payload.content[1]).toEqual(ref(id))
-    expect(stored?.schemaVersion).toBe(2)
+    expect(stored?.schemaVersion).toBe(3)
   })
 
   it("Socket 看到的 ctx.events 仍是引用（换回只给 toRequest）", async () => {
@@ -696,7 +696,7 @@ describe("hydrateImageRefs", () => {
 })
 
 describe("版本", () => {
-  it("新写的 user_message / tool_result 是 v2，实时与读回一致", async () => {
+  it("新写的 user_message / tool_result 是当前版本（v3），实时与读回一致", async () => {
     const log = new InMemoryEventLog()
     const look: Tool = defineTool({
       name: "look",
@@ -710,10 +710,10 @@ describe("版本", () => {
       runLoop(base(log, new ScriptedLowering(turns), { tools: [look], input: "hi" })),
     )
     const live = events.filter((e) => e.type === "core.user_message" || e.type === "core.tool_result")
-    expect(live.map((e) => e.schemaVersion)).toEqual([2, 2])
+    expect(live.map((e) => e.schemaVersion)).toEqual([3, 3])
     const stored = (await all(log, "s1")).filter(
       (e) => e.type === "core.user_message" || e.type === "core.tool_result",
     )
-    expect(stored.map((e) => e.schemaVersion)).toEqual([2, 2])
+    expect(stored.map((e) => e.schemaVersion)).toEqual([3, 3])
   })
 })

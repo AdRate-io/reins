@@ -86,7 +86,7 @@ describe("白名单：图片引用形态", () => {
       | CoreEventOf<"core.user_message">
       | undefined
     expect(msg?.payload.content).toEqual([{ type: "text", text: "看" }, ref(id)])
-    expect(msg?.schemaVersion).toBe(2)
+    expect(msg?.schemaVersion).toBe(3)
     const seen = lowering.requests[0]?.events.find((e) => e.type === "core.user_message") as
       | CoreEventOf<"core.user_message">
       | undefined

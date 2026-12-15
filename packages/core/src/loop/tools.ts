@@ -2,6 +2,7 @@
  * 工具相关的纯函数：给模型看的声明、执行结果归一化。与循环解耦，便于适配器（TanStack / pi）复用。
  */
 import type { ContentPart, Trust } from "../events/base.js"
+import { isTrust } from "../events/trust.js"
 import type { ToolSpec } from "../lowering/types.js"
 import { isImageRef } from "./media-refs.js"
 import type { Tool, ToolResult } from "./types.js"
@@ -67,7 +68,7 @@ export function isSupportedImageMime(mime: unknown): boolean {
 /**
  * 内容片段的形状校验，全包唯一一份（真源索引）：工具返回值归一（本文件）与 runLoop 输入草稿 / 片段数组（run-loop.ts）都调它。
  * 坏片段一旦进日志，之后每次读到它都会崩（会话报废），所以在写之前拦。
- * 规则：text 有 `text`；image 是内联（`mime` 与 `data`）或引用（`isImageRef`：blobId 非空且 ≤ 128 字符），`data` 与 `blobId`
+ * 规则：text 有 `text`，`trust` 缺省或是四档之一（可信通道：非法值拒写，不静默当没写）；image 是内联（`mime` 与 `data`）或引用（`isImageRef`：blobId 非空且 ≤ 128 字符），`data` 与 `blobId`
  * 恰好一个，两种形态的 mime 都必须在白名单里（`isSupportedImageMime`）；video / audio 的 mime 以 "video/" / "audio/" 开头、
  * `durationSec` 缺省或为有限正数；tool_reference 有名字、描述与对象形 inputSchema。
  * 宿主经 HTTP 送来的用户消息另有白名单（server `rebuildContentParts`，两份实现靠跨包用例锁同口径），不含引用段
@@ -77,7 +78,7 @@ export function isContentPart(x: unknown): x is ContentPart {
   const p = x as Record<string, unknown>
   switch (p.type) {
     case "text":
-      return typeof p.text === "string"
+      return typeof p.text === "string" && (p.trust === undefined || isTrust(p.trust))
     case "image":
       // mime 白名单 fail-closed：厂商不收的类型进了日志，之后每轮整段回放都 400、会话卡死。引用形态另要 isImageRef 的形状——
       // 它只查 image/ 前缀（降级层靠它认出日志里已有的旧引用，不能跟着收紧），白名单在这里叠加
