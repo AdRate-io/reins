@@ -143,7 +143,7 @@ const EXPECTED = {
     `<untrusted-${sfx("e7")} source="fork.reply">\n${BRANCH_WORDS}\n</untrusted-${sfx("e7")}>`,
     `<system_note>\n${TRUNCATED}\n</system_note>`,
   ],
-  pin: `<system_note kind="pin">\n<relayed-${sfx("e8")} source="pins">\nReply in French.\n</relayed-${sfx("e8")}>\n</system_note>`,
+  pin: `<system_note kind="pin">\n<relayed-${sfx("e8")} source="you">\nReply in French.\n</relayed-${sfx("e8")}>\n</system_note>`,
   index: `<system_note kind="pin">\n<untrusted-${sfx("e9")} source="pins">\n/memories/a.md — notes\n</untrusted-${sfx("e9")}>\n</system_note>`,
   task: [
     `<system_note>\n${TASK_OPENING}\n</system_note>`,

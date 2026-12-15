@@ -177,7 +177,7 @@ describe("eventsToIr", () => {
     expect(modelNote).toMatchObject({
       kind: "system_note",
       systemTrusted: false,
-      text: `<relayed-${s5} source="model">\nmy pin\n</relayed-${s5}>`,
+      text: `<relayed-${s5} source="you">\nmy pin\n</relayed-${s5}>`,
     })
 
     const plain = eventsToIr({ target, events, trustMarkers: false })

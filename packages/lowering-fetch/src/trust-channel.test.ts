@@ -170,7 +170,7 @@ const sfx = (id: string) => frameSuffixOf({ id })
 const EXPECTED = [
   "[Summary of earlier conversation]\nEarlier we discussed Q3.",
   "go",
-  `<system_note kind="pin">\n<relayed-${sfx("ev-pin")} source="model">\nKeep replies short.\n</relayed-${sfx("ev-pin")}>\n</system_note>`,
+  `<system_note kind="pin">\n<relayed-${sfx("ev-pin")} source="you">\nKeep replies short.\n</relayed-${sfx("ev-pin")}>\n</system_note>`,
   `<system_note kind="pin">\n<untrusted-${sfx("ev-index")} source="memory.index">\n- /memories/q3.md: Q3 numbers\n</untrusted-${sfx("ev-index")}>\n</system_note>`,
   "Stopped by the user before this call finished.",
   [
@@ -360,7 +360,7 @@ describe("可信通道：说明的角色只给 system 信任", () => {
       // system 角色里是裸文本（system 信任的内层不加框）；model 的进 relayed 框再套 <system_note kind>
       expect(seen).toContain("[system] Context 40% used.")
       expect(seen.join("\n")).toContain(
-        `<system_note kind="pin">\n<relayed-${sfx("n-model")} source="model">\nKeep replies short.\n</relayed-${sfx("n-model")}>\n</system_note>`,
+        `<system_note kind="pin">\n<relayed-${sfx("n-model")} source="you">\nKeep replies short.\n</relayed-${sfx("n-model")}>\n</system_note>`,
       )
     })
   }

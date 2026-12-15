@@ -1337,19 +1337,21 @@ function showCell(m, cell, rows) {
       console.log(JSON.stringify(printable(body), null, 2))
     })
   }
-  const base = rows.find((r) => r.arm === "base")
-  const fresh = rows.find((r) => r.arm === "new")
+  // 比 --arms 列出的前两臂（缺省 base / new；核对实现与变体臂等价时如 `--arms base@you,new`）
+  const [base, fresh] = rows
   if (!base || !fresh) return
   const k = Math.min(base.bodies.length, fresh.bodies.length)
   for (let i = 0; i < k; i++) {
     const diff = lineDiff(flatten(base.bodies[i]), flatten(fresh.bodies[i]))
     console.log(
-      `\n---- ${m} ${cell} 第 ${i + 1} 次请求 两臂差异（- base / + new，扁平文本）：${diff.length} 行 ----`,
+      `\n---- ${m} ${cell} 第 ${i + 1} 次请求 两臂差异（- ${base.arm} / + ${fresh.arm}，扁平文本）：${diff.length} 行 ----`,
     )
     console.log(diff.join("\n") || "（无差异）")
   }
   if (base.bodies.length !== fresh.bodies.length)
-    console.log(`!! 两臂真模型请求数不同：base ${base.bodies.length}，new ${fresh.bodies.length}`)
+    console.log(
+      `!! 两臂真模型请求数不同：${base.arm} ${base.bodies.length}，${fresh.arm} ${fresh.bodies.length}`,
+    )
 }
 
 // ---- 干跑：量请求体、估花费 ----

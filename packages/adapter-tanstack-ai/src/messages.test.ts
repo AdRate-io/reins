@@ -234,7 +234,7 @@ describe("toModelMessages", () => {
     const { messages, landings } = toModelMessages([hostPin, modelPin, indexNote], { model: MODEL })
     expect(messages.map((m) => m.content)).toEqual([
       '<system_note kind="pin">\n预算上限 100\n</system_note>',
-      `<system_note kind="pin">\n${framed("relayed", modelPin, "model", "先查库存")}\n</system_note>`,
+      `<system_note kind="pin">\n${framed("relayed", modelPin, "you", "先查库存")}\n</system_note>`,
       `<system_note kind="host">\n${framed(
         "untrusted",
         indexNote,

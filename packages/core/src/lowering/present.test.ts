@@ -47,6 +47,27 @@ describe("框的后缀与来源（lowering/present.ts）", () => {
     expect(frameSourceOf(ev({ actor: "model" }))).toBe("model")
   })
 
+  it("来源：模型自己写的 pin 与交接内容标 you，别人写的照旧标来源", () => {
+    const note = (actor: Event["actor"], kind: string, source: string) =>
+      ev({ type: "core.system_note", actor, payload: { kind, text: "x" }, provenance: { source } })
+    const msg = (actor: Event["actor"], source: string) => ev({ actor, provenance: { source } })
+    // 模型钉的 pin、交接带过去的模型 pin、模型写的交接摘要、模型自拟的触发消息
+    expect(frameSourceOf(note("model", "pin", "pins"))).toBe("you")
+    expect(frameSourceOf(note("model", "pin", "handoff"))).toBe("you")
+    expect(frameSourceOf(note("model", "host", "handoff"))).toBe("you")
+    expect(frameSourceOf(msg("model", "handoff"))).toBe("you")
+    // 宿主钉的 pin（含记忆索引）、交接带过去的宿主 pin、宿主指定 by 的交接摘要、复用的分支回报
+    expect(frameSourceOf(note("system", "pin", "pins"))).toBe("pins")
+    expect(frameSourceOf(note("system", "pin", "handoff"))).toBe("handoff")
+    expect(frameSourceOf(note("host", "host", "handoff"))).toBe("handoff")
+    expect(frameSourceOf(msg("host", "handoff"))).toBe("handoff")
+    // 主会话的模型写给分支的任务与追加消息不是"你"写的
+    expect(frameSourceOf(msg("model", "fork.task"))).toBe("fork.task")
+    expect(frameSourceOf(msg("model", "fork.message"))).toBe("fork.message")
+    // 模型写的其它说明不受影响（只认 pin 类与交接来源）
+    expect(frameSourceOf(note("model", "host", "other"))).toBe("other")
+  })
+
   it("systemNoteFrame：带 kind 与不带 kind 两种", () => {
     expect(systemNoteFrame("pin", "x")).toBe('<system_note kind="pin">\nx\n</system_note>')
     expect(systemNoteFrame(undefined, "x")).toBe("<system_note>\nx\n</system_note>")

@@ -22,6 +22,8 @@
  */
 import type { ContentPart, Event, ToolReferencePart, Trust } from "../events/base.js"
 import { partTrustOf } from "../events/trust.js"
+import { HANDOFF_PROVENANCE_SOURCE } from "../loop/handoff.js"
+import { isPinNote } from "../projection/fold.js"
 
 /** 转义过本框闭合时的落点说明（有损矩阵 `note`），各降级包共用这一句 */
 export const FRAME_ESCAPED_NOTE = "a closing tag of the content's own frame was found inside it and escaped"
@@ -88,12 +90,27 @@ export function frameSuffixOf(e: { id: string }): string {
   return (h >>> 0).toString(16).padStart(8, "0")
 }
 
-/** 框上的来源标签：tool_result 是 `tool:<name>`，其余取 provenance.source，再退到 actor */
+/**
+ * 模型自己写、以别人的话送回给它的内容，框上标 `you`：模型钉的 pin（含交接带过去的）、交接摘要与模型自拟的触发消息。
+ * 原来标来源模块名（`pins` / `handoff`），说不出是谁写的，DeepSeek 常把自己钉的 pin 认成宿主的、不敢用 `replaces` 替换
+ * （跑数见 core 盘点「维护警示」）。
+ *
+ * 判据只用 core 概念（pin 类说明、`HANDOFF_PROVENANCE_SOURCE`），且必须 actor 是 model：宿主钉的 pin、宿主指定 `by` 的交接摘要
+ * 照旧标来源。`fork.task` / `fork.message` 是主会话的模型写给分支的，不是"你"写的，照旧。
+ * 已知残余：分支自己做 handoff 且触发消息复用了 `fork.task` / `fork.message` 时，复制品 actor model、来源 handoff，会被标 you；
+ * 复制品带着 system 信任的开场白（"Message from your main session…"），模型在同一处看得到真实出处，不为它改落盘形状
+ */
+function isOwnRelayed(e: Event): boolean {
+  return e.actor === "model" && (isPinNote(e) || e.provenance?.source === HANDOFF_PROVENANCE_SOURCE)
+}
+
+/** 框上的来源标签：tool_result 是 `tool:<name>`；模型自己写的（`isOwnRelayed`）是 `you`；其余取 provenance.source，再退到 actor */
 export function frameSourceOf(e: Event): string {
   if (e.type === "core.tool_result") {
     const name = (e.payload as { name?: unknown } | null)?.name
     if (typeof name === "string" && name !== "") return `tool:${name}`
   }
+  if (isOwnRelayed(e)) return "you"
   if (e.provenance?.source) return e.provenance.source
   return e.actor
 }
