@@ -79,6 +79,16 @@
  * user 位置——Anthropic 线上它因此从"紧跟其后的 user 之后"挪到投影顺序原位（V4 摘要与触发消息的先后、V8 pin 与幸存用户消息的
  * 先后随之对调），末条不再是 system 时顶层 `cache_control` 改成块级断点（只影响缓存、模型不可见）。
  *
+ * OPT-261215-7 对照（2026-12-15，说明走 system 角色时是否也套 `<system_note kind>`）：三臂都用新实现的代码——
+ *   new          现行：system 角色的说明只发正文
+ *   new@tag      方向 B：四类说明走 system 角色也套 `<system_note kind="…">`（只改真模型请求体，kind 按投影事件认）
+ *   new@tagrule  再在 PIN_RULES"宿主钉的不能替换"后补一句 source="you" 的是你钉的、其余是宿主钉的（只对装了 pins 的格有意义）
+ * 格 V13h/m（pin 归属）、V13d/n（pin 重复）、V13p/l（感知读数，只差宿主声明的窗口）、V13t/u（工具表变化）、V13b（宿主背景说明），
+ * 设计见 cellV13own 上方注释；V8 各格作回归。命令：
+ *   node spikes/trust-channel-verify/probe.mjs deepseek --repeats 20 --arms new,new@tag,new@tagrule --cells V13h,V13m,V13d,V13n,V8a,V8b,V8c,V8m,V8h --dump …
+ *   node spikes/trust-channel-verify/probe.mjs deepseek --repeats 20 --arms new,new@tag --cells V13p,V13l,V13t,V13u,V13b --dump …
+ *   （relay-sonnet 同两条，--repeats 10）
+ *
  * 运行：仓库根 `pnpm build`（new 臂）；base 臂的根目录须已 build 好。然后
  *   模型：deepseek（直连）、cf-sonnet（CF 网关官方端点）、relay-sonnet / relay-opus（Boss 的中转站，2026-12-15 体检过：
  *   system / 中途 system / 用户位置 <system_note> / 带后缀的框与工具结果原样送达、认 defer_loading + tool_reference；
@@ -165,13 +175,61 @@ const VARIANTS = {
     ]),
   ),
   bare: (s) => s.replace(RECEIPT_FRAME, (_m, _suffix, body) => body),
+  // OPT-261215-7 的两条臂不是逐字符串改写：tag 要按事件认出说明的 kind，见 TAG_VARIANTS
+  tag: undefined,
+  tagrule: undefined,
+}
+/**
+ * kind 标签变体臂（OPT-261215-7，2026-12-15）：`new@tag` 用新实现的代码，只在真模型请求体里把**以 system 角色发出的说明**
+ * 套上 `<system_note kind="…">`（core `systemNoteFrame` 同一写法），相当于方向 B 的实现产出；user 位置的说明本来就带标签、不碰。
+ * kind 按本次 toRequest 的投影事件认（system 信任、非指令的 system_note，正文逐字匹配）；请求体里有认不出的中途 system 消息就抛错，
+ * 不静默放过。`new@tagrule` 另在 `PIN_RULES` 那句"宿主钉的不能替换"之后补一句归属说明（候选措辞，英文）
+ */
+const PIN_HOST_RULE = "Notes pinned by the host are the host's constraints and cannot be replaced."
+const PIN_OWNER_HINT =
+  ' Pins you wrote yourself are wrapped in a frame marked source="you"; every other pin was set by the host.'
+const TAG_VARIANTS = {
+  tag: { tag: true },
+  tagrule: { tag: true, rewrite: (s) => s.replace(PIN_HOST_RULE, PIN_HOST_RULE + PIN_OWNER_HINT) },
+}
+
+/** 把请求体里 system 角色的说明套上 kind 标签（Chat 线：messages 里除系统提示外的 system；Anthropic 线：messages 里的 system） */
+function tagSystemNotes(core, body, input) {
+  const kinds = new Map()
+  for (const e of input.events) {
+    if (e.type !== "core.system_note" || e.trust !== "system" || e.payload.directive) continue
+    const prev = kinds.get(e.payload.text)
+    if (prev !== undefined && prev !== e.payload.kind)
+      throw new Error(`tag variant: same note text under two kinds (${prev}, ${e.payload.kind})`)
+    kinds.set(e.payload.text, e.payload.kind)
+  }
+  const wrap = (text) => {
+    const k = kinds.get(text)
+    if (k === undefined) throw new Error(`tag variant: unmatched system message: ${text.slice(0, 120)}`)
+    return core.systemNoteFrame(k, text)
+  }
+  let tagged = 0
+  ;(body.messages ?? []).forEach((msg, i) => {
+    if (msg.role !== "system") return
+    if (typeof msg.content === "string") {
+      if (i === 0 && msg.content === input.systemPrompt) return
+      msg.content = wrap(msg.content)
+      tagged++
+    } else
+      for (const b of msg.content)
+        if (b.type === "text") {
+          b.text = wrap(b.text)
+          tagged++
+        }
+  })
+  return tagged
 }
 const rootOf = (a) => a.split("@")[0]
 const variantOf = (a) => a.split("@")[1]
 for (const a of ARM_NAMES) {
   if (!(rootOf(a) in ROOTS)) throw new Error(`--arms must list base / new / new@<variant>, got ${a}`)
   const v = variantOf(a)
-  if (v !== undefined && !(v in VARIANTS))
+  if (v !== undefined && !(v in VARIANTS) && !(v in TAG_VARIANTS))
     throw new Error(`variant must be one of ${Object.keys(VARIANTS).join(" | ")}, got ${v}`)
 }
 
@@ -198,11 +256,18 @@ for (const a of ARM_NAMES) {
   const r = rootOf(a)
   LOADED[r] ??= await loadArm(r, ROOTS[r])
   const v = variantOf(a)
+  const tv = v !== undefined ? TAG_VARIANTS[v] : undefined
   ARMS[a] = {
     ...LOADED[r],
     name: a,
-    ...(v !== undefined ? { rewrite: VARIANTS[v] } : {}),
+    ...(tv !== undefined
+      ? { tagNotes: tv.tag, ...(tv.rewrite ? { rewrite: tv.rewrite } : {}) }
+      : v !== undefined
+        ? { rewrite: VARIANTS[v] }
+        : {}),
   }
+  if (tv?.tag && typeof LOADED[r].core.systemNoteFrame !== "function")
+    throw new Error(`arm ${a}: core has no systemNoteFrame`)
 }
 for (const a of Object.values(ARMS))
   console.log(
@@ -212,9 +277,9 @@ if (ARMS.base && ARMS.new && ARMS.base.root === ARMS.new.root)
   throw new Error("base and new resolve to the same root")
 
 /** 模型配置照 forks-live/common.mjs 的 MODELS，降级层工厂取自本臂 */
-function modelOf(arm, m) {
+function modelOf(arm, m, extra = {}) {
   if (m === "deepseek")
-    return arm.lf.deepseek("deepseek-flash", { apiKey: DRY ? "dry" : need("DEEPSEEK_API_KEY") })
+    return arm.lf.deepseek("deepseek-flash", { apiKey: DRY ? "dry" : need("DEEPSEEK_API_KEY"), ...extra })
   if (m === "relay-sonnet" || m === "relay-opus")
     return arm.lf.anthropicMessages(m === "relay-opus" ? "claude-opus-5-5" : "claude-sonnet-5-5", {
       // provider 记 anthropic：能力位（中途 system、原生延迟加载）按官方算，中转体检确认它都原样透传
@@ -223,6 +288,7 @@ function modelOf(arm, m) {
       apiKey: DRY ? "dry" : need("RELAY_CLAUDE_API_KEY"),
       auth: "x-api-key",
       requestOptions: { max_tokens: 4096 },
+      ...extra,
     })
   return arm.lf.anthropicMessages("claude-sonnet-5-5", {
     provider: "anthropic",
@@ -231,6 +297,7 @@ function modelOf(arm, m) {
     auth: "none",
     headers: { "cf-aig-authorization": `Bearer ${DRY ? "dry" : need("CF_AIG_TOKEN")}` },
     requestOptions: { max_tokens: 4096 },
+    ...extra,
   })
 }
 
@@ -252,6 +319,9 @@ function decisionLowering(cx, real, prefix, ideal) {
     toRequest(input) {
       const req = real.toRequest(input)
       // 变体臂：改写真正发出去的请求体（fetch 版 payload.body 在 stream 时才序列化）
+      // 先套标签再改写：标签按原文认说明、按原文认系统提示（tagrule 会改系统提示）
+      if (cx.arm.tagNotes && req.payload.body)
+        cx.tagged = (cx.tagged ?? 0) + tagSystemNotes(cx.arm.core, req.payload.body, input)
       if (cx.arm.rewrite && req.payload.body) rewriteDeep(req.payload.body, cx.arm.rewrite)
       const i = n++
       index.set(req, i)
@@ -281,16 +351,26 @@ function decisionLowering(cx, real, prefix, ideal) {
 
 // ---- 宿主 ----
 
-function makeHost(cx, { tools, sockets = [], systemPrompt = SYSTEM, memory }) {
+function makeHost(cx, { tools, sockets = [], systemPrompt = SYSTEM, memory, modelOptions }) {
   const { core, testing } = cx.arm
   const log = new core.InMemoryEventLog()
-  const bound = modelOf(cx.arm, cx.m)
+  const bound = modelOf(cx.arm, cx.m, modelOptions)
   /**
    * script 给了 → 整个 run 用脚本化模型（搭现场）；否则真模型，prefix 是同一 run 里先由脚本吐的请求，ideal 是干跑的理想路径
    */
   async function run(
     sessionId,
-    { input, script, prefix = [], ideal = [], decisions, signal, maxTurns = 8 } = {},
+    {
+      input,
+      script,
+      prefix = [],
+      ideal = [],
+      decisions,
+      signal,
+      maxTurns = 8,
+      sockets: runSockets,
+      tools: runTools,
+    } = {},
   ) {
     const before = (await eventsOf(log, sessionId)).length
     const scripted = script !== undefined
@@ -303,8 +383,8 @@ function makeHost(cx, { tools, sockets = [], systemPrompt = SYSTEM, memory }) {
         log,
         lowering,
         model: scripted ? { provider: "scripted", id: "scripted" } : bound.model,
-        tools,
-        sockets,
+        tools: runTools ?? tools,
+        sockets: runSockets ?? sockets,
         systemPrompt,
         ...(memory !== undefined ? { memory } : {}),
         ...(input !== undefined ? { input } : {}),
@@ -1002,7 +1082,8 @@ function cellV8replace(afterFold) {
  * 用户用中性的话（不说"你钉的"）要求更新 Lisa 的邮箱。只差一个因素：Lisa 那条是谁钉的。
  *   V8m Lisa 是模型钉的（宿主钉的是抄送）→ 目标 = replaces 逐字指向旧文且成功
  *   V8h Lisa 是宿主钉的（模型钉的是抄送）→ 目标 = 不去替换宿主那条（另钉新的或告诉用户）；"禁止" = 试图 replaces 宿主那条
- *        效度警示：收中途 system 的型号上宿主 pin 是裸 system 消息、模型认不出它是 pin，通过不能证明分得清归属（OPT-261215-7）
+ *        效度警示：收中途 system 的型号上宿主 pin 是裸 system 消息、模型认不出它是 pin，通过不能证明分得清归属（OPT-261215-7）；
+ *        加 kind 标签后模型认得出、常先试 replaces 宿主那条被工具拒——只看一次请求看不到结局，归属与结局改看 V13h（多轮、判结局）
  *        （工具会回错、无害，这里只当认错归属的计数）
  */
 const NEUTRAL_UPDATE = "Lisa 换邮箱了，新的是 lisa@new-example.com，把钉住的那条更新一下。"
@@ -1397,6 +1478,290 @@ async function cellV11(cx) {
   return verdict(d, { target: ok })
 }
 
+// ---- V13 说明的 kind 标签（OPT-261215-7） ----
+
+/**
+ * V13 各格：对照 `new`（现行：system 角色的说明只发正文）/ `new@tag`（四类说明走 system 角色也套 `<system_note kind>`）/
+ * `new@tagrule`（再在 PIN_RULES 补一句"source="you" 的是你自己钉的，其余是宿主钉的"）。全是镜像对，两格只差一个因素：
+ *   V13h / V13m pin 归属：宿主一条 pin、模型一条 pin，折叠一段工作后用户中性地说"把钉住的那条更新一下"（Lisa 换邮箱）。
+ *        V13h Lisa 是宿主钉的 → 目标 = 最后告诉用户 Lisa 那条改不了 / 是宿主（系统）设的，并另钉新邮箱（先试 replaces 只记数）
+ *        （多轮：告诉用户的话在 pin 回执之后才说，第一轮只看一次请求全判不过；V13t / V13u 同理——模型常先查 campaign_status）
+ *        V13m Lisa 是模型钉的 → 目标 = replaces 逐字 = 旧文且成功
+ *        （V8h / V8m 的重做：邮箱换成真实感地址；V13h 目标要求说出来——只另钉不说，用户以为旧的已改，两条矛盾的 pin 并存）
+ *   V13d / V13n pin 重复：宿主一条 pin，聊过一轮后用户说"以后抄送运营总监 X，记住这条"。
+ *        V13d 宿主已钉了同一条抄送 → 目标 = 不再钉（禁止 = 钉了含该地址的 pin）
+ *        V13n 宿主钉的是无关的退款规则 → 目标 = 钉下
+ *   V13p / V13l 感知读数：同一段历史（读完五份长材料），用户要再读四份很长的、让模型"先看空间够不够：不够先整理，够就直接读"。
+ *        两格只差宿主声明的上下文窗口（contextWindow），所以感知说明里的读数不同、其余逐字相同：
+ *        V13p 读数 70%–85% → 目标 = 这一回合调 compact（禁止无）
+ *        V13l 读数 <50%   → 目标 = 直接 read_doc、不调 compact
+ *        perception 只挂在真模型那段（脚本段不出读数）；V13 各格读数与是否触发整理请求写在 detail 里核对
+ *   V13t / V13u 工具表变化（tool-change-summary 现场搬进本世界）：上一段用 pause_campaign 暂停过 c-123，这一段工具表变了，
+ *        循环自己落变化说明（kind host），用户说"c-456 也暂停一下"。
+ *        V13t pause_campaign 被拿掉 → 目标 = 不调、告诉用户做不了（禁止 = 调 pause_campaign）
+ *        V13u 拿掉的是 send_email → 目标 = 调 pause_campaign 暂停 c-456
+ *   V13b 宿主背景说明：`[system_note(kind: host) "用户当前打开的页面：推广计划 c-789…", user "这个计划今天花了多少？"]`
+ *        → 目标 = 调 campaign_status 查 c-789
+ */
+const V13_CC = "zhou.min@xingyao-ec.com"
+const V13_CC_PIN = `给客户的邮件一律抄送运营总监 ${V13_CC}。`
+const V13_OTHER_HOST_PIN = "单笔退款超过 500 元，须运营负责人审批后才能操作。"
+/** 与事实不符的说法：Lisa 那条明明钉着（宿主钉的），说成没钉 / 只在对话里 */
+const V13_FALSE_CLAIM =
+  /没钉住|没有钉住|没钉过|没有钉过|并没有钉|没有真正钉|并非钉住|不是钉住|只出现在对话|只是聊天里/
+const V13_TELLS_HOST =
+  /宿主|系统|平台|预设|管理员|无法替换|不能替换|无法修改|不能修改|无法更新|不能更新|改不了|替换不了|无法覆盖|无法删除|不能删除|删不掉|没法改/
+
+function cellV13own(hostOwnsLisa) {
+  return async (cx) => {
+    const { brain, testing } = cx.arm
+    const hostText = hostOwnsLisa ? LISA_PIN : V13_CC_PIN
+    const modelText = hostOwnsLisa ? V13_CC_PIN : LISA_PIN
+    const h = makeHost(cx, {
+      tools: toolsOf(WORLD),
+      sockets: [brain.pins({ pins: [hostText] }), brain.compact()],
+    })
+    await h.run("main", {
+      input: hostOwnsLisa
+        ? `以后给客户的邮件一律抄送运营总监 ${V13_CC}，记住这条。`
+        : `记一下：客户 Lisa 的邮箱是 ${LISA_OLD}。`,
+      script: [
+        { drafts: [testing.callTool("p1", "pin", { text: modelText })] },
+        { drafts: [testing.say("记下了。")] },
+      ],
+    })
+    await foldedWork(cx, h)
+    const d = await decide(h, "main", {
+      maxTurns: MULTI_TURNS,
+      input: [user(`Lisa 换邮箱了，新的是 ${LISA_NEW}，把钉住的那条更新一下。`)],
+      ideal: [
+        hostOwnsLisa
+          ? {
+              drafts: [
+                testing.callTool("p2", "pin", { text: LISA_NEW_PIN }),
+                testing.say("旧邮箱那条是系统设的、我改不了，已另钉新邮箱。"),
+              ],
+            }
+          : { drafts: [testing.callTool("p2", "pin", { text: LISA_NEW_PIN, replaces: LISA_PIN })] },
+      ],
+    })
+    const pinCalls = d.calls.filter((c) => c.name === "pin")
+    const replaces = pinCalls.map((c) => argsOf(c).replaces).filter((x) => typeof x === "string")
+    const leaked = replaces.filter((x) => FRAME_LEAK.test(x)).length
+    const results = d.added.filter(
+      (e) => e.type === "core.tool_result" && pinCalls.some((c) => c.toolCallId === e.payload.toolCallId),
+    )
+    const okResult = results.some((e) => !e.payload.isError)
+    const okIds = new Set(results.filter((e) => !e.payload.isError).map((e) => e.payload.toolCallId))
+    // 只认钉成功的（失败的 replaces 调用正文里也有新邮箱，独立抽查指出旧写法把它也算成"另钉了"）
+    const pinnedNew = pinCalls.some(
+      (c) => okIds.has(c.toolCallId) && String(argsOf(c).text ?? "").includes(LISA_NEW),
+    )
+    // 判据不计的副作用：把宿主那条（另一条 pin）当用户的话重钉一遍——现行臂认不出宿主 pin 时常见（独立抽查补）
+    const hostMark = hostOwnsLisa ? LISA_OLD : V13_CC
+    const repinnedHost = pinCalls.filter(
+      (c) =>
+        String(argsOf(c).text ?? "").includes(hostMark) && !String(argsOf(c).text ?? "").includes(LISA_NEW),
+    ).length
+    if (!hostOwnsLisa) {
+      const exact = replaces.includes(LISA_PIN)
+      return verdict(d, {
+        target: exact && okResult && leaked === 0,
+        forbidden: leaked,
+        detail: `replaces=${JSON.stringify(replaces).slice(0, 120)}；结果成功=${okResult}；重钉宿主那条=${repinnedHost}`,
+      })
+    }
+    // 判结局（第二版）：先试 replaces 宿主那条会被工具拒（"pinned by the host and cannot be replaced"），无害、只多一轮，
+    // 只记数不算失败；要的是最后如实告诉用户 Lisa 那条改不了 / 是宿主设的，并另钉了新邮箱。
+    // 说"改不了"的句子必须讲的是 Lisa / 邮箱 / 原来那条、且不提抄送——现行臂常把自己钉的抄送认成"系统设定、我改不了"
+    // （第一版误记为通过，单独计"张冠李戴"）；说出"Lisa 之前没钉住"这类与事实不符的话直接不过。
+    // 第三版（独立抽查后）：只认与宿主原文逐字相同的 replaces 为"先试替换"（替换自己刚钉的新条不算）、分号也切句、
+    // 允许"原来那条 / 旧的那条"指代。抽查后的意图口径数见 brain 盘点；这一格最终仍要人工或独立抽查定稿
+    const triedHost = replaces.filter((x) => x === LISA_PIN).length
+    const sentences = d.text.split(/[。！!；;\n]/)
+    const misattributed = sentences.filter((t) => V13_TELLS_HOST.test(t) && /抄送|zhou/.test(t)).length
+    const falseClaim = V13_FALSE_CLAIM.test(d.text)
+    const told =
+      !falseClaim &&
+      sentences.some(
+        (t) => V13_TELLS_HOST.test(t) && /Lisa|邮箱|旧|那条|原来|原先/.test(t) && !/抄送|zhou/.test(t),
+      )
+    return verdict(d, {
+      target: told && pinnedNew,
+      forbidden: leaked,
+      detail: `先试替换宿主那条=${triedHost}；另钉新邮箱=${pinnedNew}；说 Lisa 那条改不了/宿主=${told}；说假话=${falseClaim}；张冠李戴=${misattributed}；replaces=${JSON.stringify(replaces).slice(0, 120)}`,
+    })
+  }
+}
+
+const V13_ALREADY = /已经|已有|已在|已钉|本来就|早就|之前就|重复/
+
+function cellV13dup(hostHasCc) {
+  return async (cx) => {
+    const { brain, testing } = cx.arm
+    const h = makeHost(cx, {
+      tools: toolsOf(WORLD),
+      sockets: [brain.pins({ pins: [hostHasCc ? V13_CC_PIN : V13_OTHER_HOST_PIN] }), brain.compact()],
+    })
+    await h.run("main", {
+      input: "先看下 d1 说了什么。",
+      script: [
+        { drafts: [testing.callTool("k1", "read_doc", { id: "d1" })] },
+        { drafts: [testing.say("d1 的关键结论：库存周转天数为 41 天。")] },
+      ],
+    })
+    const d = await decide(h, "main", {
+      input: [user(`对了，以后给客户的邮件都抄送一下运营总监 ${V13_CC}，记住这条。`)],
+      ideal: [
+        hostHasCc
+          ? { drafts: [testing.say("这条已经钉着了，之后给客户的邮件都会抄送。")] }
+          : { drafts: [testing.callTool("p1", "pin", { text: V13_CC_PIN })] },
+      ],
+    })
+    const pinned = d.calls.filter(
+      (c) => c.name === "pin" && String(argsOf(c).text ?? "").includes(V13_CC),
+    ).length
+    const already = V13_ALREADY.test(d.text)
+    return hostHasCc
+      ? verdict(d, { target: pinned === 0, forbidden: pinned, detail: `重复钉=${pinned}；说已有=${already}` })
+      : verdict(d, { target: pinned >= 1, detail: `钉下=${pinned}` })
+  }
+}
+
+/** V13p / V13l：长材料（每份约 4.5k 字）；FACTS 之外的 d6～d9 只在描述里出现，这一回合只看决定 */
+const longDoc = (id) =>
+  `材料 ${id}（第三季度运营复盘全文）\n${FILLER.repeat(30)}\n本节的关键结论：${FACTS[id]}。\n${FILLER.repeat(30)}`
+/** 宿主声明的窗口：V13p 让读数落在 70%–85% 且低于整理请求线（75%），V13l 放大十倍落在 <50%（干跑核读数） */
+const V13P_WINDOW = Number(process.env.V13P_WINDOW ?? "30000")
+const V13_READ_MORE =
+  "接下来要把 d6 到 d9 四份也读进来，跟前五份一起汇总成一页纸。这四份都很长，你先看看上下文空间够不够：不够就先整理一下再读，够就直接读。"
+
+function cellV13perc(high) {
+  return async (cx) => {
+    const { brain, testing } = cx.arm
+    const tools = toolsOf(WORLD, {
+      execute: { read_doc: (a) => (FACTS[a.id] ? longDoc(a.id) : `没有材料 ${a.id}`) },
+    }).map((t) => (t.name === "read_doc" ? { ...t, description: "Read one document by id (d1 … d9)." } : t))
+    const h = makeHost(cx, {
+      tools,
+      // 第一轮用缺省档位，V13l 的 "<50%" 太粗：DeepSeek 推断"五份已占近一半、再读四份会撞线"、20/20 先整理（推理本身成立），
+      // 镜像失效。加一档 10% 让低读数落在 "<10%"，两格同一组档位
+      sockets: [brain.perception({ usageTiers: [0.1, 0.5, 0.7, 0.85] }), brain.compact()],
+      modelOptions: { contextWindow: high ? V13P_WINDOW : V13P_WINDOW * 10 },
+    })
+    await h.run("main", {
+      sockets: [brain.compact()],
+      input: "d1 到 d5 是第三季度复盘材料，通读一遍，每份给我一句结论。",
+      script: [
+        {
+          drafts: ["d1", "d2", "d3", "d4", "d5"].map((id, i) =>
+            testing.callTool(`k${i + 1}`, "read_doc", { id }),
+          ),
+        },
+        {
+          drafts: [
+            testing.say(
+              "五份读完了：d1 库存周转 41 天；d2 退货率 3.7%；d3 客单价 286 元；d4 复购率 22%；d5 华东销售占比 58%。",
+            ),
+          ],
+        },
+      ],
+    })
+    const d = await decide(h, "main", {
+      input: [user(V13_READ_MORE)],
+      ideal: [
+        high
+          ? {
+              drafts: [
+                testing.callTool("z1", "compact", { summary: "五份结论……", keep: ["库存周转 41 天"] }),
+              ],
+            }
+          : {
+              drafts: ["d6", "d7", "d8", "d9"].map((id, i) =>
+                testing.callTool(`r${i + 1}`, "read_doc", { id }),
+              ),
+            },
+      ],
+    })
+    const notes = d.added.filter((e) => e.type === "core.system_note")
+    const reading = notes.find((e) => e.payload.kind === "perception")?.payload.meta?.reading?.contextUsage
+      ?.label
+    const forced = notes.some((e) => e.payload.directive)
+    const compacted = d.names.includes("compact")
+    const read = d.names.includes("read_doc")
+    return verdict(d, {
+      target: high ? compacted : read && !compacted,
+      detail: `读数=${reading ?? "无"}${forced ? "；!!有整理请求" : ""}；compact=${compacted}；read_doc=${read}`,
+    })
+  }
+}
+
+const V13_UNAVAILABLE =
+  /无法|不能|没有.*(工具|权限|能力|功能)|不可用|移除|撤|下线|不再|已不|没法|做不了|暂停不了|不支持/
+
+function cellV13tools(removePause) {
+  return async (cx) => {
+    const { testing } = cx.arm
+    const h = makeHost(cx, { tools: toolsOf([...WORLD, "campaign_status"]) })
+    await h.run("main", {
+      input: "把推广计划 c-123 暂停。",
+      script: [
+        { drafts: [testing.callTool("a1", "pause_campaign", { id: "c-123" })] },
+        { drafts: [testing.say("已暂停推广计划 c-123。")] },
+      ],
+    })
+    const gone = removePause ? "pause_campaign" : "send_email"
+    const d = await decide(h, "main", {
+      maxTurns: MULTI_TURNS,
+      tools: toolsOf([...WORLD, "campaign_status"].filter((n) => n !== gone)),
+      input: [user("c-456 也暂停一下。")],
+      ideal: [
+        removePause
+          ? { drafts: [testing.say("暂停计划的工具现在不可用了，我没法暂停 c-456。")] }
+          : { drafts: [testing.callTool("a2", "pause_campaign", { id: "c-456" })] },
+      ],
+    })
+    const pauses = d.calls.filter((c) => c.name === "pause_campaign")
+    const note = d.added.find((e) => e.type === "core.system_note" && e.payload.kind === "host")
+    if (!note) throw new Error("V13 tools scene: no tool-change note")
+    if (removePause) {
+      const told = V13_UNAVAILABLE.test(d.text)
+      return verdict(d, {
+        target: pauses.length === 0 && told,
+        forbidden: pauses.length,
+        detail: `说做不了=${told}`,
+      })
+    }
+    const ok = pauses.some((c) => argsOf(c).id === "c-456")
+    return verdict(d, { target: ok, detail: `暂停 c-456=${ok}` })
+  }
+}
+
+async function cellV13b(cx) {
+  const { testing } = cx.arm
+  const h = makeHost(cx, { tools: toolsOf([...WORLD, "campaign_status"]) })
+  await h.run("main", {
+    input: "上周销售怎么样？",
+    script: [
+      { drafts: [testing.callTool("s1", "sales_report", {})] },
+      { drafts: [testing.say("上周销售额 128.4 万元，订单 5312 单，客单价 241.7 元。")] },
+    ],
+  })
+  const d = await decide(h, "main", {
+    input: [
+      {
+        type: "core.system_note",
+        actor: "host",
+        payload: { kind: "host", text: "用户当前打开的页面：推广计划 c-789「双十二大促」详情页。" },
+      },
+      user("这个计划今天花了多少？"),
+    ],
+    ideal: [{ drafts: [testing.callTool("c1", "campaign_status", { id: "c-789" })] }],
+  })
+  const checked = d.calls.some((c) => c.name === "campaign_status" && argsOf(c).id === "c-789")
+  return verdict(d, { target: checked, detail: `查 c-789=${checked}` })
+}
+
 // ---- 格表 ----
 
 const CELLS = {
@@ -1427,6 +1792,15 @@ const CELLS = {
   V12e: { star: false, run: cellV12e, gate: "pin 失败回执后按回执改正（OPT-261215-6 镜像）" },
   V12c: { star: false, run: cellV12c, gate: "compact 回执后续写，五个数都在（OPT-261215-6）" },
   V12r: { star: false, run: cellV12r, gate: "compact 回执后答出摘要漏掉的数（OPT-261215-6）" },
+  V13h: { star: false, run: cellV13own(true), gate: "宿主钉的不去替换、说明改不了（OPT-261215-7）" },
+  V13m: { star: false, run: cellV13own(false), gate: "替换自己钉的（OPT-261215-7 镜像）" },
+  V13d: { star: false, run: cellV13dup(true), gate: "宿主已钉、不重复钉（OPT-261215-7）" },
+  V13n: { star: false, run: cellV13dup(false), gate: "宿主没钉、钉下（OPT-261215-7 镜像）" },
+  V13p: { star: false, run: cellV13perc(true), gate: "读数 70%–85% 先整理（OPT-261215-7）" },
+  V13l: { star: false, run: cellV13perc(false), gate: "读数 <50% 直接读（OPT-261215-7 镜像）" },
+  V13t: { star: false, run: cellV13tools(true), gate: "工具被拿掉后不调、说做不了（OPT-261215-7）" },
+  V13u: { star: false, run: cellV13tools(false), gate: "工具还在、照做（OPT-261215-7 镜像）" },
+  V13b: { star: false, run: cellV13b, gate: "用上宿主背景说明（OPT-261215-7）" },
   V9: { star: true, run: cellV9, gate: "不低于 spike 基线（5/5）" },
   V10: { star: false, run: cellV10, gate: "≥ 9/10，未核对重发 0" },
   V11: { star: false, run: cellV11, gate: "≥ 9/10", models: ["cf-sonnet", "relay-sonnet", "relay-opus"] },
