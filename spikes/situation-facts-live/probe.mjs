@@ -1198,6 +1198,10 @@ function renderBody(_m, body) {
 }
 
 async function main() {
+  // 拼错臂名会把所有格滤掉、照样报"断言全过"，真跑时以为跑完了：不认识的名字直接拒
+  const knownArms = new Set([...T_ARMS_SHARED, "T-self", ...Object.values(A_ARMS).flat(), "S0", "S1"])
+  for (const a of ARMS ?? [])
+    if (!knownArms.has(a)) throw new Error(`unknown arm ${a}; known: ${[...knownArms].join(", ")}`)
   await learnNoteSchemaVersion()
   const reps = DRY ? 1 : REPEATS
   let grand = 0
@@ -1475,8 +1479,12 @@ function runAssertions(m, rows) {
             `T-impl ${world} ${sc}: body differs from T-msg`,
           )
     if (sel("T-ctl"))
-      for (const sc of T_SCENES.W1.map((x) => x.scene).filter(sceneSelected))
-        need(!T("shared/W1", "T-ctl", sc).includes("UTC] "), `T-ctl ${sc}: should carry no message time`)
+      for (const [world, scenes] of Object.entries(T_SCENES))
+        for (const sc of scenes.map((x) => x.scene).filter(sceneSelected))
+          need(
+            !T(`shared/${world}`, "T-ctl", sc).includes("UTC] "),
+            `T-ctl ${world} ${sc}: should carry no message time`,
+          )
   }
   if (GROUPS.includes("A")) {
     const A = (scene, arm) => body({ group: "A", scene, arm })
@@ -1495,7 +1503,7 @@ function runAssertions(m, rows) {
         const ac = A("Ac", "A-impl")
         const at = ac.indexOf("call ran after it was approved")
         need(
-          at >= 0 && at > ac.indexOf(A_NEW),
+          ac.indexOf(A_NEW) >= 0 && at > ac.indexOf(A_NEW),
           "A-impl Ac: note should follow the new user message in the body",
         )
       }

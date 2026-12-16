@@ -1171,6 +1171,59 @@ describe("runLoop：批准说明（announceApprovals，OPT-261216-2）", () => {
     expect(logged[idx + 1]?.type).toBe("core.system_note")
   })
 
+  it("A.2 不带：批准后已开始动手、进程死在结果之前，续跑走「结果未知」补跑分支 → 不出说明", async () => {
+    const log = new InMemoryEventLog()
+    const lowering = new ScriptedLowering([
+      { drafts: [callTool("c1", "send_email", {})] },
+      { drafts: [say("先查一下")] },
+    ])
+    const cfg = baseConfig(lowering, log, { tools: [sendEmail()] })
+    expect((await drain(runLoop({ ...cfg, input: "发吧" }))).result.status).toBe("paused")
+    // 模拟进程 B 已记下批准与"开始动手"后死亡：日志里有 started、没有结果
+    const tailSeq = (await log.tail(SESSION, 1))[0]?.seq ?? 0
+    await log.append([
+      createCoreEvent(registry, {
+        type: "core.approval_decision",
+        actor: "host",
+        sessionId: SESSION,
+        seq: tailSeq + 1,
+        payload: { toolCallId: "c1", approved: true, by: "u-wang" },
+      }),
+      createCoreEvent(registry, {
+        type: "core.tool_started",
+        actor: "system",
+        sessionId: SESSION,
+        seq: tailSeq + 2,
+        payload: { toolCallId: "c1" },
+      }),
+    ])
+    await drain(runLoop(cfg))
+    const logged = await all(log)
+    const result = logged.find((e) => e.type === "core.tool_result") as CoreEventOf<"core.tool_result">
+    expect(result.payload.isError).toBe(true)
+    expect(logged.some((e) => e.type === "core.system_note" && e.payload.meta?.approval !== undefined)).toBe(
+      false,
+    )
+  })
+
+  it("A.2 带：感知 signal 的不可重放工具执行中被非停止中止 → 落「结果未知」，后面有说明（批准后开始执行了）", async () => {
+    const controller = new AbortController()
+    const tool = sendEmail((_args, ctx) => {
+      controller.abort(new Error("lease lost"))
+      ctx.signal?.throwIfAborted()
+    })
+    const { logged } = await approveAndResume({
+      turns: [{ drafts: [callTool("c1", "send_email", {})] }],
+      tools: [tool],
+      decisions: [{ toolCallId: "c1", approved: true, by: "u-wang" }],
+      extra: { signal: controller.signal },
+    })
+    const idx = logged.findIndex((e) => e.type === "core.tool_result")
+    const result = logged[idx] as CoreEventOf<"core.tool_result">
+    expect((result.payload.content[0] as { text: string }).text).toContain("the outcome is unknown")
+    expect(logged[idx + 1]?.type).toBe("core.system_note")
+  })
+
   it("A7：批准后执行中被用户停止（可重放工具抛 signal.reason）→ 落停止口径的做了一半，后面有说明", async () => {
     const controller = new AbortController()
     const tool: Tool = {
