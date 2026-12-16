@@ -1714,7 +1714,9 @@ reins 全家升到 v0.28.0（core 0.21.0 / brain 0.15.0 / store-pg 0.7.0 / agent
 
 - `budget()` 删掉 `contextTokens` 一维（你们没装 budget）；你们把模型窗口设成 40 万正是推荐做法——整理请求在 30 万 / 32 万、阈值兜底在 34 万，都按这个窗口算。
 
-# 下一版升级须知（2026-12-16 起草，reins 主动告知；未发布）
+# v0.30.0 升级须知（2026-12-16，reins 主动告知；待发布）
+
+> 版本：core 0.23.0、brain 0.17.0、lowering-fetch 0.12.0、lowering-pi 0.8.0、adapter-tanstack-ai 0.8.0、eval 0.6.0（minor），agent 0.12.1、server 0.14.1、store-pg 0.7.2、store-sqlite 0.5.2、tools-mcp 0.5.5、ui-agui 0.11.1（依赖跟升）。所有共用一套 pg 的实例照常同版升级；本版没有事件版本变化。
 
 ## 会影响你们的
 

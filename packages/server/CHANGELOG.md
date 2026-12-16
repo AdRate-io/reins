@@ -1,5 +1,12 @@
 # @reinsjs/server
 
+## 0.14.1
+
+### Patch Changes
+
+- Updated dependencies [adbbde0]
+  - @reinsjs/core@0.23.0
+
 ## 0.14.0
 
 ### Minor Changes

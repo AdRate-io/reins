@@ -223,7 +223,9 @@
 
 ---
 
-## reins 主动告知：下一版的处境事实（2026-12-16 起草，未发布）
+## reins 主动告知：v0.30.0 的处境事实（2026-12-16，待发布）
+
+版本：core 0.23.0、brain 0.17.0、lowering-fetch 0.12.0、lowering-pi 0.8.0、adapter-tanstack-ai 0.8.0、eval 0.6.0（minor），agent 0.12.1、server 0.14.1、store-pg 0.7.2、store-sqlite 0.5.2、tools-mcp 0.5.5、ui-agui 0.11.1（依赖跟升）。
 
 1. **每条用户消息前带送达时刻**（lowering-fetch / lowering-pi，`messageTimes` 缺省开）：`[2026-12-13 10:00 UTC] `，取事件 `at`、在信任框外，不落盘。`submit` 投递、分支回报都是 user_message，一律带，时刻是循环拉到它的那一刻（升级那一刻正在聊的会话多一次缓存不命中，可忽略）。
 2. **批准过的调用执行后多一条模型可见的说明**（core，`announceApprovals` 缺省开）：`This "<工具名>" call ran after it was approved by <by>.`。你们不用 `approval` 的 ask 暂停（宿主包装层提待办），走不到这条；若以后经 `decisions` 批准，`by` 形如标识符时会给模型看到，别放要对模型保密的值。

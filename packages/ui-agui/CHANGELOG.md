@@ -1,5 +1,13 @@
 # @reinsjs/ui-agui
 
+## 0.11.1
+
+### Patch Changes
+
+- Updated dependencies [adbbde0]
+  - @reinsjs/core@0.23.0
+  - @reinsjs/server@0.14.1
+
 ## 0.11.0
 
 ### Minor Changes

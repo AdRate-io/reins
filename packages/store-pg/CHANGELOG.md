@@ -1,5 +1,12 @@
 # @reinsjs/store-pg
 
+## 0.7.2
+
+### Patch Changes
+
+- Updated dependencies [adbbde0]
+  - @reinsjs/core@0.23.0
+
 ## 0.7.1
 
 ### Patch Changes
