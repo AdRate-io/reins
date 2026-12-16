@@ -100,7 +100,7 @@ describe("RunState：进程 A 暂停、进程 B 恢复", () => {
       decisions: [{ toolCallId: "c1", approved: true, by: "boss" }],
     })
     const { events, result } = await drain(runLoop(cfgB))
-    expect(result).toEqual({ status: "done", sessionId: SESSION, lastSeq: 14 })
+    expect(result).toEqual({ status: "done", sessionId: SESSION, lastSeq: 15 })
 
     const logged = await all(log)
     expect(types(logged.slice(before))).toEqual([
@@ -111,6 +111,8 @@ describe("RunState：进程 A 暂停、进程 B 恢复", () => {
       // deploy 是写工具（没声明 risk）：执行前先记"开始动手"
       "tool_started",
       "tool_result",
+      // 批准说明与结果同批落（announceApprovals 缺省开）
+      "system_note",
       "model_text",
       "budget_usage",
       "run_ended",
@@ -126,10 +128,15 @@ describe("RunState：进程 A 暂停、进程 B 恢复", () => {
       content: [{ type: "text", text: '已上线 {"env":"prod"}' }],
     })
     // 进程 B 也把新事件逐条 yield 出来了
-    expect(events.map((e) => e.seq)).toEqual([7, 8, 9, 10, 11, 12, 13, 14])
-    // 模型看到的是干净的对话：审批与暂停/恢复事件不可见
+    expect(events.map((e) => e.seq)).toEqual([7, 8, 9, 10, 11, 12, 13, 14, 15])
+    // 模型看到的是干净的对话加一句批准说明：审批与暂停/恢复事件本身不可见
     const b = cfgB.lowering as ScriptedLowering
-    expect(types(b.requests[0]?.events ?? [])).toEqual(["user_message", "tool_call", "tool_result"])
+    expect(types(b.requests[0]?.events ?? [])).toEqual([
+      "user_message",
+      "tool_call",
+      "tool_result",
+      "system_note",
+    ])
   })
 
   it("进程 B 拒绝：工具不执行，模型看到 isError 的结果", async () => {

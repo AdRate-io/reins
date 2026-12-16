@@ -403,7 +403,7 @@ export interface SerializedRunState {
 export interface ApprovalDecisionInput {
   toolCallId: string
   approved: boolean
-  /** 谁批的：用户标识或策略 ID */
+  /** 谁批的：用户标识或策略 ID。批准时会写进模型可见的说明（形如标识符时，见 `LoopConfig.announceApprovals`） */
   by: string
   reason?: string
 }
@@ -524,6 +524,14 @@ export interface LoopConfig {
    * 关掉只是不出说明；每次 run 起步那条模型不可见的 `core.tools_bound` 快照照样记，回放与 eval 靠它知道当时有哪些工具。
    */
   announceToolChanges?: boolean
+  /**
+   * 宿主经 `decisions` 批准的调用执行后，是否紧随结果追加一条模型可见的 `system_note(kind=host)`
+   * （`This "<name>" call ran after it was approved by <by>.`，缺省开）。关掉后模型看到的只是"调用 → 结果"，
+   * 与没走审批直接执行的分不出来——被问到时会说成"没人审批"；`approval_decision` 照样记。
+   * `by` 只在形如标识符（字母数字开头，字母数字与 `._@:+-`，最长 32 字符）时写进说明，否则只说已获批准；宿主别把要对模型保密的值放进 `by`。
+   * 只影响之后执行的调用：已落盘的说明照旧可见
+   */
+  announceApprovals?: boolean
   /** 测试注入：时间工厂 */
   now?: () => number
   /**

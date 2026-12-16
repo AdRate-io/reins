@@ -137,6 +137,7 @@ describe("replayTurns：只凭日志重算每轮模型看到了什么", () => {
       "approval_decision",
       "tool_started",
       "tool_result",
+      "system_note", // 批准说明与结果同批落
     ])
     // 第二轮模型看到的里有审批相关事件吗？由投影的可见性规则决定，回放只是如实重算
     expect(types(turns[1]?.visible ?? [])).toEqual(types(lowering.requests[1]?.events ?? []))

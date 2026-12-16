@@ -15,6 +15,8 @@ import {
   APPROVAL_CHECK_FAILED_TEXT,
   MODEL_FAILED_NOT_EXECUTED_TEXT,
   MODEL_INTERRUPTED_NOT_EXECUTED_TEXT,
+  RunStop,
+  STOPPED_IN_PROGRESS_TEXT,
 } from "./stop.js"
 import { defineTool } from "./tools.js"
 import type {
@@ -1010,8 +1012,13 @@ describe("runLoop：审批暂停与续跑", () => {
       isError: false,
       content: [{ type: "text", text: "已上线" }],
     })
-    // 模型第二轮看到了工具结果，审批与暂停事件对它不可见
-    expect(types(lowering.requests[1]?.events ?? [])).toEqual(["user_message", "tool_call", "tool_result"])
+    // 模型第二轮看到了工具结果与紧随其后的批准说明，审批与暂停事件本身对它不可见
+    expect(types(lowering.requests[1]?.events ?? [])).toEqual([
+      "user_message",
+      "tool_call",
+      "tool_result",
+      "system_note",
+    ])
   })
 
   it("审批被拒绝：结果为 isError，模型据此继续", async () => {
@@ -1060,6 +1067,131 @@ describe("runLoop：审批暂停与续跑", () => {
       "budget_usage",
       "run_paused",
     ])
+  })
+})
+
+describe("runLoop：批准说明（announceApprovals，OPT-261216-2）", () => {
+  const sendEmail = (execute: Tool["execute"] = () => "sent"): Tool => ({
+    name: "send_email",
+    description: "发邮件",
+    inputSchema: { type: "object" },
+    needsApproval: true,
+    execute,
+  })
+
+  /** 第一次 run 停在审批，第二次带 decisions 续跑；返回续跑后的整条日志 */
+  async function approveAndResume(opts: {
+    turns: ScriptedTurn[]
+    tools: Tool[]
+    decisions: ApprovalDecisionInput[]
+    extra?: Partial<LoopConfig>
+  }) {
+    const log = new InMemoryEventLog()
+    const lowering = new ScriptedLowering(opts.turns)
+    const cfg = baseConfig(lowering, log, { tools: opts.tools, ...opts.extra })
+    const first = await drain(runLoop({ ...cfg, input: "发吧" }))
+    expect(first.result.status).toBe("paused")
+    const second = await drain(runLoop({ ...cfg, decisions: opts.decisions }))
+    return { log, lowering, second, logged: await all(log) }
+  }
+
+  it("A1：批准后执行 → tool_result 紧跟一条 host 说明（同批、可见、meta.approval 记原值）", async () => {
+    const { lowering, logged } = await approveAndResume({
+      turns: [{ drafts: [callTool("c1", "send_email", { to: "x" })] }, { drafts: [say("好了")] }],
+      tools: [sendEmail()],
+      decisions: [{ toolCallId: "c1", approved: true, by: "u-wang" }],
+    })
+    const call = logged.find((e) => e.type === "core.tool_call") as CoreEventOf<"core.tool_call">
+    const resultIdx = logged.findIndex((e) => e.type === "core.tool_result")
+    const result = logged[resultIdx] as CoreEventOf<"core.tool_result">
+    const note = logged[resultIdx + 1] as CoreEventOf<"core.system_note">
+    expect(note.type).toBe("core.system_note")
+    expect(note.seq).toBe(result.seq + 1)
+    expect(note.actor).toBe("host")
+    expect(note.trust).toBe("system")
+    expect(note.parentId).toBe(call.id)
+    expect(note.provenance).toBeUndefined()
+    expect(note.payload).toEqual({
+      kind: "host",
+      text: 'This "send_email" call ran after it was approved by u-wang.',
+      meta: { approval: { toolCallId: "c1", by: "u-wang" } },
+    })
+    expect(lowering.requests[1]?.events.some((e) => e.id === note.id)).toBe(true)
+  })
+
+  it("A2：announceApprovals: false → 没有这条说明，其余事件与缺省相同", async () => {
+    const run = (extra: Partial<LoopConfig>) =>
+      approveAndResume({
+        turns: [{ drafts: [callTool("c1", "send_email", {})] }, { drafts: [say("好了")] }],
+        tools: [sendEmail()],
+        decisions: [{ toolCallId: "c1", approved: true, by: "u-wang" }],
+        extra,
+      })
+    const on = types((await run({})).logged)
+    const off = types((await run({ announceApprovals: false })).logged)
+    const at = on.indexOf("system_note")
+    expect(at).toBeGreaterThan(0)
+    expect(off).toEqual([...on.slice(0, at), ...on.slice(at + 1)])
+  })
+
+  it("A3：同批一个批准、一个拒绝 → 只有批准的结果后有说明", async () => {
+    const { logged } = await approveAndResume({
+      turns: [
+        { drafts: [callTool("c1", "send_email", { n: 1 }), callTool("c2", "send_email", { n: 2 })] },
+        { drafts: [say("好了")] },
+      ],
+      tools: [sendEmail()],
+      decisions: [
+        { toolCallId: "c1", approved: true, by: "u-wang" },
+        { toolCallId: "c2", approved: false, by: "u-wang" },
+      ],
+    })
+    const notes = logged.filter((e) => e.type === "core.system_note") as CoreEventOf<"core.system_note">[]
+    expect(notes.map((n) => n.payload.meta?.approval)).toEqual([{ toolCallId: "c1", by: "u-wang" }])
+    const denied = logged.find(
+      (e) => e.type === "core.tool_result" && e.payload.toolCallId === "c2",
+    ) as CoreEventOf<"core.tool_result">
+    expect(denied.payload.content).toEqual([{ type: "text", text: "Approval denied" }])
+    expect(logged[logged.indexOf(denied) + 1]?.type).not.toBe("core.system_note")
+  })
+
+  it("A4：批准后工具抛错 → isError 结果后照样有说明（批准后开始执行了）", async () => {
+    const { logged } = await approveAndResume({
+      turns: [{ drafts: [callTool("c1", "send_email", {})] }, { drafts: [say("失败了")] }],
+      tools: [
+        sendEmail(() => {
+          throw new Error("SMTP down")
+        }),
+      ],
+      decisions: [{ toolCallId: "c1", approved: true, by: "u-wang" }],
+    })
+    const idx = logged.findIndex((e) => e.type === "core.tool_result")
+    const result = logged[idx] as CoreEventOf<"core.tool_result">
+    expect(result.payload.isError).toBe(true)
+    expect(logged[idx + 1]?.type).toBe("core.system_note")
+  })
+
+  it("A7：批准后执行中被用户停止（可重放工具抛 signal.reason）→ 落停止口径的做了一半，后面有说明", async () => {
+    const controller = new AbortController()
+    const tool: Tool = {
+      ...sendEmail(),
+      risk: "low",
+      execute: () => {
+        controller.abort(new RunStop())
+        controller.signal.throwIfAborted()
+      },
+    }
+    const { logged, second } = await approveAndResume({
+      turns: [{ drafts: [callTool("c1", "send_email", {})] }],
+      tools: [tool],
+      decisions: [{ toolCallId: "c1", approved: true, by: "u-wang" }],
+      extra: { signal: controller.signal },
+    })
+    expect(second.result.status).toBe("paused")
+    const idx = logged.findIndex((e) => e.type === "core.tool_result")
+    const result = logged[idx] as CoreEventOf<"core.tool_result">
+    expect(result.payload.content).toEqual([{ type: "text", text: STOPPED_IN_PROGRESS_TEXT }])
+    expect(logged[idx + 1]?.type).toBe("core.system_note")
   })
 })
 
@@ -1912,6 +2044,7 @@ describe("上线前审查修复（2026-09-10）", () => {
       "tool_call",
       "user_message",
       "tool_result",
+      "system_note", // 批准说明与结果同批落
     ])
   })
 })
@@ -2004,6 +2137,7 @@ describe("审查遗留 R1 / R2", () => {
       "approval_decision",
       "tool_started",
       "tool_result",
+      "system_note", // 批准说明与结果同批落
       "run_ended",
     ])
   })

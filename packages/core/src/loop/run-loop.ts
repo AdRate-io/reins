@@ -38,6 +38,7 @@ import { isModelInvisibleByDefault } from "../projection/filter.js"
 import { project, resolveReserveTokens } from "../projection/project.js"
 import { isModelOutput } from "../replay/replay.js"
 import { readTimeline } from "../store/read-timeline.js"
+import { approvedCallNoteDraft } from "./approval-note.js"
 import { toolBatchOf } from "./batch.js"
 import { handoffOpeningDrafts } from "./handoff.js"
 import {
@@ -1704,10 +1705,13 @@ async function* executeToolCalls(
   }
 
   const summary: ExecuteSummary = { executed: 0, interruptions: [] }
-  /** 先落工具与钩子留的痕（memory_op、approval_decision 等），再落这条结果 —— 每条结果路径都走这里，留痕永远排在结果前 */
-  const settle = async (draft: EventDraft): Promise<Event[]> => [
+  /**
+   * 先落工具与钩子留的痕（memory_op、approval_decision 等），再落这条结果 —— 每条结果路径都走这里，留痕永远排在结果前。
+   * 多条草稿同一次 append（结果 + 批准说明，见 approval-note.ts）
+   */
+  const settle = async (...drafts: EventDraft[]): Promise<Event[]> => [
     ...(await flush()),
-    ...(await append([draft])),
+    ...(await append(drafts)),
   ]
 
   // 输出触顶时最后一个调用（OPT-261125-2）：问模型段已把它与 OUTPUT_LIMIT_NOT_EXECUTED_TEXT 回执同批落下（BUG-261212-3），
@@ -1965,7 +1969,12 @@ async function* executeToolCalls(
       result = { ...result, payload: { ...result.payload, content: refs.content } }
     // 存储故障的原因记一条模型不可见的 core.error（经 settle 的 flush 排在结果之前），模型只看到"读不出来"
     for (const failure of refs.storageFailures) ctx.emit(failure)
-    yield* await settle(result)
+    // 宿主批准过的调用执行了：结果与批准说明同批落盘（OPT-261216-2）。只有这一处——其余收尾路径都没进 execute，各自已有结论
+    const note =
+      decided?.approved === true && cfg.announceApprovals !== false
+        ? [approvedCallNoteDraft(call, decided.by)]
+        : []
+    yield* await settle(result, ...note)
     // 宿主中止：本条结果已落，余下的调用不再执行、留作 pending；循环下一轮开头据 signal 直接 paused(host)
     if (cfg.signal?.aborted) break
   }

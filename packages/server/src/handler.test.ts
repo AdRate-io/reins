@@ -632,11 +632,12 @@ describe("审批暂停与跨请求恢复", () => {
       "approval_decision",
       "tool_started",
       "tool_result",
+      "system_note", // 批准说明与结果同批落（announceApprovals 缺省开）
       "model_text",
       "budget_usage",
       "run_ended",
     ])
-    expect(resultOf(frames)).toEqual({ status: "done", sessionId: "s1", lastSeq: 14 })
+    expect(resultOf(frames)).toEqual({ status: "done", sessionId: "s1", lastSeq: 15 })
     const res = (await logged(log, "s1")).find(
       (e) => e.type === "core.tool_result",
     ) as CoreEventOf<"core.tool_result">

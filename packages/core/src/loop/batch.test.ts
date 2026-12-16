@@ -607,7 +607,14 @@ describe("ToolBatch.events（BUG-261212-6）：本批开始之后落日志的非
       }),
     )
     expect(seen[0]).toEqual(["beforeTool:c1", []])
-    expect(seen[1]).toEqual(["onTurnEnd", ["tool_started:c1", "tool_result:c1"]])
+    expect(seen[1]).toEqual([
+      "onTurnEnd",
+      [
+        "tool_started:c1",
+        "tool_result:c1",
+        'system_note:This "deploy" call ran after it was approved by boss.',
+      ],
+    ])
     expect(seen[2]).toEqual(["beforeModel", []])
   })
 

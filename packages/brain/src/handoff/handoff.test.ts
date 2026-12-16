@@ -522,12 +522,13 @@ describe("handoff × 审批同轮（R2）", () => {
     expect(handoffs).toEqual([[SESSION, second.result.toSessionId]])
     expect(lowering.requests).toHaveLength(1)
     const old = await all(log)
-    expect(types(old).slice(-7)).toEqual([
+    expect(types(old).slice(-8)).toEqual([
       "tools_bound", // 续跑起步同样留快照：每个 run 的第一条，排在 run_resumed / 回执之前
       "run_resumed",
       "approval_decision",
       "tool_started", // deploy 是写工具：执行前先记开始动手
       "tool_result",
+      "system_note", // 批准说明与结果同批落
       "handoff",
       "run_ended",
     ])

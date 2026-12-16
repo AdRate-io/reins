@@ -741,9 +741,11 @@ describe("approval：批准有效期 ttlMs", () => {
     )
     expect(second.result.status).toBe("done")
     expect(executed).toEqual(["deploy:prod"])
-    expect(decisionsOf(await all(log)).map((d) => [d.payload.by, d.payload.approved])).toEqual([
-      ["boss", true],
-    ])
+    const logged = await all(log)
+    expect(decisionsOf(logged).map((d) => [d.payload.by, d.payload.approved])).toEqual([["boss", true]])
+    // 有效期内执行了：结果后紧跟批准说明
+    const result = resultOf(logged, "c1")
+    expect(logged[logged.indexOf(result as CoreEvent) + 1]?.type).toBe("core.system_note")
   })
 
   it("过期批准：不执行，留 approval_decision(by=approval.expired) 排在错误结果之前，模型看到可重新发起的说明", async () => {
@@ -773,6 +775,10 @@ describe("approval：批准有效期 ttlMs", () => {
     expect(expired?.payload.reason).toContain("beyond the 60000 ms lifetime")
     // 留痕在结果之前
     expect(logged.indexOf(expired as CoreEvent)).toBeLessThan(logged.indexOf(result as CoreEvent))
+    // 过期走 beforeTool block、没进 execute：不出批准说明（OPT-261216-2）
+    expect(logged.some((e) => e.type === "core.system_note" && e.payload.meta?.approval !== undefined)).toBe(
+      false,
+    )
   })
 
   it("findExpiredApproval：缺请求或缺批准都不算过期；只比最后一条请求之后的批准；恰好等于 ttl 不过期", () => {
