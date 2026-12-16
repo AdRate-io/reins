@@ -225,7 +225,7 @@
 
 ## reins 主动告知：下一版的处境事实（2026-12-16 起草，未发布）
 
-1. **每条用户消息前带送达时刻**（lowering-fetch / lowering-pi，`messageTimes` 缺省开）：`[2026-12-13 10:00 UTC] `，取事件 `at`、在信任框外，不落盘。`submit` 投递、分支回报都是 user_message，一律带，时刻是循环拉到它的那一刻。升级后已有会话的第一个请求从第一条用户消息起缓存不命中一次。
+1. **每条用户消息前带送达时刻**（lowering-fetch / lowering-pi，`messageTimes` 缺省开）：`[2026-12-13 10:00 UTC] `，取事件 `at`、在信任框外，不落盘。`submit` 投递、分支回报都是 user_message，一律带，时刻是循环拉到它的那一刻（升级那一刻正在聊的会话多一次缓存不命中，可忽略）。
 2. **批准过的调用执行后多一条模型可见的说明**（core，`announceApprovals` 缺省开）：`This "<工具名>" call ran after it was approved by <by>.`。你们不用 `approval` 的 ask 暂停（宿主包装层提待办），走不到这条；若以后经 `decisions` 批准，`by` 形如标识符时会给模型看到，别放要对模型保密的值。
 3. **`recall` / `session_recall` 取回用户消息时表头带 `sent at …`**（brain）。
 
