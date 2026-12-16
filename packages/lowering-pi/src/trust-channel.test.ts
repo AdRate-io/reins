@@ -293,6 +293,7 @@ describe("可信通道：onPayload 之后的请求体按信任呈现", () => {
       it("同一组事件的文本长相：system 信任说明是 system 角色、模型 pin 与 untrusted 索引在 user 位置、分支回复 / 任务按片段加框", async () => {
         const { fetch, bodies } = captureFetch(t.sse)
         const lowering = new PiAiLowering({
+          messageTimes: false,
           apiKey: () => "k",
           fetch,
           requestOptions: () => ({ reasoningEffort: "medium" }),
@@ -339,6 +340,7 @@ describe("可信通道：onPayload 之后的请求体按信任呈现", () => {
         ]
         const { fetch, bodies } = captureFetch(t.sse)
         const lowering = new PiAiLowering({
+          messageTimes: false,
           apiKey: () => "k",
           fetch,
           requestOptions: () => ({ reasoningEffort: "medium" }),
@@ -360,6 +362,7 @@ describe("可信通道：onPayload 之后的请求体按信任呈现", () => {
 
       it("落点：模型 pin 与 untrusted 索引记 lossy(user-role) 并用 core 同一句说明，且在矩阵声明内", () => {
         const lowering = new PiAiLowering({
+          messageTimes: false,
           apiKey: () => "k",
           requestOptions: () => ({ reasoningEffort: "medium" }),
         })
@@ -385,6 +388,7 @@ describe("可信通道：onPayload 之后的请求体按信任呈现", () => {
       it("同一视图两次请求，发出的请求体逐字节相同（标记每请求随机，但改写后不上线）", async () => {
         const { fetch, bodies } = captureFetch(t.sse)
         const lowering = new PiAiLowering({
+          messageTimes: false,
           apiKey: () => "k",
           fetch,
           requestOptions: () => ({ reasoningEffort: "medium" }),
@@ -399,6 +403,7 @@ describe("可信通道：onPayload 之后的请求体按信任呈现", () => {
       it("trustMarkers: false：不加任何信任框，说明的 <system_note kind> 类别标签照加（system 角色也带）", async () => {
         const { fetch, bodies } = captureFetch(t.sse)
         const lowering = new PiAiLowering({
+          messageTimes: false,
           apiKey: () => "k",
           fetch,
           trustMarkers: false,
@@ -421,7 +426,7 @@ describe("可信通道：onPayload 之后的请求体按信任呈现", () => {
   }
 
   it("不收中途 system 的型号（Sonnet 5）：system 信任的说明也走 user 位置，内层原样", () => {
-    const lowering = new PiAiLowering({ apiKey: () => "k" })
+    const lowering = new PiAiLowering({ messageTimes: false, apiKey: () => "k" })
     const req = lowering.toRequest({
       events: timeline(),
       model: { provider: "anthropic", id: "claude-sonnet-5" },
@@ -440,7 +445,7 @@ describe("可信通道：onPayload 之后的请求体按信任呈现", () => {
 
   it("compaction：trust model 与现行逐字节一致；untrusted 才包框", () => {
     seq = 0
-    const lowering = new PiAiLowering({ apiKey: () => "k" })
+    const lowering = new PiAiLowering({ messageTimes: false, apiKey: () => "k" })
     const mk = (trust: "model" | "untrusted") =>
       ev({
         type: "core.compaction",
@@ -464,7 +469,7 @@ describe("可信通道：onPayload 之后的请求体按信任呈现", () => {
   })
 
   it("呈现后没有非空内容的用户消息（untrusted 的全空文本）：不发、记 dropped 且在矩阵声明内", () => {
-    const lowering = new PiAiLowering({ apiKey: () => "k" })
+    const lowering = new PiAiLowering({ messageTimes: false, apiKey: () => "k" })
     const empty = ev({
       type: "core.user_message",
       actor: "host",

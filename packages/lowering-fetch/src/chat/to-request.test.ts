@@ -67,7 +67,11 @@ function encode(
   extra: Partial<Parameters<typeof encodeChatRequest>[0]> = {},
 ) {
   return encodeChatRequest({
-    ir: eventsToIr({ events, target: { provider: model.provider, api: model.api, model: model.id } }),
+    ir: eventsToIr({
+      messageTimes: false,
+      events,
+      target: { provider: model.provider, api: model.api, model: model.id },
+    }),
     events,
     model,
     capabilities: capabilitiesOf(model),

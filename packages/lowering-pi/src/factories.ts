@@ -31,6 +31,8 @@ export interface BoundModelOptions {
   headers?: Record<string, string | null>
   /** 信任框（untrusted / relayed / 用户位置的 system_note），见 `PiAiLoweringOptions.trustMarkers`。缺省开；关掉是宿主自担风险 */
   trustMarkers?: boolean
+  /** 用户消息最前面加送达时刻 `[YYYY-MM-DD HH:MM UTC] `（取事件 `at`，不进信任框，与 `trustMarkers` 无关）。缺省 true；关掉后模型分不出隔了 5 分钟还是 3 天 */
+  messageTimes?: boolean
 }
 
 /** 只在 baseUrl 模式下登记进 ModelDefinition 的能力字段（contextWindow 两种模式都可用，不在此列） */
@@ -81,6 +83,7 @@ function bound(
     ...(opts.fetch ? { fetch: opts.fetch } : {}),
     ...(opts.headers ? { headers: opts.headers } : {}),
     ...(opts.trustMarkers !== undefined ? { trustMarkers: opts.trustMarkers } : {}),
+    ...(opts.messageTimes !== undefined ? { messageTimes: opts.messageTimes } : {}),
     // 不带 baseUrl：窗口无处登记进 ModelDefinition，经低层覆盖函数只改本模型的口径
     ...(!opts.baseUrl && contextWindow !== undefined
       ? {

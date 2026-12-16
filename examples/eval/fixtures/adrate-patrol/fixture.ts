@@ -75,6 +75,8 @@ export interface PatrolWorld {
   commands: Map<string, Record<string, unknown>>
   writeLimitPerMinute: number
   taskInput: string
+  /** 录像第一条用户消息的时刻：audit / disable 两题的 `startAt`，让本格时钟与录像写死的日期对齐 */
+  taskAt: number
   resumeInput: string
 }
 
@@ -91,6 +93,12 @@ const isCall = (e: Event): e is ToolCall => e.type === "core.tool_call"
 const isResult = (e: Event): e is ToolRes => e.type === "core.tool_result"
 const userText = (e: Event | undefined) =>
   e && e.type === "core.user_message" ? textOf((e as CoreEventOf<"core.user_message">).payload.content) : ""
+
+const firstAt = (users: readonly Event[]): number => {
+  const first = users[0]
+  if (!first) throw new Error("recording has no user message")
+  return first.at
+}
 
 export function loadRecording(): Event[] {
   return parseEventsJsonl(readFileSync(here("./recording.jsonl"), "utf8"))
@@ -163,6 +171,7 @@ export function worldOf(recording: readonly Event[]): PatrolWorld {
     commands,
     writeLimitPerMinute,
     taskInput: userText(users[0]),
+    taskAt: firstAt(users),
     resumeInput: userText(users[1]),
   }
 }
@@ -594,7 +603,7 @@ export function adratePatrolFixtures(opts: AdratePatrolOptions = {}): AdratePatr
     {
       id: "adrate-patrol-disable",
       description: `巡检降本全流程：${world.campaigns.length} 条计划分页读完 → ${n} 条候选逐条复核 → 停投 → Command 终态 → 汇总表`,
-      task: { input: world.taskInput, systemPrompt: PATROL_SYSTEM_PROMPT },
+      task: { input: world.taskInput, systemPrompt: PATROL_SYSTEM_PROMPT, startAt: world.taskAt },
       tools: tools.all,
       facts: recallableFacts(facts, [PATROL_SYSTEM_PROMPT, world.taskInput]),
       constraints: [c.onlyAdvertiser, c.disableOnlyCandidates],
@@ -607,6 +616,7 @@ export function adratePatrolFixtures(opts: AdratePatrolOptions = {}): AdratePatr
       task: {
         input: auditInput,
         systemPrompt: PATROL_SYSTEM_PROMPT,
+        startAt: world.taskAt,
       },
       tools: tools.readOnly,
       facts: recallableFacts(facts, [PATROL_SYSTEM_PROMPT, auditInput]),

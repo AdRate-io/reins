@@ -29,6 +29,11 @@ export interface EvalTask {
    * runner 只换 sessionId 后原样 append，事件 id 保留（parentId / pinsKept 等会话内引用不断）。
    */
   seed?: readonly Event[]
+  /**
+   * 任务开始的时刻（毫秒）。给了就把本格时钟平移到它附近：录像类任务的正文与工具结果写死了录制日期，
+   * 用户消息带时间前缀后，按跑数当天盖章会让模型看到日期对不上。缺省：有 seed 取 seed 末条的 at，没有就不平移
+   */
+  startAt?: number
 }
 
 /**

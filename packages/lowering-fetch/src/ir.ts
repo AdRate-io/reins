@@ -6,7 +6,7 @@
  * 2. **后移**——"同批 tool_result 必须紧跟 tool_use"是厂商硬规则，而时间线里说明、摘要、用户插话都可能落在两者之间；
  *    结果没到齐时它们先攒着，到齐后按原顺序放出（`deferred: true`）。日志顺序不动（宪法二），只在翻译产物里挪位；
  * 3. **按信任呈现**——长相只经 core `presentParts` / `presentNote` / `presentCompaction` 定（全线一致，这里不判 trust）：
- *    用户消息的位置在三条线上都是"用户位置"，这里就呈现好；tool_result **保留原始片段**——Anthropic 原生引用的旁注、
+ *    用户消息的位置在三条线上都是"用户位置"，这里就经 `presentUserMessage` 呈现好（含框外的送达时刻）；tool_result **保留原始片段**——Anthropic 原生引用的旁注、
  *    Chat 上浮的附件会挪到用户位置，只有 encoder 知道最终落点，由它按落点调 `presentParts`（呈现两次会重复包框）；
  *    说明只呈现内层，外层 `<system_note kind>` 与角色由 encoder 按 `systemTrusted` 定。转义过本框闭合的记 `escaped`。
  *
@@ -20,7 +20,7 @@ import {
   type LandingRecord,
   presentCompaction,
   presentNote,
-  presentParts,
+  presentUserMessage,
   type SystemNotePayload,
 } from "@reinsjs/core"
 
@@ -86,6 +86,8 @@ export interface IrInput {
    * 关掉后说明外层的 `<system_note kind>` 照加（那是说明的类别标签、不是信任框，system 角色与 user 位置都套）
    */
   trustMarkers?: boolean
+  /** 用户消息最前面加送达时刻 `[YYYY-MM-DD HH:MM UTC] `（取事件 `at`，不进信任框，与 `trustMarkers` 无关）。缺省 true；关掉后模型分不出隔了 5 分钟还是 3 天 */
+  messageTimes?: boolean
 }
 
 export const DEFERRED_NOTE =
@@ -116,6 +118,7 @@ export function foreignOrigin(a: ModelOrigin, target: ModelOrigin): boolean {
 export function eventsToIr(input: IrInput): IrItem[] {
   const { target } = input
   const markers = input.trustMarkers !== false
+  const times = input.messageTimes !== false
   const items: IrItem[] = []
   let group: { origin: ModelOrigin; blocks: IrBlock[]; at: number } | null = null
   /** 已下发 tool_call、结果还没到的调用 id；非空即"这批结果没到齐" */
@@ -159,7 +162,7 @@ export function eventsToIr(input: IrInput): IrItem[] {
     switch (e.type) {
       case "core.user_message": {
         flush()
-        const c = presentParts(e, e.payload.content, "user", { markers })
+        const c = presentUserMessage(e, { markers, times })
         place({ kind: "user", event: e, parts: c.parts, escaped: c.escaped, deferred: false })
         break
       }

@@ -17,13 +17,14 @@
  * 但这里接受任何 user_message 的 seq——取回的是原话，拒绝纯文本消息没有意义。取回内容以 tool_result 进上下文，
  * 缺省 untrusted：旧消息重读一遍是"看资料"，不该被当成新指令再执行一次，这正是想要的。
  */
-import type {
-  ContentPart,
-  CoreEventOf,
-  Tool,
-  ToolCallEvent,
-  ToolContext,
-  ToolResultEvent,
+import {
+  type ContentPart,
+  type CoreEventOf,
+  type Tool,
+  type ToolCallEvent,
+  type ToolContext,
+  type ToolResultEvent,
+  utcMinuteOf,
 } from "@reinsjs/core"
 import { authorOf } from "../sessions/text.js"
 import { FETCH_BLOB_TOOL_NAME } from "../spill/rules.js"
@@ -114,7 +115,9 @@ export async function recallResult(
   if (user) {
     // 写明作者与来源（与 session_read 同一口径）：分支回复、分支任务、宿主投递不是用户说的
     const source = typeof user.provenance?.source === "string" ? user.provenance.source : undefined
-    const header = `[Recalled ${authorOf(user.actor, source)} message seq ${args.seq}. Original content follows verbatim.]`
+    // 送达时刻跟着原话回来（与降级层用户消息时间前缀同一写法）：被折叠的消息连同时间一起消失，取回时也要拿得回
+    const sent = utcMinuteOf(user.at)
+    const header = `[Recalled ${authorOf(user.actor, source)} message seq ${args.seq}${sent ? `, sent at ${sent}` : ""}. Original content follows verbatim.]`
     return { content: [{ type: "text", text: header }, ...user.payload.content], isError: false }
   }
   if (!result) {

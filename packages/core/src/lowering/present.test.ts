@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest"
 import type { ContentPart, Event, Trust } from "../events/base.js"
+import type { CoreEventOf } from "../events/core.js"
 import type { EventDraft } from "../events/create.js"
 import { handoffOpeningDrafts } from "../loop/handoff.js"
 import {
@@ -8,7 +9,9 @@ import {
   presentCompaction,
   presentNote,
   presentParts,
+  presentUserMessage,
   systemNoteFrame,
+  utcMinuteOf,
 } from "./present.js"
 
 const ev = (over: Partial<Event> = {}): Event =>
@@ -281,5 +284,54 @@ describe("presentNote / presentCompaction", () => {
     expect(presentCompaction(ev({ trust: "untrusted" }), "sum").text).toBe(
       `<untrusted-${SUF} source="user">\nsum\n</untrusted-${SUF}>`,
     )
+  })
+})
+
+describe("用户消息的送达时刻（utcMinuteOf / presentUserMessage，OPT-261216-4）", () => {
+  const AT = Date.UTC(2026, 11, 13, 10, 0, 59)
+  const STAMP = "[2026-12-13 10:00 UTC] "
+  const um = (content: ContentPart[], over: Partial<Event> = {}) =>
+    ev({ at: AT, payload: { content }, ...over }) as CoreEventOf<"core.user_message">
+
+  it("B1：到分钟的 UTC 写法（秒数截掉不进位）；非法时刻回 undefined", () => {
+    expect(utcMinuteOf(AT)).toBe("2026-12-13 10:00 UTC")
+    expect(utcMinuteOf(Number.NaN)).toBeUndefined()
+    expect(utcMinuteOf(8.64e15 + 1)).toBeUndefined()
+  })
+
+  it("B2：principal 文本 → 时刻是独立片段、在最前、不带 trust 键", () => {
+    const r = presentUserMessage(um([t("hi")]))
+    expect(r.parts).toEqual([
+      { type: "text", text: STAMP },
+      { type: "text", text: "hi" },
+    ])
+    expect("trust" in (r.parts[0] as object)).toBe(false)
+  })
+
+  it("B2：untrusted / system 档的时刻都在框外", () => {
+    const untrusted = presentUserMessage(um([t("外部内容")], { trust: "untrusted" }))
+    expect(untrusted.parts[0]).toEqual({ type: "text", text: STAMP })
+    expect((untrusted.parts[1] as { text: string }).text.startsWith(`<untrusted-${SUF}`)).toBe(true)
+    const system = presentUserMessage(um([t("框架的话", "system")], { trust: "system" }))
+    expect(system.parts[0]).toEqual({ type: "text", text: STAMP })
+    expect((system.parts[1] as { text: string }).text.startsWith("<system_note>")).toBe(true)
+  })
+
+  it("B2：times: false 与 presentParts 逐项相等；markers: false 仍带时刻", () => {
+    const e = um([t("外部内容")], { trust: "untrusted" })
+    expect(presentUserMessage(e, { times: false })).toEqual(presentParts(e, e.payload.content, "user"))
+    expect(presentUserMessage(e, { markers: false }).parts).toEqual([
+      { type: "text", text: STAMP },
+      { type: "text", text: "外部内容" },
+    ])
+  })
+
+  it("B2：全空文本不加；纯图片是时刻 + 图片；at 非法不加", () => {
+    expect(presentUserMessage(um([t("")])).parts).toEqual([{ type: "text", text: "" }])
+    expect(presentUserMessage(um([])).parts).toEqual([])
+    expect(presentUserMessage(um([img])).parts).toEqual([{ type: "text", text: STAMP }, img])
+    expect(presentUserMessage(um([t("hi")], { at: Number.NaN })).parts).toEqual([
+      { type: "text", text: "hi" },
+    ])
   })
 })

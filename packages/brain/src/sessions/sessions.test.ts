@@ -656,7 +656,7 @@ describe("session_recall", () => {
       ],
     ])
     expect(await call({ seq: 1 })).toEqual({
-      text: '[Recalled user message seq 1 from session "past-2". Original content follows verbatim.]\nline one\nline two\n[image omitted: media is not carried across sessions]\n### grep\nSearch files.\nInput schema: {"type":"object"}',
+      text: '[Recalled user message seq 1 from session "past-2", sent at 2026-12-01 09:01 UTC. Original content follows verbatim.]\nline one\nline two\n[image omitted: media is not carried across sessions]\n### grep\nSearch files.\nInput schema: {"type":"object"}',
       isError: false,
     })
   })
@@ -677,13 +677,13 @@ describe("session_recall", () => {
       U("task", { actor: "model", trust: "model", provenance: { source: 'x"\ny', ref: "r" } }),
     ])
     expect((await call({ seq: 1 })).text).toBe(
-      '[Recalled host message seq 1 from session "past-2". Original content follows verbatim.]\nplain',
+      '[Recalled host message seq 1 from session "past-2", sent at 2026-12-01 09:01 UTC. Original content follows verbatim.]\nplain',
     )
     expect((await call({ seq: 2 })).text).toBe(
-      '[Recalled host("fork.reply") message seq 2 from session "past-2". Original content follows verbatim.]\nReply from branch "b":\nfound it',
+      '[Recalled host("fork.reply") message seq 2 from session "past-2", sent at 2026-12-01 09:02 UTC. Original content follows verbatim.]\nReply from branch "b":\nfound it',
     )
     expect((await call({ seq: 3 })).text).toBe(
-      '[Recalled model("x\\"\\ny") message seq 3 from session "past-2". Original content follows verbatim.]\ntask',
+      '[Recalled model("x\\"\\ny") message seq 3 from session "past-2", sent at 2026-12-01 09:03 UTC. Original content follows verbatim.]\ntask',
     )
     // 与 session_read 的发言者同一口径
     const raw: Event[] = []

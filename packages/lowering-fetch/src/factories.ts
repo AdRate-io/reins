@@ -51,6 +51,8 @@ export interface ModelOptions {
   fetch?: typeof globalThis.fetch
   timeoutMs?: number
   trustMarkers?: boolean
+  /** 用户消息最前面加送达时刻 `[YYYY-MM-DD HH:MM UTC] `（取事件 `at`，不进信任框，与 `trustMarkers` 无关）。缺省 true；关掉后模型分不出隔了 5 分钟还是 3 天 */
+  messageTimes?: boolean
 }
 
 /** @deprecated 改名为 ModelOptions（三条线共用同一组选项），保留别名 */
@@ -75,7 +77,10 @@ export function definitionOf(
   provider: string,
   id: string,
   api: FetchApi,
-  opts: Omit<ModelOptions, "apiKey" | "requestOptions" | "fetch" | "timeoutMs" | "trustMarkers">,
+  opts: Omit<
+    ModelOptions,
+    "apiKey" | "requestOptions" | "fetch" | "timeoutMs" | "trustMarkers" | "messageTimes"
+  >,
 ): FetchModel {
   // 同 id 可能两条协议各有一份内置定义（OpenAI），按工厂指定的协议精确取
   const found = findBuiltin(provider, id, api)
@@ -128,6 +133,7 @@ function bound(provider: string, id: string, model: FetchModel, opts: ModelOptio
     ...(opts.fetch ? { fetch: opts.fetch } : {}),
     ...(opts.timeoutMs !== undefined ? { timeoutMs: opts.timeoutMs } : {}),
     ...(opts.trustMarkers !== undefined ? { trustMarkers: opts.trustMarkers } : {}),
+    ...(opts.messageTimes !== undefined ? { messageTimes: opts.messageTimes } : {}),
   }
   return { model: { provider, id }, lowering: new FetchLowering(loweringOpts) }
 }

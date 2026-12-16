@@ -146,6 +146,8 @@ function fixture(
   const adapter = scriptedAdapter(script)
   const events: Event[] = []
   const middleware = reinsMiddleware({
+    // 本文件的主题不是时间：关掉用户消息时刻，断言照旧比原文（缺省形状在 messages.test 与下方转交用例）
+    messageTimes: false,
     sessionId: SESSION,
     log,
     blobs,
@@ -189,6 +191,15 @@ function fixture(
 const user = (text: string): ModelMessage => ({ role: "user", content: text })
 
 describe("reinsMiddleware：基本流程", () => {
+  it("messageTimes 经 reinsMiddleware 转交：true 时模型收到的用户消息带送达时刻，false（本文件夹具）不带", async () => {
+    const on = fixture([{ blocks: [say("好")] }], [], { messageTimes: true })
+    await on.run({ messages: [user("hi")] })
+    expect(JSON.stringify(on.adapter.calls[0]?.messages)).toMatch(/UTC\] /)
+    const off = fixture([{ blocks: [say("好")] }])
+    await off.run({ messages: [user("hi")] })
+    expect(JSON.stringify(off.adapter.calls[0]?.messages)).not.toMatch(/UTC\]/)
+  })
+
   it("窗口 / 预留不合规在构造时就抛 RangeError，不等到投影（此时 tools_bound 与用户消息已落日志）（全库审查 2026-11-25 第二波返修）", () => {
     const base = { sessionId: SESSION, log: new InMemoryEventLog() }
     for (const [contextWindow, reserveTokens] of [

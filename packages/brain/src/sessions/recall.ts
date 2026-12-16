@@ -20,6 +20,7 @@ import {
   type Transcript,
   type TranscriptCall,
   transcriptOf,
+  utcMinuteOf,
 } from "@reinsjs/core"
 import { isTextMime } from "../spill/spill.js"
 import { SESSION_RECALL_TOOL_NAME, sessionStorageErrorText } from "./rules.js"
@@ -128,7 +129,9 @@ export function createRecaller(opts: {
       case "core.user_message": {
         // 写明作者与来源（与 session_read 同一口径）：分支回复、分支任务、宿主投递不是用户说的
         const source = typeof line.provenance?.source === "string" ? line.provenance.source : undefined
-        header = `[Recalled ${authorOf(line.actor, source)} message seq ${seq} from session ${shownId}. Original content follows verbatim.]`
+        // 送达时刻与 recall 同一写法（core utcMinuteOf）
+        const sent = utcMinuteOf(line.at)
+        header = `[Recalled ${authorOf(line.actor, source)} message seq ${seq} from session ${shownId}${sent ? `, sent at ${sent}` : ""}. Original content follows verbatim.]`
         body = flattenForRecall(p.content)
         break
       }

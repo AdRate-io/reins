@@ -354,6 +354,60 @@ describe("runEval：对照运行器", () => {
     ).rejects.toThrow(/must run contiguously from seq 1/)
   })
 
+  it("本格时钟对齐录像（EvalTask.startAt，缺省 seed 末条 at）：只平移本格时间原点，seed 原样，报告时间不受影响", async () => {
+    const registry = createCoreRegistry()
+    const SEED_AT = Date.UTC(2026, 8, 8, 2, 0)
+    const seed: Event[] = [
+      createCoreEvent(registry, {
+        sessionId: "old",
+        seq: 1,
+        at: SEED_AT,
+        type: "core.user_message",
+        actor: "user",
+        payload: { content: [{ type: "text", text: "earlier" }] },
+      }),
+      createCoreEvent(registry, {
+        sessionId: "old",
+        seq: 2,
+        at: SEED_AT + 5 * 60_000,
+        type: "core.model_text",
+        actor: "model",
+        payload: { text: "noted" },
+      }),
+    ]
+    const run = async (task: EvalFixture["task"]) => {
+      const report = await runEval({
+        fixtures: [{ ...fixture, tools: [], facts: [], task }],
+        arms: [thresholdArm()],
+        lowering: new ScriptedLowering(() => ({ drafts: [say("Done")] })),
+        model: MODEL,
+        ...deterministic(),
+      })
+      const o = report.outcomes[0]
+      if (!o) throw new Error("unreachable")
+      return { report, timeline: o.timeline }
+    }
+    const CLOCK0 = 1_800_000_000_000
+    // ① 有 seed：seed 的 at 原样，任务第一条新事件紧跟 seed 末条（不到 1 分钟）
+    const a = await run({ input: "continue", seed })
+    expect(a.timeline.slice(0, 2).map((e) => e.at)).toEqual([SEED_AT, SEED_AT + 5 * 60_000])
+    const firstNew = a.timeline[2]?.at ?? 0
+    expect(firstNew).toBeGreaterThan(SEED_AT + 5 * 60_000)
+    expect(firstNew - (SEED_AT + 5 * 60_000)).toBeLessThan(60_000)
+    // ④ 报告时间走未平移的时钟
+    expect(a.report.startedAt).toBeGreaterThan(CLOCK0)
+    expect(a.report.finishedAt).toBeGreaterThan(a.report.startedAt)
+    expect(a.report.finishedAt - CLOCK0).toBeLessThan(3_600_000)
+    // ② 无 seed、给 startAt：第一条新事件在 startAt 之后不到 1 分钟
+    const b = await run({ input: "go", startAt: SEED_AT })
+    expect((b.timeline[0]?.at ?? 0) - SEED_AT).toBeGreaterThanOrEqual(0)
+    expect((b.timeline[0]?.at ?? 0) - SEED_AT).toBeLessThan(60_000)
+    // ③ 都没有：不平移，取 opts.now 原样
+    const c = await run({ input: "go" })
+    expect(c.timeline[0]?.at ?? 0).toBeGreaterThan(CLOCK0)
+    expect((c.timeline[0]?.at ?? 0) - CLOCK0).toBeLessThan(60_000)
+  })
+
   it("配置错误在开跑前报：事实没 expect 也没 judge、臂名重复；有 judge 时用 judge 打分", async () => {
     let called = 0
     const neverCalled: Lowering = {

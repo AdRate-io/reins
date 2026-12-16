@@ -28,6 +28,7 @@ import {
   presentCompaction,
   presentNote,
   presentParts,
+  presentUserMessage,
   renderToolReference,
   type SystemNotePayload,
   systemNoteFrame,
@@ -186,6 +187,8 @@ export interface ToContextInput {
    * 但说明外层的 `<system_note kind>` 是类别标签、不是信任框，system 角色与 user 位置都照加
    */
   trustMarkers?: boolean
+  /** 用户消息最前面加送达时刻 `[YYYY-MM-DD HH:MM UTC] `（取事件 `at`，不进信任框，与 `trustMarkers` 无关）。缺省 true；关掉后模型分不出隔了 5 分钟还是 3 天 */
+  messageTimes?: boolean
   /**
    * 中途 system 说明的内部标记（发出前由 onPayload 改写时按它认）。PiAiLowering 每个请求传一枚 `newSystemNoteMark()`；
    * 缺省静态 `SYSTEM_NOTE_MARK`，只供独立调用——此时用户文本以它开头会被当成说明（全库审查 2026-11-25 #3）
@@ -257,6 +260,7 @@ export function eventsToContext(input: ToContextInput): { context: Context; land
   const target: ModelOrigin = { provider: model.provider, api: model.api, model: model.id }
   const isAnthropic = model.api === "anthropic-messages"
   const present: PresentOptions = { markers: input.trustMarkers !== false }
+  const times = input.messageTimes !== false
   const messages: Message[] = []
   const landings: LandingRecord[] = []
 
@@ -336,7 +340,7 @@ export function eventsToContext(input: ToContextInput): { context: Context; land
       case "core.user_message": {
         flush()
         // 长相只经 core 呈现函数定（与 lowering-fetch 逐字一致）；事件本身不动
-        const c = presentParts(e, e.payload.content, "user", present)
+        const c = presentUserMessage(e, { ...present, times })
         const pc = toPiContent(c.parts, capabilities)
         // 呈现后没有非空内容（全空文本，"空文本段不产出框"后 untrusted 的空消息也在此列）：不发、记 dropped——
         // pi-ai 本来也会把空 user 消息整条丢掉，照实声明

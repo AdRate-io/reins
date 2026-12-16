@@ -56,6 +56,8 @@ export interface PiAiLoweringOptions {
    * 类别标签照加，system 角色与 user 位置都套）
    */
   trustMarkers?: boolean
+  /** 用户消息最前面加送达时刻 `[YYYY-MM-DD HH:MM UTC] `（取事件 `at`，不进信任框，与 `trustMarkers` 无关）。缺省 true；关掉后模型分不出隔了 5 分钟还是 3 天 */
+  messageTimes?: boolean
   /**
    * 覆盖 reins 认的上下文窗口（按模型返回；undefined = 用内置表 / ModelDefinition 的值）。
    * 只改 capabilities().contextWindow——整理请求、阈值兜底、感知都按它算；不改发给 pi-ai 的请求。
@@ -125,6 +127,7 @@ export class PiAiLowering implements Lowering<PiLoweredPayload> {
       ...(input.tools ? { tools: input.tools } : {}),
       ...(input.systemPrompt !== undefined ? { systemPrompt: input.systemPrompt } : {}),
       ...(this.opts.trustMarkers !== undefined ? { trustMarkers: this.opts.trustMarkers } : {}),
+      ...(this.opts.messageTimes !== undefined ? { messageTimes: this.opts.messageTimes } : {}),
     })
     return {
       model: input.model,

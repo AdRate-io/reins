@@ -81,6 +81,7 @@ function encode(
   const capabilities = capabilitiesOf(model)
   return encodeResponsesRequest({
     ir: eventsToIr({
+      messageTimes: false,
       events,
       target: { provider: model.provider, api: model.api, model: model.id },
       trustMarkers: extra.trustMarkers ?? false,
@@ -436,7 +437,11 @@ describe("延迟加载（L1）：Responses 没有原生落点", () => {
       ]),
     ]
     const r = encodeResponsesRequest({
-      ir: eventsToIr({ events, target: { provider: mini.provider, api: mini.api, model: mini.id } }),
+      ir: eventsToIr({
+        messageTimes: false,
+        events,
+        target: { provider: mini.provider, api: mini.api, model: mini.id },
+      }),
       events,
       model: mini,
       capabilities: capabilitiesOf(mini),

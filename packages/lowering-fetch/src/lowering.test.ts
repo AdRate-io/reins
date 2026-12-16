@@ -92,6 +92,7 @@ describe("FetchLowering", () => {
       sse([delta({ role: "assistant", content: "你好" }, "stop"), usage(12, 3)]),
     ])
     const lowering = new FetchLowering({
+      messageTimes: false,
       apiKey: (p) => (p === "deepseek" ? "sk-test" : undefined),
       fetch,
       headers: { "x-trace": "t1" },
@@ -136,6 +137,7 @@ describe("FetchLowering", () => {
   it('缺 key 抛 LoweringError(missing_api_key)（不重试）；auth:"none" 的模型不要 key、凭证走 headers', async () => {
     const { fetch, captured } = fakeFetch([sse([delta({ content: "ok" }, "stop")])])
     const lowering = new FetchLowering({
+      messageTimes: false,
       apiKey: () => undefined,
       fetch,
       models: [
@@ -167,7 +169,7 @@ describe("FetchLowering", () => {
         status: 429,
       }),
     ])
-    const lowering = new FetchLowering({ apiKey: () => "k", fetch })
+    const lowering = new FetchLowering({ messageTimes: false, apiKey: () => "k", fetch })
     const req = lowering.toRequest({ events: [user("hi")], model: MODEL })
     const err = await collect(lowering.stream(req)).catch((e) => e)
     expect(err).toBeInstanceOf(HttpError)
@@ -203,13 +205,23 @@ describe("FetchLowering", () => {
       "data: [DONE]\n\n",
     ]
     // 10 帧 × 25ms ≈ 250ms，远超 timeoutMs=80，但每个空档都在 80 之内
-    const long = new FetchLowering({ apiKey: () => "k", fetch: dripFetch(frames, 25), timeoutMs: 80 })
+    const long = new FetchLowering({
+      messageTimes: false,
+      apiKey: () => "k",
+      fetch: dripFetch(frames, 25),
+      timeoutMs: 80,
+    })
     const ok = await collect(long.stream(long.toRequest({ events: [user("hi")], model: MODEL })))
     expect(ok.outcome).toMatchObject({ stopReason: "stop" })
     expect(ok.drafts).toEqual([expect.objectContaining({ payload: { text: "abcdefgh" } })])
 
     // 吐两帧后停住：空档超过 timeoutMs 判超时 error，已拼出的半截正文交出
-    const stall = new FetchLowering({ apiKey: () => "k", fetch: dripFetch(frames, 10, 2), timeoutMs: 80 })
+    const stall = new FetchLowering({
+      messageTimes: false,
+      apiKey: () => "k",
+      fetch: dripFetch(frames, 10, 2),
+      timeoutMs: 80,
+    })
     const cut = await collect(stall.stream(stall.toRequest({ events: [user("hi")], model: MODEL })))
     expect(cut.drafts).toEqual([expect.objectContaining({ payload: { text: "ab" } })])
     expect(cut.outcome).toMatchObject({ stopReason: "error" })
@@ -222,7 +234,12 @@ describe("FetchLowering", () => {
       `data: ${JSON.stringify(delta({}, "stop"))}\n\n`,
       "data: [DONE]\n\n",
     ]
-    const pinged = new FetchLowering({ apiKey: () => "k", fetch: dripFetch(keepAlive, 25), timeoutMs: 80 })
+    const pinged = new FetchLowering({
+      messageTimes: false,
+      apiKey: () => "k",
+      fetch: dripFetch(keepAlive, 25),
+      timeoutMs: 80,
+    })
     const alive = await collect(pinged.stream(pinged.toRequest({ events: [user("hi")], model: MODEL })))
     expect(alive.outcome).toMatchObject({ stopReason: "stop" })
     expect(alive.drafts).toEqual([expect.objectContaining({ payload: { text: "z" } })])
@@ -230,7 +247,7 @@ describe("FetchLowering", () => {
 
   it("2xx 但没有响应体：不抛，以 stopReason=error 收场并说明", async () => {
     const { fetch } = fakeFetch([new Response(null, { status: 200 })])
-    const lowering = new FetchLowering({ apiKey: () => "k", fetch })
+    const lowering = new FetchLowering({ messageTimes: false, apiKey: () => "k", fetch })
     const req = lowering.toRequest({ events: [user("hi")], model: MODEL })
     const { drafts, outcome } = await collect(lowering.stream(req))
     expect(drafts).toEqual([])
@@ -239,6 +256,7 @@ describe("FetchLowering", () => {
 
   it("找不到的模型 / 未实现的协议在 toRequest 就抛", () => {
     const lowering = new FetchLowering({
+      messageTimes: false,
       apiKey: () => "k",
       models: [
         {
@@ -285,7 +303,11 @@ describe("FetchLowering", () => {
       },
     ])
     const { fetch, captured } = fakeFetch([body])
-    const lowering = new FetchLowering({ apiKey: (p) => (p === "openai" ? "sk-oa" : undefined), fetch })
+    const lowering = new FetchLowering({
+      messageTimes: false,
+      apiKey: (p) => (p === "openai" ? "sk-oa" : undefined),
+      fetch,
+    })
     const req = lowering.toRequest({
       events: [user("hi")],
       model: { provider: "openai", id: "gpt-5-mini" },
@@ -394,6 +416,7 @@ describe("FetchLowering", () => {
       ]),
     ])
     const lowering = new FetchLowering({
+      messageTimes: false,
       apiKey: () => "k",
       fetch,
       requestOptions: () => ({ reasoning: { effort: "low", summary: "auto" } }),
@@ -493,6 +516,7 @@ describe("FetchLowering", () => {
     ])
     const { fetch, captured } = fakeFetch([body, body, body])
     const lowering = new FetchLowering({
+      messageTimes: false,
       apiKey: (p) => (p === "anthropic" ? "sk-ant" : undefined),
       fetch,
       models: [
@@ -586,7 +610,7 @@ describe("FetchLowering", () => {
         { type: "message_stop" },
       ]),
     ])
-    const lowering = new FetchLowering({ apiKey: () => "k", fetch })
+    const lowering = new FetchLowering({ messageTimes: false, apiKey: () => "k", fetch })
     const add = defineTool<{ a: number; b: number }>({
       name: "add",
       // 纯计算、只读：可重放，不写 tool_started
@@ -675,7 +699,7 @@ describe("FetchLowering", () => {
       ]),
       sse([delta({ role: "assistant", content: "等于 5", reasoning_content: "" }, "stop"), usage(40, 4)]),
     ])
-    const lowering = new FetchLowering({ apiKey: () => "k", fetch })
+    const lowering = new FetchLowering({ messageTimes: false, apiKey: () => "k", fetch })
     const add = defineTool<{ a: number; b: number }>({
       name: "add",
       // 纯计算、只读：可重放，不写 tool_started

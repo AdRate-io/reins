@@ -6,7 +6,7 @@
  * - system_note 只能以 `<system_note kind=…>` 标签（core `systemNoteFrame`）包住走 user 角色（lossy，与降级层对不支持中途 system
  *   的模型同一做法）；非 system 信任的说明本来就只该走 user 位置，内层按信任进 relayed / untrusted 框（core `presentNote`）
  * - compaction 摘要走 user 文本（lossy），长相只经 core `presentCompaction`（只有 untrusted 时包框）
- * - 用户消息与工具结果的长相只经 core `presentParts` 按片段信任定（各包不再自己判 trust）
+ * - 用户消息与工具结果的长相只经 core `presentUserMessage` / `presentParts` 按片段信任定（各包不再自己判 trust），用户消息另带框外的送达时刻
  * - 同一响应里多段 model_text 合成一个字符串（lossy，只在多段时）
  * - thinking 只在签名来自同一 provider/model 时回放；无签名或来源不同一律不下发（dropped），
  *   因为多数厂商会拒收无签名的 thinking 块，让适配器崩掉比丢一段思考更糟
@@ -27,6 +27,7 @@ import {
   presentCompaction,
   presentNote,
   presentParts,
+  presentUserMessage,
   type ContentPart as ReinsPart,
   systemNoteFrame,
   type ToolCallPayload,
@@ -42,6 +43,8 @@ export interface ToModelMessagesOptions {
    * 缺省 true；false 时一律不加信任框，说明外层的 `<system_note kind>` 是类别标签、不是信任框，照加
    */
   trustMarkers?: boolean
+  /** 用户消息最前面加送达时刻 `[YYYY-MM-DD HH:MM UTC] `（取事件 `at`，不进信任框，与 `trustMarkers` 无关）。缺省 true；关掉后模型分不出隔了 5 分钟还是 3 天 */
+  messageTimes?: boolean
 }
 
 export interface LoweredMessages {
@@ -91,6 +94,7 @@ export function toModelMessages(events: readonly Event[], opts: ToModelMessagesO
   const deferred: DeferredNote[] = []
   /** 信任框开关：只交给 core 的呈现函数，事件本身不动；转义过本框闭合时呈现结果带 escaped（落点记 lossy） */
   const present = { markers: opts.trustMarkers !== false }
+  const times = opts.messageTimes !== false
   /** 落点 note：各原因按出现顺序以 "; " 连接 */
   const why = (...reasons: (string | false | undefined)[]): string => reasons.filter(Boolean).join("; ")
 
@@ -155,7 +159,7 @@ export function toModelMessages(events: readonly Event[], opts: ToModelMessagesO
     switch (e.type) {
       case "core.user_message": {
         flush()
-        const c = presentParts(e, e.payload.content, "user", present)
+        const c = presentUserMessage(e, { ...present, times })
         const msg: ModelMessage = { role: "user", content: toTanstackContent(c.parts) }
         const refNote = placeholderNoteOf(c.parts)
         // 工具结果还没到齐就来了用户消息（续跑带新输入、进程死亡后再发）：后移到同批结果之后，与 lowering-pi 同一规则

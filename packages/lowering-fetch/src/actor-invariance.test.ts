@@ -90,7 +90,7 @@ describe("user_message 的长相只由信任决定", () => {
   for (const api of APIS) {
     it(`${api}：同为 principal 时 actor user 与 actor host 的请求体逐字相同；model 信任的任务进带来源的 relayed 框`, () => {
       const m = model(api)
-      const lowering = new FetchLowering({ apiKey: () => "k", models: [m] })
+      const lowering = new FetchLowering({ messageTimes: false, apiKey: () => "k", models: [m] })
       const body = (v: Variant) =>
         JSON.stringify(
           (

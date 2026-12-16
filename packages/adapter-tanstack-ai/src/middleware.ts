@@ -169,6 +169,8 @@ export interface ReinsMiddlewareOptions {
    * 用户位置的 system 片段进 `<system_note>`。缺省开；关掉是宿主自担提示注入风险
    */
   trustMarkers?: boolean
+  /** 用户消息最前面加送达时刻 `[YYYY-MM-DD HH:MM UTC] `（取事件 `at`，不进信任框，与 `trustMarkers` 无关）。缺省 true；关掉后模型分不出隔了 5 分钟还是 3 天 */
+  messageTimes?: boolean
   /** 测试注入：时间工厂 */
   now?: () => number
   /**
@@ -838,6 +840,7 @@ export function reinsMiddleware(options: ReinsMiddlewareOptions): ReinsChatMiddl
     const { messages, landings } = toModelMessages(visible, {
       model: s.model,
       ...(options.trustMarkers !== undefined ? { trustMarkers: options.trustMarkers } : {}),
+      ...(options.messageTimes !== undefined ? { messageTimes: options.messageTimes } : {}),
     })
     options.onLandings?.(landings.filter((l) => l.kind !== "exact"))
     s.lastTools = tanstackToolsOf(s, tools)

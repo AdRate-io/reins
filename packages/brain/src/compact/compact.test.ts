@@ -818,7 +818,10 @@ describe("compact × recall：被折叠用户消息里的媒体有路可回（20
     const r1 = resultOf(logged, "r1")
     expect(r1.payload.isError).toBe(false)
     expect(r1.payload.content).toEqual([
-      { type: "text", text: `[Recalled user message seq ${imageSeq}. Original content follows verbatim.]` },
+      {
+        type: "text",
+        text: `[Recalled user message seq ${imageSeq}, sent at 2027-01-15 08:00 UTC. Original content follows verbatim.]`,
+      },
       { type: "text", text: "Here is the screenshot" },
       image,
     ])
@@ -890,7 +893,10 @@ describe("compact × recall：被折叠用户消息里的媒体有路可回（20
       text: expect.not.stringContaining("user message(s) with images"),
     })
     expect(resultOf(logged, "r1").payload.content).toEqual([
-      { type: "text", text: `[Recalled user message seq ${firstSeq}. Original content follows verbatim.]` },
+      {
+        type: "text",
+        text: `[Recalled user message seq ${firstSeq}, sent at 2027-01-15 08:00 UTC. Original content follows verbatim.]`,
+      },
       { type: "text", text: "first ask" },
     ])
   })
@@ -914,7 +920,7 @@ describe("compact × recall：被折叠用户消息里的媒体有路可回（20
     expect(r1.payload.content).toEqual([
       {
         type: "text",
-        text: `[Recalled host("fork.reply") message seq ${replySeq}. Original content follows verbatim.]`,
+        text: `[Recalled host("fork.reply") message seq ${replySeq}, sent at 2027-01-15 08:00 UTC. Original content follows verbatim.]`,
       },
       { type: "text", text: 'Reply from branch "main/fork/f1":' },
       { type: "text", text: "found it" },

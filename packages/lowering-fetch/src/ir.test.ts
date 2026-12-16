@@ -51,6 +51,7 @@ describe("eventsToIr", () => {
   it("连续 model 事件合成一轮，非 model 事件收口；两条 tool_result 之间的说明后移到同批结果之后", () => {
     seq = 0
     const items = eventsToIr({
+      messageTimes: false,
       target,
       events: [
         ev("core.user_message", "user", { content: [{ type: "text", text: "go" }] }),
@@ -78,6 +79,7 @@ describe("eventsToIr", () => {
   it("结果永远不来时（视图切在结果之前），新的模型输出到来即放出后移项；收尾也放出", () => {
     seq = 0
     const items = eventsToIr({
+      messageTimes: false,
       target,
       events: [
         ev("core.tool_call", "model", { toolCallId: "a", name: "t", args: {} }),
@@ -103,6 +105,7 @@ describe("eventsToIr", () => {
   it("来源变了就分成两轮 assistant；replay 没写来源按目标模型算", () => {
     seq = 0
     const items = eventsToIr({
+      messageTimes: false,
       target,
       events: [
         ev(
@@ -159,7 +162,11 @@ describe("eventsToIr", () => {
         id: `e${seq}`,
       }),
     ]
-    const [principal, relayed, result, sysNote, modelNote] = eventsToIr({ target, events })
+    const [principal, relayed, result, sysNote, modelNote] = eventsToIr({
+      messageTimes: false,
+      target,
+      events,
+    })
     // principal 不加框
     expect(principal).toMatchObject({ kind: "user", parts: [{ type: "text", text: "hi" }], escaped: false })
     const s2 = frameSuffixOf({ id: "e2" })
@@ -180,7 +187,7 @@ describe("eventsToIr", () => {
       text: `<relayed-${s5} source="you">\nmy pin\n</relayed-${s5}>`,
     })
 
-    const plain = eventsToIr({ target, events, trustMarkers: false })
+    const plain = eventsToIr({ messageTimes: false, target, events, trustMarkers: false })
     expect(plain[1]).toMatchObject({ kind: "user", parts: [{ type: "text", text: "task" }] })
     expect(plain[2]).toMatchObject({ kind: "tool_result", markers: false })
     expect(plain[4]).toMatchObject({ kind: "system_note", systemTrusted: false, text: "my pin" })
@@ -189,6 +196,7 @@ describe("eventsToIr", () => {
   it("运维事件记 dropped 且不切开 assistant 分组", () => {
     seq = 0
     const items = eventsToIr({
+      messageTimes: false,
       target,
       events: [
         ev("core.model_text", "model", { text: "a" }),

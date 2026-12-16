@@ -148,7 +148,15 @@ async function runCell(
   arm: EvalArm,
   repeat: number,
 ): Promise<EvalOutcome> {
-  const now = opts.now ?? Date.now
+  // 本格时钟对齐录像（task.startAt，缺省 seed 末条 at）：录像正文与工具结果写死了录制日期，用户消息带时间前缀后
+  // 按跑数当天盖章会让模型看到日期对不上。只平移时间原点，相对间隔不变；runEval 的 startedAt / finishedAt 不受影响
+  const clock = opts.now ?? Date.now
+  const seed = fixture.task.seed
+  const anchor =
+    fixture.task.startAt ??
+    (seed?.length ? seed.reduce((m, e) => Math.max(m, e.at), Number.NEGATIVE_INFINITY) : undefined)
+  const offset = anchor === undefined ? 0 : anchor - clock()
+  const now = () => clock() + offset
   const env: CellEnv = {
     stores: (opts.stores ?? memoryStore)(),
     lowering: fixture.contextWindow ? withContextWindow(opts.lowering, fixture.contextWindow) : opts.lowering,

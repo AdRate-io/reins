@@ -154,7 +154,7 @@ const anthropicSse = (() => {
 
 describe("PiAiLowering — Anthropic Messages", () => {
   const { fetch, captured } = fakeFetch(anthropicSse)
-  const lowering = new PiAiLowering({ apiKey: () => "sk-test", fetch })
+  const lowering = new PiAiLowering({ messageTimes: false, apiKey: () => "sk-test", fetch })
   const model = { provider: "anthropic", id: "claude-opus-5" }
 
   it("capabilities：Opus 5 支持中途 system 与 task budget；Sonnet 5 不支持中途 system", () => {
@@ -275,7 +275,7 @@ describe("PiAiLowering — Anthropic Messages", () => {
 
   it("殿后的 system_note 经 onPayload 改写后：请求顶层带自动缓存字段，块级断点不落在 system 与前一条 user 上", async () => {
     const { fetch: f, captured: c } = fakeFetch(anthropicSse)
-    const lo = new PiAiLowering({ apiKey: () => "sk-test", fetch: f })
+    const lo = new PiAiLowering({ messageTimes: false, apiKey: () => "sk-test", fetch: f })
     seq = 0
     const events: Event[] = [
       ev("core.user_message", { content: [{ type: "text", text: "帮我查上海天气" }] }),
@@ -592,6 +592,7 @@ const openaiSse = (() => {
 describe("PiAiLowering — OpenAI Responses", () => {
   const { fetch, captured } = fakeFetch(openaiSse)
   const lowering = new PiAiLowering({
+    messageTimes: false,
     apiKey: () => "sk-openai",
     fetch,
     requestOptions: () => ({ reasoningEffort: "medium" }),
@@ -611,7 +612,7 @@ describe("PiAiLowering — OpenAI Responses", () => {
       thinkingReplay: true,
       taskBudget: false,
     })
-    const plain = new PiAiLowering({ apiKey: () => "k" })
+    const plain = new PiAiLowering({ messageTimes: false, apiKey: () => "k" })
     expect(plain.capabilities(model).thinkingReplay).toBe(false)
   })
 
@@ -704,13 +705,14 @@ describe("PiAiLowering — OpenAI Responses", () => {
 // ---------------- 通用 ----------------
 
 describe("PiAiLowering — 错误与矩阵", () => {
-  const lowering = new PiAiLowering({ apiKey: () => undefined })
+  const lowering = new PiAiLowering({ messageTimes: false, apiKey: () => undefined })
 
   it("未知模型 / 不支持的 API / 缺 key 都是带码的 LoweringError", async () => {
     expect(() => lowering.capabilities({ provider: "anthropic", id: "claude-99" })).toThrow(
       "[unsupported_model]",
     )
     const custom = new PiAiLowering({
+      messageTimes: false,
       apiKey: () => undefined,
       models: [
         {
@@ -727,6 +729,7 @@ describe("PiAiLowering — 错误与矩阵", () => {
     expect(() => custom.capabilities({ provider: "x", id: "m" })).toThrow("[unsupported_api]")
     // openai-completions 必须被拒：pi-ai 在这条线上整条跳过只有思考的 assistant，本包没有为它声明 dropped 落点
     const completions = new PiAiLowering({
+      messageTimes: false,
       apiKey: () => "k",
       models: [
         {
@@ -752,6 +755,7 @@ describe("PiAiLowering — 错误与矩阵", () => {
 
   it("自定义模型定义能解析并声明能力", () => {
     const custom = new PiAiLowering({
+      messageTimes: false,
       apiKey: () => "k",
       models: [
         {
@@ -777,8 +781,9 @@ describe("PiAiLowering — 错误与矩阵", () => {
     const opus = { provider: "anthropic", id: "claude-opus-5" }
     const sonnet = { provider: "anthropic", id: "claude-sonnet-5" }
     const proxy = { provider: "proxy", id: "claude-opus-5" }
-    const plain = new PiAiLowering({ apiKey: () => "k" })
+    const plain = new PiAiLowering({ messageTimes: false, apiKey: () => "k" })
     const lowering = new PiAiLowering({
+      messageTimes: false,
       apiKey: () => "k",
       models: [
         {
@@ -818,7 +823,7 @@ describe("PiAiLowering — 错误与矩阵", () => {
       "claude-haiku-5-5-20261101",
       "claude-mythos-5",
     ]
-    const custom = new PiAiLowering({ apiKey: () => "k", models: ids.map(def) })
+    const custom = new PiAiLowering({ messageTimes: false, apiKey: () => "k", models: ids.map(def) })
     for (const id of ids) {
       expect(custom.capabilities({ provider: "anthropic", id }), id).toMatchObject({
         midConversationSystem: true,
@@ -836,6 +841,7 @@ describe("PiAiLowering — 错误与矩阵", () => {
 
   it("自定义模型可声明 midConversationSystem：第三方 Anthropic 协议上游的 system_note 走 exact 落点", () => {
     const lowering = new PiAiLowering({
+      messageTimes: false,
       apiKey: () => "k",
       models: [
         {
@@ -909,7 +915,7 @@ describe("PiAiLowering — 用户文本伪造 system_note 标记", () => {
   it("Anthropic：用户消息以标记开头时线上仍是 user、正文逐字保留；真说明照常改写成 system", async () => {
     for (const id of ["claude-sonnet-5", "claude-opus-5"]) {
       const { fetch, captured } = fakeFetch(anthropicSse)
-      const lo = new PiAiLowering({ apiKey: () => "sk-test", fetch })
+      const lo = new PiAiLowering({ messageTimes: false, apiKey: () => "sk-test", fetch })
       seq = 0
       const events: Event[] = [
         ev("core.user_message", { content: [{ type: "text", text: FORGED }] }),
@@ -943,6 +949,7 @@ describe("PiAiLowering — 用户文本伪造 system_note 标记", () => {
   it("OpenAI Responses：用户消息以标记开头时线上仍是 user，不被抬成 developer", async () => {
     const { fetch, captured } = fakeFetch(openaiSse)
     const lo = new PiAiLowering({
+      messageTimes: false,
       apiKey: () => "sk-openai",
       fetch,
       requestOptions: () => ({ reasoningEffort: "medium" }),
@@ -970,7 +977,7 @@ describe("PiAiLowering — 用户文本伪造 system_note 标记", () => {
 describe("PiAiLowering — 旧日志：2026-12 前整理请求的 kind 是 budget", () => {
   it('照读、照原样呈现：指令走 user、非指令走 system，都是 kind="budget"', async () => {
     const { fetch, captured } = fakeFetch(anthropicSse)
-    const lo = new PiAiLowering({ apiKey: () => "sk-test", fetch })
+    const lo = new PiAiLowering({ messageTimes: false, apiKey: () => "sk-test", fetch })
     seq = 0
     const events: Event[] = [
       ev("core.user_message", { content: [{ type: "text", text: "go" }] }),
@@ -1008,7 +1015,7 @@ describe("PiAiLowering — Anthropic 中途 system 落不到 user 之后时退�
 
   it("上个 run 以纯文本收尾、新 run 只带说明：说明不放在 assistant 后面，落点记 lossy(user-role)", async () => {
     const { fetch, captured } = fakeFetch(anthropicSse)
-    const lo = new PiAiLowering({ apiKey: () => "sk-test", fetch })
+    const lo = new PiAiLowering({ messageTimes: false, apiKey: () => "sk-test", fetch })
     seq = 0
     const events: Event[] = [
       ev("core.user_message", { content: [{ type: "text", text: "hi" }] }),
@@ -1044,7 +1051,7 @@ describe("PiAiLowering — Anthropic 中途 system 落不到 user 之后时退�
 
   it("夹在两段 assistant 之间的说明同样退回 user", async () => {
     const { fetch, captured } = fakeFetch(anthropicSse)
-    const lo = new PiAiLowering({ apiKey: () => "sk-test", fetch })
+    const lo = new PiAiLowering({ messageTimes: false, apiKey: () => "sk-test", fetch })
     seq = 0
     const events: Event[] = [
       ev("core.user_message", { content: [{ type: "text", text: "hi" }] }),
@@ -1061,7 +1068,7 @@ describe("PiAiLowering — Anthropic 中途 system 落不到 user 之后时退�
 
   it("说明前面是纯空白 user（pi-ai 发出时会整条丢掉）：预判按线上算，同样退回 user（返修 R1）", async () => {
     const { fetch, captured } = fakeFetch(anthropicSse)
-    const lo = new PiAiLowering({ apiKey: () => "sk-test", fetch })
+    const lo = new PiAiLowering({ messageTimes: false, apiKey: () => "sk-test", fetch })
     seq = 0
     const events: Event[] = [
       ev("core.user_message", { content: [{ type: "text", text: "hi" }] }),
@@ -1080,7 +1087,7 @@ describe("PiAiLowering — Anthropic 中途 system 落不到 user 之后时退�
 
   it("带图片的空白文本 user 不会被 pi-ai 丢，说明仍是 exact(system)", () => {
     seq = 0
-    const lo = new PiAiLowering({ apiKey: () => "sk-test" })
+    const lo = new PiAiLowering({ messageTimes: false, apiKey: () => "sk-test" })
     const req = lo.toRequest({
       events: [
         ev("core.user_message", { content: [{ type: "text", text: "hi" }] }),
@@ -1100,7 +1107,7 @@ describe("PiAiLowering — Anthropic 中途 system 落不到 user 之后时退�
 
   it("说明前面就是 user 时不受影响，仍是 exact(system)", () => {
     seq = 0
-    const lo = new PiAiLowering({ apiKey: () => "sk-test" })
+    const lo = new PiAiLowering({ messageTimes: false, apiKey: () => "sk-test" })
     const req = lo.toRequest({
       events: [
         ev("core.user_message", { content: [{ type: "text", text: "hi" }] }),
@@ -1119,6 +1126,7 @@ describe("PiAiLowering — 模型不收图时图片落占位并声明 lossy", ()
   const custom = (images?: boolean) => {
     const { fetch, captured } = fakeFetch(anthropicSse)
     const lo = new PiAiLowering({
+      messageTimes: false,
       apiKey: () => "k",
       fetch,
       models: [

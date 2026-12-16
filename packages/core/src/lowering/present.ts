@@ -19,8 +19,13 @@
  * 内容里出现本框的闭合（含空白、大小写变体）一律转义成 `<\/…` 并报 `escaped`，降级层据此记 lossy。
  *
  * 只有 compaction 不经 `presentParts`（`presentCompaction`）：它的长相是 eval 定的，只有 untrusted 时包框。
+ *
+ * **用户消息的送达时刻**（OPT-261216-4）：用户消息只经 `presentUserMessage` 呈现，在上表的产物最前面多一个独立文本片段
+ * `[2026-12-13 10:00 UTC] `（取事件 `at`、到分钟），**在任何框之外**、不带 trust。它和框上的 `source="…"` 同类——翻译事件
+ * 已有的字段，不落盘；降级层选项 `messageTimes: false` 关掉。不进 `roughTokenEstimate`，由 `contextOverheadOf` 校准吸收。
  */
 import type { ContentPart, Event, ToolReferencePart, Trust } from "../events/base.js"
+import type { CoreEventOf } from "../events/core.js"
 import { partTrustOf } from "../events/trust.js"
 import { HANDOFF_PROVENANCE_SOURCE } from "../loop/handoff.js"
 import { isPinNote } from "../projection/fold.js"
@@ -302,4 +307,36 @@ function frameText(e: Event, kind: "relayed" | "untrusted", text: string): Prese
     text: `${openTagOf(kind, suffix, frameSourceOf(e))}\n${r.text}\n${closeTagOf(kind, suffix)}`,
     escaped: r.escaped,
   }
+}
+
+/**
+ * 时刻到分钟的 UTC 写法 `2026-12-13 10:00 UTC`（真源：用户消息时间前缀与 brain recall / session_recall 取回头共用）。
+ * at 不是合法时间时返回 undefined，调用方不写时间
+ */
+export function utcMinuteOf(at: number): string | undefined {
+  const d = new Date(at)
+  return Number.isNaN(d.getTime()) ? undefined : `${d.toISOString().slice(0, 16).replace("T", " ")} UTC`
+}
+
+export interface PresentUserMessageOptions extends PresentOptions {
+  /** 内容最前面加送达时刻片段 `[2026-12-13 10:00 UTC] `（取事件 at、不进任何框），缺省 true；各降级层的 `messageTimes` 原样传进来 */
+  times?: boolean
+}
+
+/**
+ * 用户消息的长相：`presentParts(e, content, "user", options)`，再在最前面加时刻片段。
+ * 呈现后没有内容（无非文本片段、文本全空）或 at 非法时不加。用户消息只经这里呈现，别直接调 presentParts
+ */
+export function presentUserMessage(
+  e: CoreEventOf<"core.user_message">,
+  options: PresentUserMessageOptions = {},
+): PresentedParts {
+  const presented = presentParts(e, e.payload.content, "user", options)
+  if (options.times === false) return presented
+  // 空消息（pi 版据此整条不发）维持原样：不为一条没有内容的消息造出内容
+  const empty = presented.parts.every((p) => p.type === "text" && p.text === "")
+  const minute = empty ? undefined : utcMinuteOf(e.at)
+  if (minute === undefined) return presented
+  // 独立片段、不带 trust：与 principal 消息拼成同一文本时各线按 "\n" 连接（Chat 线 textOfParts），与探针 T-msg 臂逐字相同
+  return { parts: [{ type: "text", text: `[${minute}] ` }, ...presented.parts], escaped: presented.escaped }
 }

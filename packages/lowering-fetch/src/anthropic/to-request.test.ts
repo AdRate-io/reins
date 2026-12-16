@@ -73,7 +73,11 @@ function encode(
 ) {
   const capabilities = capabilitiesOf(model)
   return encodeAnthropicRequest({
-    ir: eventsToIr({ events, target: { provider: model.provider, api: model.api, model: model.id } }),
+    ir: eventsToIr({
+      messageTimes: false,
+      events,
+      target: { provider: model.provider, api: model.api, model: model.id },
+    }),
     events,
     model,
     capabilities,
@@ -608,7 +612,11 @@ describe("延迟加载（L1，spikes/l1-deferred-tools 实测的厂商规矩）"
     model: FetchModel = opus,
   ) =>
     encodeAnthropicRequest({
-      ir: eventsToIr({ events, target: { provider: model.provider, api: model.api, model: model.id } }),
+      ir: eventsToIr({
+        messageTimes: false,
+        events,
+        target: { provider: model.provider, api: model.api, model: model.id },
+      }),
       events,
       model,
       capabilities: capabilitiesOf(model),

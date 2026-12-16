@@ -56,6 +56,8 @@ export interface FetchLoweringOptions {
    * （那是说明的类别标签、不是信任框，system 角色与 user 位置都套）
    */
   trustMarkers?: boolean
+  /** 用户消息最前面加送达时刻 `[YYYY-MM-DD HH:MM UTC] `（取事件 `at`，不进信任框，与 `trustMarkers` 无关）。缺省 true；关掉后模型分不出隔了 5 分钟还是 3 天 */
+  messageTimes?: boolean
 }
 
 /** 对外暴露的请求体：就是要 POST 的 JSON，鉴权头与 URL 在 stream 时才拼（不进 payload，日志里不落凭证） */
@@ -84,6 +86,7 @@ export class FetchLowering implements Lowering<FetchLoweredPayload> {
       events: input.events,
       target: { provider: model.provider, api: model.api, model: model.id },
       ...(this.opts.trustMarkers !== undefined ? { trustMarkers: this.opts.trustMarkers } : {}),
+      ...(this.opts.messageTimes !== undefined ? { messageTimes: this.opts.messageTimes } : {}),
     })
     const requestOptions = this.opts.requestOptions?.(input.model)
     const encodeInput = {

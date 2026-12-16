@@ -39,6 +39,7 @@ const refOf = (api: FetchApi) => ({ provider: "acme", id: `m-${api}` })
 
 function lowering(trustMarkers?: boolean) {
   return new FetchLowering({
+    messageTimes: false,
     apiKey: () => "k",
     models: APIS.map(modelOf),
     ...(trustMarkers !== undefined ? { trustMarkers } : {}),
