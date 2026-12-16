@@ -391,7 +391,7 @@ pnpm changeset    # 改公开行为就加一条；发布前 pnpm changeset versi
 - **官方 Anthropic / OpenAI 端点一律走 CF AI Gateway 透传路径**（头 `cf-aig-authorization`，厂商原模型名），REST 路径用网关令牌必 401。
 - **pi-ai 0.85.1 没有 system 角色，`terminated` 是瞬断**。
 - **暗号法探中途 system 会触发 Anthropic `reasoning_extraction` 拒答**，探针用感知式说明。
-- **aireiter 网关改写 Claude 请求**；Boss 的中转站忠实透传（体检见 spikes）。
+- **aireiter 网关改写 Claude 请求**；Boss 的中转站逐字送达我们的内容，但 Claude 线会附加整套 Claude Code 系统提示（含当天日期），行为实验须走官方端点（踩坑 68）。
 - **`defer_loading` 的定义取回之前不进缓存前缀、不计费**。
 - **四运行时矩阵：库代码一行不改，差异全在宿主配置**（踩坑 32～35）。
 
