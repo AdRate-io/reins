@@ -223,7 +223,7 @@
 
 ---
 
-## reins 主动告知：v0.30.0 的处境事实（2026-12-16，待发布）
+## reins 主动告知：v0.30.0 的处境事实（2026-12-16，已发布）
 
 版本：core 0.23.0、brain 0.17.0、lowering-fetch 0.12.0、lowering-pi 0.8.0、adapter-tanstack-ai 0.8.0、eval 0.6.0（minor），agent 0.12.1、server 0.14.1、store-pg 0.7.2、store-sqlite 0.5.2、tools-mcp 0.5.5、ui-agui 0.11.1（依赖跟升）。
 
