@@ -1714,3 +1714,11 @@ reins 全家升到 v0.28.0（core 0.21.0 / brain 0.15.0 / store-pg 0.7.0 / agent
 
 - `budget()` 删掉 `contextTokens` 一维（你们没装 budget）；你们把模型窗口设成 40 万正是推荐做法——整理请求在 30 万 / 32 万、阈值兜底在 34 万，都按这个窗口算。
 
+# 下一版升级须知（2026-12-16 起草，reins 主动告知；未发布）
+
+## 会影响你们的
+
+- **批准过的调用执行后多一条模型可见的说明**（core，`announceApprovals` 缺省开）：`This "<工具名>" call ran after it was approved by user.`——你们前端传的 `by` 是 `"user"`，会原样写进说明。日志里是一条 `core.system_note`（kind host，带 `meta.approval`），批准续跑后的事件数与 `lastSeq` 每个批准调用多一；你们的前端时间线本来就不渲染 system_note。不想要可在 agent 定义里关 `announceApprovals`。原因：模型看不到批准，被问"谁批的"两族几乎都肯定地说"没人审批"并自责；加上后两族 10/10 说对。
+- **每条用户消息前带送达时刻**（lowering-fetch / lowering-pi，`messageTimes` 缺省开）：`[2026-12-13 10:00 UTC] `，取事件 `at`、在信任框外，不落盘。升级后已有会话的第一个请求从第一条用户消息起缓存不命中一次（系统提示与工具表前缀仍命中），之后照常。原因：隔 3 天问之前查过、期间已变的值，没有时间两族 0/10 发现过期，带上后 DeepSeek 8/10、Sonnet 10/10。
+- **`recall` 取回用户消息时表头带 `sent at …`**（brain）。
+

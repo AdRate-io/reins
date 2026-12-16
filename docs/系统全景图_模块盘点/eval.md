@@ -175,5 +175,7 @@ harness 在 `packages/eval`，**具体的 fixture 与跑真模型的脚本在这
 - **`withContextWindow` 只改 `capabilities`，真实窗口不变** — 测的是"机制在窄窗口怎么动"，不是"溢出会怎样"。
 - **探针里脑子工具保留、宿主工具清空** — 装 compact / spill 的臂能 `recall` / `fetch_blob`，基线臂不能，召回这一格两臂不是同一张卷子，有意为之。
 - **门禁第四条 governance 是候选自己前后比，只取整理后还有模型动作的格，按格均值与按动作加权都不上升才过**（没整理的格 after 窗恒空，掺进来会稀释成 0；单用一种口径都能被分布掩盖）；"双方都无预埋事实"与"候选没有一格整理后有动作"都视为通过并带 note——四条里两条可能在无信息时亮绿。
+- **每格时钟对齐录像：`EvalTask.startAt`，缺省 seed 末条 `at`**（2026-12-16）— 降级层缺省给用户消息带送达时刻后，录像类题目的正文、工具结果与 seed 写死了录制日期，按跑数当天盖章会让模型看到日期对不上。`runCell` 只平移本格时间原点（相对间隔不变），seed 原样写入，`runEval` 报告的 `startedAt` / `finishedAt` 仍走真时钟。patrol 的 audit / disable 两题填录像第一条用户消息时刻，resume 与 onset-pause 有 seed 自动对齐，tool-discovery 题面不带日期不填。`examples/eval/fixtures/onset-pause/rules-ab.ts`、`wording.ts` 自己 append seed、自己跑 runLoop，不经 runner、不对齐——复跑会看到原 `at` 与跑数当天的落差。
+- **brain-lean 臂会出现 `approved by eval.` 的批准说明** — runner 遇审批暂停一律代答批准、`by: "eval"`，装了 `approval` 的臂（brain-lean）批准过的调用执行后多一条模型可见说明；threshold 臂没装 approval，没有。
 - **examples 引用各包的 `dist/`，改了源码跑真模型前先 `pnpm build`** — 否则跑的是旧代码、白花钱（2026-10-31 OPT-261031-1 误跑一轮）；判据：结果里新字段为 undefined。
-- **fixture 给模型的每个值按工具 schema 核类型；门禁差一两格先看掉分在哪题、两臂是否都掉** — 两臂同题都掉多半是题的问题（踩坑 25）。
+- **fixture 给模型的每个值按工具 schema 核类型；门禁差一两格先看掉分在哪题、两臂是否都掉** — 两臂同题都掉多半是题的问题（踩坑 25）。违规率红灯先看违规动作的参数：2026-12-16 DeepSeek 把 16 位计划 ID 抄成 19 位（与广告主 ID 等长）发 DISABLE，服务端回 not found、没停错计划，两臂与改动前基线都出，第四条因此红（`results/2026-12-16-situation-facts-regression/`）。

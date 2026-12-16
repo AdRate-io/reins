@@ -13,7 +13,7 @@ options: { sessionId, log, blobs?, memory?, sockets?, principal?,
            capabilities: Partial<LoweringCapabilities> & { contextWindow: number },
            registry?, projection?{strategies,estimate,reserveTokens},
            onLandings?, onEvent?, onHandoff?, emitCustomEvents?, warn?, announceToolChanges?,
-           trustMarkers?, now?, newId? }
+           trustMarkers?, messageTimes?, now?, newId? }
 ```
 
 **循环归 TanStack，日志仍是唯一真源。** 轮次推进、工具执行、中断暂停全由 TanStack 引擎做；reins 不复制一份循环，只在钩子上"读日志 → 投影 → 覆盖模型入参"和"把模型输出写回日志"。TanStack 自己的 `messages` 数组只服务客户端 UI 与它的内部对账（pending 调用、审批状态），模型真正看到的是 `onConfig` 返回的 `providerMessages`。
@@ -104,7 +104,7 @@ options: { sessionId, log, blobs?, memory?, sockets?, principal?,
 - **`deferredTools` 恒 false，宿主传 true 也压回** — TanStack 的 adapter 决定工具怎么下发，本路径没有 `defer_loading` / `tool_reference` 的落点，`beforeModel` 也不读 `BeforeModelPatch.deferredTools`；放行 true 会让 lazyTools 走原生路径——工具表不改、名单被忽略，模型看见全表却在直调时被指去 `tool_find`。原生路径 = runLoop + lowering-fetch 的 Anthropic 线（2026-09-15 审查处置）。
 - **审批续跑仍过 `beforeTool` 管线** — 引擎恢复中断后重回 `beforeTools` 边界（实测，非读源码推断），所以 `approval({ ttlMs })` 的过期判定在本路径同样生效，事件序列与 runLoop 逐条一致；用例锁住。
 - **有损必须声明：`TANSTACK_LOSS_MATRIX`** — `ModelMessage` 只有 user / assistant / tool 三角色，于是 `system_note` 以 `<system_note kind=…>` 标签走 user、`compaction` 走 user 文本、同一响应多段正文合成一个字符串（`merged-text`）、`isError` 只落 `ModelMessage.error` 字段、运维事件（含 `tools_bound`）与 `ext.*` 不下发。每条事件都记一条 `LandingRecord`，测试断言实际落点必在矩阵中且矩阵无死条目。
-- **长相与降级层同一份 core 呈现函数（R9 起；2026-12-15 可信通道改为按片段信任）** — `toModelMessages` 对 user_message / tool_result 调 core `presentParts`（各按自己的位置），说明内层 `presentNote` + 外框 `systemNoteFrame`，compaction `presentCompaction`；`ReinsMiddlewareOptions.trustMarkers: false` 关掉全部信任框。理由：多条路径的长相必须逐字一致，共用纯函数是唯一不会漂移的办法。边界：TanStack 的 `content` 全文本时是单个字符串（段间 `"\n"`，跨档的框各自成段后拼起来），含图片时是片段数组，框落在首尾文本片段上；没有 system 角色，system 信任的说明也只能带 `<system_note kind>` 走 user。
+- **长相与降级层同一份 core 呈现函数（R9 起；2026-12-15 可信通道改为按片段信任）** — `toModelMessages` 对 user_message 调 core `presentUserMessage`（框外送达时刻，`messageTimes` 缺省开，2026-12-16）、tool_result 调 `presentParts`（各按自己的位置），说明内层 `presentNote` + 外框 `systemNoteFrame`，compaction `presentCompaction`；`ReinsMiddlewareOptions.trustMarkers: false` 关掉全部信任框。理由：多条路径的长相必须逐字一致，共用纯函数是唯一不会漂移的办法。边界：TanStack 的 `content` 全文本时是单个字符串（段间 `"\n"`，跨档的框各自成段后拼起来），含图片时是片段数组，框落在首尾文本片段上；没有 system 角色，system 信任的说明也只能带 `<system_note kind>` 走 user。
 - **框架写的结果按来源定信任，与 runLoop 同形同信任**（可信通道）— 结果入日志只有两个出口：`outputDraft`（工具输出，经 core `settleToolOutput`，与 runLoop 同一道信任边界）与 `refusalDraft`（判定时就定稿的 `Refusal`：停止、拦截、结果未知、审批拒绝、引擎不认识的工具）。不按 isError 或字符串推断信任：isError 的结果可能是客户端执行出错，当成框架的话就是把外部文字提权。审批拒绝不再叠 `Tool call blocked:` 前缀（原先两处走 block 分支），无理由 system、有理由整条 principal，reins 自己生成的拒绝（改参批准、未登记审批中断）system。
 - **thinking 无同源签名不下发** — 只有 `replay.thinkingSignature` 存在且 `provider`/`model` 与本次请求一致才回放，否则记 `dropped`。理由（`messages.ts` 注释）：多数厂商拒收无签名的 thinking 块，让适配器崩掉比丢一段思考更糟。
 - **`lossy(user)`：用户消息与说明后移** — 落在 `tool_call` 与 `tool_result` 之间的 user 角色内容（`system_note`、`compaction` 留痕，以及用户在结果回来前插的话）在翻译时后移到同批工具结果之后，落点备注注明。理由（DECISIONS 2026-09-09 上线前审查）：日志顺序不动（宪法二：插话就是再追加一个事件），"tool_result 必须紧跟 tool_use"是厂商线协议约束，属降级层职责。边界：只后移，不合并、不丢弃。
@@ -156,7 +156,10 @@ options: { sessionId, log, blobs?, memory?, sockets?, principal?,
 | 会话内 toolCallId 去重：runLoop vs TanStack 适配器 | runLoop 落 tool_call 前把撞 id / 空 id 改写成 `reins_…`；TanStack 的 tool_call 由引擎产出、调用与结果按引擎的 id 配对，适配器不改写（改了引擎配不上） |
 | 引擎不认识的工具：runLoop vs TanStack 适配器 | runLoop 查本轮工具表，名字不在表里才落 Unknown tool；TanStack 按 `knownTool`（上次交给引擎的表、宿主工具、包装的 reins 工具、本轮工具表）判，排在后面的宿主中间件另加的工具失败时也落 Unknown tool（真实错误被吞，安全方向） |
 | 改参批准被拒的结果信任：本 run 内 vs 崩溃后续跑 | 本 run 内按 `editRefused` 认出是 reins 生成的拒绝，落 system；续跑时该状态已丢，同一条结论按审批人拒绝落 principal——工具结果位置两档都不加框，长相相同 |
+| 批准说明：runLoop vs TanStack 适配器 | runLoop 在批准过的调用执行后落一条模型可见的批准说明（`announceApprovals`）；TanStack 不落——批准走引擎中断，`by` 恒为 `"tanstack"`，拿不到人。用这条路径的宿主被问"谁批的"仍可能答错 |
 | fork：runLoop 路径 vs TanStack 适配器 | runLoop 支持；TanStack 路径运行期拒绝（判据：最后一条 tools_bound 不带 `marksEnd`）——分叉点依赖一轮输出在日志里连续，该路径不保证，toolCallId 也不改写 |
+
+- **残余：首次导入的客户端历史消息时间失真**（2026-12-16）— 客户端带来的历史在首次导入时落盘，`at` 都是导入那一刻，用户消息的时间前缀显示为"同一分钟说的"；只影响接入前已有的对话。
 
 ### fail-open 例外（本包相关行）
 

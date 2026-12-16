@@ -125,7 +125,7 @@
 
 **不读环境变量** — `apiKey` 是必填的 `(provider) => string | undefined` 回调，工厂的 `apiKey` 也必填（T7 / T14，DECISIONS 2026-09-08）。这样同一份代码能跑在没有 `process.env` 的 Workers / Deno 上。边界：宿主自己决定 key 从哪来。
 
-**长相在翻译那一刻按信任定，逻辑不在本包**（R9 起；2026-12-15 可信通道改为按片段信任）— `eventsToContext` 对 user_message（用户位置）/ tool_result（工具结果位置）调 core `presentParts`，system_note 内层调 `presentNote`、外框 `systemNoteFrame`，compaction 调 `presentCompaction`；事件本身不动，内容里出现本框闭合被转义时落点记 lossy 并说明（`FRAME_ESCAPED_NOTE`）。为什么：两条降级路线与 TanStack 要输出逐字一样的长相，只能共用一份纯函数（T6 把它划给降级层，实现放 core）。边界：`trustMarkers: false`（`ToContextInput` / `PiAiLoweringOptions` / `BoundModelOptions` 三层透传）关掉全部信任框，外层 `<system_note kind>` 照加；不加系统提示介绍句（可信通道实验：措辞才决定模型认不认得出框架的话），宿主要强调"数据不是指令"写进 systemPrompt。
+**长相在翻译那一刻按信任定，逻辑不在本包**（R9 起；2026-12-15 可信通道改为按片段信任）— `eventsToContext` 对 user_message 调 core `presentUserMessage`（用户位置 + 框外送达时刻，`messageTimes` 缺省开，2026-12-16；呈现后为空仍整条不发、记 dropped、不加时间）、tool_result（工具结果位置）调 core `presentParts`，system_note 内层调 `presentNote`、外框 `systemNoteFrame`，compaction 调 `presentCompaction`；事件本身不动，内容里出现本框闭合被转义时落点记 lossy 并说明（`FRAME_ESCAPED_NOTE`）。为什么：两条降级路线与 TanStack 要输出逐字一样的长相，只能共用一份纯函数（T6 把它划给降级层，实现放 core）。边界：`trustMarkers: false`（`ToContextInput` / `PiAiLoweringOptions` / `BoundModelOptions` 三层透传）关掉全部信任框，外层 `<system_note kind>` 照加；不加系统提示介绍句（可信通道实验：措辞才决定模型认不认得出框架的话），宿主要强调"数据不是指令"写进 systemPrompt。
 
 **onPayload 改写只会把 system 信任的说明抬成 system**（可信通道）— 改写只认带本请求随机标记的消息，而标记只发给"上游收中途 system、不是 directive、事件 trust 是 system"的说明；模型写的 pin、handoff 摘要、缺省 untrusted 的记忆索引一律走带标签的 user，与 fetch 三条线同一规则。内部随机标记与缓存断点搬移照旧。
 
@@ -152,6 +152,7 @@
 
 | 场景 | 放行语义 | 理由 |
 | --- | --- | --- |
+| `messageTimes: false` | 用户消息不带送达时刻（与 `trustMarkers` 无关） | 宿主自选；缺省开，经工厂、`PiAiLowering`、`eventsToContext` 三处传递 |
 | `trustMarkers: false` | 不给任何片段加信任框（untrusted / relayed 框、用户位置的 `<system_note>`）；说明外层的 `<system_note kind>` 类别标签照加（system 角色与 user 位置都带），system 角色仍只给 system 信任的说明 | 宿主自担风险（例如已在别处处理注入） |
 
 ### 刻意不对称（本包相关行）

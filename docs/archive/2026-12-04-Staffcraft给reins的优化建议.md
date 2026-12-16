@@ -223,6 +223,14 @@
 
 ---
 
+## reins 主动告知：下一版的处境事实（2026-12-16 起草，未发布）
+
+1. **每条用户消息前带送达时刻**（lowering-fetch / lowering-pi，`messageTimes` 缺省开）：`[2026-12-13 10:00 UTC] `，取事件 `at`、在信任框外，不落盘。`submit` 投递、分支回报都是 user_message，一律带，时刻是循环拉到它的那一刻。升级后已有会话的第一个请求从第一条用户消息起缓存不命中一次。
+2. **批准过的调用执行后多一条模型可见的说明**（core，`announceApprovals` 缺省开）：`This "<工具名>" call ran after it was approved by <by>.`。你们不用 `approval` 的 ask 暂停（宿主包装层提待办），走不到这条；若以后经 `decisions` 批准，`by` 形如标识符时会给模型看到，别放要对模型保密的值。
+3. **`recall` / `session_recall` 取回用户消息时表头带 `sent at …`**（brain）。
+
+---
+
 ## 已核对、不再提的候选
 
 - **会话创建 / 压缩时注入记忆列表与总结行**（PRD 三-P0-8、P0-26 首条候选）：reins 已有"常驻上下文"配方（brain README "Resident context that survives compaction"，`resident-context.recipe.test.ts`；源自 OnSet 建议 5，2026-10-31 定口径）——`pins` 的快照在段起点取一份记忆索引，段内不刷新，整理后按当前实际再取。正是 PRD 要的行为。配方示例只列路径，Staffcraft 要的"每条带一行总结"由宿主自己的索引函数读出，记忆格式归宿主，不需要 reins 改动（2026-12-07 核对于 reins `main@2979468`）。**2026-12-08 更新**：reins 已内置 `memory({ index: true })`，Staffcraft 改用它（见上方回答）。

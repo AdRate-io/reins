@@ -246,9 +246,10 @@ pnpm changeset    # 改公开行为就加一条；发布前 pnpm changeset versi
 | MCP 注解 vs MCP spec | 没写 `destructiveHint` 不当破坏性（缺省 medium），要严用 `override` 或 `approval({ unmatched: "ask" })` |
 | 分支草稿：进程内入口 vs HTTP | 进程内壳字段原样；HTTP 重建成 actor user、principal 信任，分支认不出自己 |
 | 停止通知：用户停的 vs 连带停 / 主会话自停 | 前者不提可唤醒（先问用户）；后两者提（连带停的写"不是故障、`branch_send` 可接着做"） |
+| 用户消息时间 vs 批准说明 | 前者呈现层按事件自身 `at` 现译；后者循环执行时落盘——牵涉两条事件与执行时判定 |
 | system 信任：用户位置 vs 工具结果 | 前者进 `<system_note>`，后者不加框 |
 | `recall` vs `session_recall` | 前者只读本会话、恒可读；后者跨会话、先问 `canRead`、直读 BlobStore——别合并；`session_search` 命中一律指向 `session_recall` |
-| runLoop vs TanStack 适配器（13 对：defer、`ctx.batch`、`ToolBatch.events`、入参二次编码、停止、审批可信度、工具表、parentId、续跑校验、运行状态、图片引用、toolCallId、fork） | TanStack 路径受引擎形状约束，多处弱于 runLoop 且刻意不绕；逐对见 adapter-tanstack-ai 盘点「维护警示」，改适配器前必读 |
+| runLoop vs TanStack 适配器（14 对：defer、`ctx.batch`、`ToolBatch.events`、入参二次编码、停止、审批可信度、批准说明、工具表、parentId、续跑校验、运行状态、图片引用、toolCallId、fork） | TanStack 路径受引擎形状约束，多处弱于 runLoop 且刻意不绕；逐对见 adapter-tanstack-ai 盘点「维护警示」，改适配器前必读 |
 
 ### fail-open 例外登记表
 
@@ -280,6 +281,7 @@ pnpm changeset    # 改公开行为就加一条；发布前 pnpm changeset versi
 
 - **`runLoop` 里的 `append` 是全包唯一分配 seq 的地方**，循环外自己 append 必须同步 `lastSeq`，漏一处整轮 `seq_conflict`。
 - **每个 run 以 `tools_bound`（带 `marksEnd`）开头、以恰好一条 `run_paused` / `run_ended` 收尾**，工具表有增删时再多一条模型可见说明；起步前已中止的 run 只写 run_paused。断言日志形状的用例都要算进去；新出口必须落终结事件，暂停一律走 `pause()`（用户停止的收尾挂在里面）。
+- **宿主批准过的调用执行后，结果与一条批准说明同批落盘（`announceApprovals`），说明里的 `by` 过标识符白名单**——只在执行段末尾那次 settle 出，没进 execute 的路径不出。
 - **没声明 `risk` 的工具 execute 前多落一条 `core.tool_started`**，中断后续跑落"结果未知"不重放；纯计算的测试工具标 `risk: "low"`。
 - **一次没说完的模型响应里的 tool_call 一律不执行；`stopReason: "length"` 只丢最后一块调用**（踩坑 56）。
 - **模型给的 toolCallId 撞了或为空会被改写成 `reins_…`**，宿主回填客户端工具结果必须用日志里的 id。
@@ -313,6 +315,7 @@ pnpm changeset    # 改公开行为就加一条；发布前 pnpm changeset versi
 
 ### 降级层（lowering-pi / lowering-fetch）
 
+- **用户消息的时刻前缀只在呈现时由 `at` 生成（`presentUserMessage`），在信任框外、不进日志**；降级层呈现用户消息别直接调 `presentParts`。
 - **说明只有 system 信任且非 `directive` 才进 system 角色**，其余走 user、记 lossy；两种都套类别标签 `<system_note kind>`；Anthropic 线中途 system 不能首条、须紧跟 user。
 - **pi 版 `LoweredRequest.payload` 里的 system_note 是 user 角色，真发出去的才是 system**（在 `onPayload` 改写），照 payload 排查会查错方向。
 - **pi 版说明的内部标记每请求随机一枚**，独立调用进阶导出不传 `mark` 时退回静态标记、可被用户文本伪造。

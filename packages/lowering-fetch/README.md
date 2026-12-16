@@ -77,6 +77,7 @@ No `node:*`, no `process`, no `Buffer` — the same `dist/index.js` runs on Node
 | `requestOptions` | spread into the body (`max_tokens`, `temperature`, `thinking`, OpenAI's `parallel_tool_calls`, Responses' `reasoning` / `max_output_tokens` / `prompt_cache_key`…); `messages` / `input` / `tools` / `system` / `model` / `stream` / `store` / `previous_response_id` cannot be overridden. On Anthropic `max_tokens` defaults to the model's `maxOutputTokens` and `thinking` is left to you (Opus 5+ defaults to adaptive server-side; Haiku 4.5 still needs `budget_tokens`); on Responses `reasoning` is likewise yours (gpt-5 defaults to `medium`, gpt-5.1+ to `none`) |
 | `timeoutMs` | local deadline, default 600 000: covers the wait for response headers and every gap between two stream frames, not the total length of the stream (like the official SDKs, a long stream that keeps producing output is never cut). A timeout is an `error`: retried when nothing was produced yet, not retried once part of the output has arrived. A host `signal` abort is `aborted`; cap the total time with your own `signal` |
 | `trustMarkers` | default on: content is framed by who wrote it (see "Trust frames" below); `false` drops every trust frame — a note keeps its `<system_note kind="…">` tag (it names the note's category, not its trust) in either role. The log keeps the original either way |
+| `messageTimes` | default on: each user message starts with the time it entered the conversation, `[2026-12-13 10:00 UTC] `, outside any trust frame; `false` drops it |
 
 ## Trust frames
 

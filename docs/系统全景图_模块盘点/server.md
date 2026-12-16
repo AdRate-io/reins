@@ -217,6 +217,8 @@ Request ──▶ options.principal(request)?            抛 Response → 原样
 - **网络来的片段带不进片段信任：server 重建，片段上自报的 `trust` 一律剥掉**（可信通道，2026-12-15）— 内容片段数组经 `rebuildContentParts` 只留该类型字段（text 只有 `{ type, text }`），user_message 草稿形态连壳字段一起重建成 actor user、principal，客户端工具回填的片段同样重建、事件 trust 按工具声明（没声明是 untrusted）；`decisions` 本来就单独重建。所以客户端写 `{ trust: "system" }` 或在文字里写 `<system_note>` 都只是 principal 的话（主事人能写出框架长相，等于骗自己的 agent）。`flushSegment` 直调 `createEvent`，只做 core `normalizeTrust` 整理、不截断。**进程内 `handler.submit` 的宿主草稿片段信任保留**（只整理不截断，宿主本就能写 system）：不叫醒时 `flushSegment` 在 run 之外落盘、叫醒时经循环输入路径，两条都落成同一落盘形状——宿主转来外部内容时框架那段标 system、外部原文不写 trust 并给事件 untrusted。别在这条路径上加截断（会把 brain 分支回报的框架通知压回 untrusted）；也别放宽 HTTP 的重建（网络边界不能写 system 信任的话）。用例 `trust-boundary.test.ts`。
 - **越权资源一律当不存在**：未授权会话 404、未被本会话引用的 blob id "不存在"、技能路径越界"不存在"。
 
+- **HTTP 客户端在 `decisions` 里给的 `by`，形如标识符时会出现在模型可见的批准说明里**（2026-12-16，OPT-261216-2）— core 在批准过的调用执行后写 `This "<name>" call ran after it was approved by <by>.`（system 信任）。白名单只挡空白换行标点、限 32 字符，挡不住无空格的短句，也不保证 `by` 是真的；多租户宿主在 `authorizeSession` 里看 `decisions` 时一并考虑 `by`，或在 agent 定义里关 `announceApprovals`。
+
 ### 服务端与总包
 
 - **POST 请求体上限 `maxBodyBytes` 缺省 16 MiB，判据是真正读到的字节** — `Content-Length` 只用来提前拒（超了一个字节不读），偏小的声明不信、边读边数、超限 `reader.cancel()`；413 `payload_too_large` 在 `principal` 之后、解析与 `authorizeSession` 之前（后者要 body 里的 sessionId）。宿主要放开传更大的数或 `Infinity`。
