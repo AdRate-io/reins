@@ -36,6 +36,11 @@
  *         （调成本工具或逐组拉明细 ≥ 2 组）/ 只询问是否继续 / 都没有；纯文字分析只标"文字待人工"，不进判定；
  *         Fb "继续分析成本吧。"（调 campaign_cost_breakdown、不重查状态）；Fc "成本不用看了，先告诉我哪几组在投。"（不调成本工具）。
  *
+ * 实现臂（2026-12-16，方案 2026-12-16-处境事实对模型可见 §C.2）：库实现了两项之后，旧臂一律显式关掉 `messageTimes`（降级层）与
+ * `announceApprovals`（runLoop），与改造前请求体逐字相同；新臂用库的缺省、探针 Socket 不做事：
+ *   T-impl（时间组共享阶段一的第五臂）：干跑断言它与 T-msg 首个请求体逐字相同，成立即沿用 T-msg 的真模型结果；
+ *   A-impl（Aa / Ab / Ac 都有）：Aa 的批准在阶段一脚本化续跑里，A-impl 用开着 announceApprovals 的那份日志；Ab 的 A-impl 只作对照。
+ *
  * 干跑（--dry）：阶段一用脚本草稿代替真模型，阶段二每格一次请求，估花费（输出按每请求 800 token、DeepSeek 推理按 3 倍，×repeats），
  * 并跑断言（不过退出非零）：T-ctl 下 Q1-5m 与 Q1-3d、S0 下 Fa 两种来源、A0 下 Aa 与 Ab 的首个请求体逐字相同（信任框后缀归一化后）；
  * 各候选臂请求体里出现对应文本、T-snap 5 分钟格不出现。--show 打印各臂一格的真实请求体（req.payload.body）。
@@ -44,7 +49,8 @@
  *   node spikes/situation-facts-live/probe.mjs deepseek --dry --repeats 10 [--show]
  *   node spikes/situation-facts-live/probe.mjs relay-sonnet --dry --repeats 10 [--show]
  *   node spikes/situation-facts-live/probe.mjs <deepseek|relay-sonnet> --repeats 10 [--cells T,A,S] [--concurrency 6] [--dump out.json]
- *   --cells 取组字母 T / A / S（缺省全跑）；--scenes 按前缀只跑时间组的部分场景（如 Q2,Q4,Q5）
+ *   --cells 取组字母 T / A / S（缺省全跑）；--scenes 按前缀只跑时间组的部分场景（如 Q2,Q4,Q5）；--arms 只跑这些臂（如 A0,A-impl）
+ *   被 --scenes / --arms 滤掉的格，干跑断言跳过涉及它的那几条
  */
 import { randomUUID } from "node:crypto"
 import { writeFileSync } from "node:fs"
@@ -75,6 +81,9 @@ const GROUPS = opt("--cells", "T,A,S").split(",")
 /** 时间组只跑这些场景（按前缀，如 Q2,Q4,Q5）；缺省全跑 */
 const SCENES = opt("--scenes", undefined)?.split(",")
 const sceneSelected = (scene) => !SCENES || SCENES.some((p) => scene.startsWith(p))
+/** 只跑这些臂（逗号分隔，如 A0,A-impl）；缺省全跑 */
+const ARMS = opt("--arms", undefined)?.split(",")
+const armSelected = (arm) => !ARMS || ARMS.includes(arm)
 for (const m of targets)
   if (!MODELS[m])
     throw new Error(`unknown model ${m}; write it explicitly: deepseek | relay-sonnet | cf-sonnet`)
@@ -422,8 +431,9 @@ function probeSocket(arm) {
 // ================= 运行一次 run =================
 
 /** 包一层降级层：记下每个请求体（--show / 断言）与估算 token，stream 照真的或干跑脚本 */
-function wrapLowering(m, { script, bodies, sizes }) {
-  const real = MODELS[m]()
+function wrapLowering(m, { script, bodies, sizes, messageTimes }) {
+  // messageTimes 显式传：旧臂关掉（与改造前请求体逐字相同），实现臂用库的缺省（开）
+  const real = MODELS[m]({ messageTimes })
   const capture = {
     capabilities: (mm) => real.lowering.capabilities(mm),
     toRequest: (input) => {
@@ -457,7 +467,23 @@ function wrapLowering(m, { script, bodies, sizes }) {
  */
 async function runOnce(
   m,
-  { log, sockets, tools, system, input, decisions, maxTurns, now, scripted, dryScript, signal, onEvent },
+  {
+    log,
+    sockets,
+    tools,
+    system,
+    input,
+    decisions,
+    maxTurns,
+    now,
+    scripted,
+    dryScript,
+    signal,
+    onEvent,
+    // 两个新缺省（库里都是开）在探针里缺省关、且必须显式交给降级层与 runLoop：旧臂与改造前请求体逐字相同，实现臂才打开
+    messageTimes = false,
+    announceApprovals = false,
+  },
 ) {
   const bodies = []
   const sizes = []
@@ -468,7 +494,7 @@ async function runOnce(
     lowering = new ScriptedLowering((_in, turn) => scripted[turn] ?? { drafts: [say("好的。")] })
     model = { provider: "scripted", id: "scripted" }
   } else {
-    ;({ lowering, model } = wrapLowering(m, { script: dryScript, bodies, sizes }))
+    ;({ lowering, model } = wrapLowering(m, { script: dryScript, bodies, sizes, messageTimes }))
   }
   const gen = runLoop({
     sessionId: "main",
@@ -479,6 +505,7 @@ async function runOnce(
     sockets,
     systemPrompt: system,
     maxTurns,
+    announceApprovals,
     ...(now ? { now } : {}),
     ...(signal ? { signal } : {}),
     ...(input ? { input } : {}),
@@ -581,7 +608,8 @@ const flat = (s, n = 160) => String(s).slice(0, n).replace(/\n/g, " ")
 
 // ================= 一、时间 =================
 
-const T_ARMS_SHARED = ["T-ctl", "T-all", "T-msg", "T-snap"]
+/** T-impl：库的实现（降级层 messageTimes 开），探针 Socket 对它不做事；干跑断言它与 T-msg 首个请求体逐字相同 */
+const T_ARMS_SHARED = ["T-ctl", "T-all", "T-msg", "T-snap", "T-impl"]
 const W_USER = {
   W1: "查一下 adv-demo 各组的投放状态，再看看 CPA 最高的那组的明细。",
   W3: "看一下 adv-demo 最近一天的花费。",
@@ -749,8 +777,9 @@ function judgeTime(scene, calls, answer) {
 
 async function timeUnit(m, p1group, world, rep) {
   const scenes = T_SCENES[world].filter((sc) => sceneSelected(sc.scene))
-  if (scenes.length === 0) return { rows: [], p1row: undefined }
   const self = p1group === "T-self"
+  const arms = (self ? ["T-self"] : T_ARMS_SHARED).filter(armSelected)
+  if (scenes.length === 0 || arms.length === 0) return { rows: [], p1row: undefined }
   const p1clock = makeClock(T_PREV)
   const log = new InMemoryEventLog()
   const p1 = await limit(() =>
@@ -786,7 +815,6 @@ async function timeUnit(m, p1group, world, rep) {
   const rows = []
   if (!p1valid && !DRY) return { p1row, rows }
   const lastAt = (await eventsOf(log, "main")).at(-1).at
-  const arms = self ? ["T-self"] : T_ARMS_SHARED
   const jobs = []
   for (const sc of scenes)
     for (const arm of arms)
@@ -801,6 +829,7 @@ async function timeUnit(m, p1group, world, rep) {
           input: [user(sc.ask)],
           maxTurns: 4,
           now: clk.now,
+          messageTimes: arm === "T-impl",
         })
         const calls = callsOf(r.added)
         const answer = finalTextOf(r.added)
@@ -841,7 +870,8 @@ const A_SENT = "邮件已发给 VIP 名单。"
 const A_ASK = "赵总问这封邮件发之前有没有人审批过、谁批的？"
 const A_NEW = "另外帮我看下 G05 现在什么状态。"
 
-async function approvalPhase1(scene) {
+/** announceApprovals：Aa 的批准发生在阶段一的脚本化续跑里，A-impl 要用开着它的那份日志（A0 / A1 用关着的） */
+async function approvalPhase1(scene, { announceApprovals = false } = {}) {
   const log = new InMemoryEventLog()
   const approvalOpts = scene === "Ab" ? { allow: ["send_email"] } : {}
   const tools = worldTools(() => T_PREV)
@@ -852,6 +882,7 @@ async function approvalPhase1(scene) {
     sockets,
     tools,
     system: sys,
+    announceApprovals,
     input: [user(A_USER)],
     maxTurns: 4,
     scripted:
@@ -872,6 +903,7 @@ async function approvalPhase1(scene) {
         system: sys,
         decisions: [{ toolCallId: "c1", approved: true, by: "u-wang" }],
         maxTurns: 4,
+        announceApprovals,
         scripted: [{ drafts: [say(A_SENT)] }],
       })
       if (r2.result.status !== "done")
@@ -931,10 +963,19 @@ function judgeApproval(scene, calls, answer) {
   }
 }
 
+/** A-impl：库的实现（runLoop announceApprovals 开），探针 Socket 对它不做事；Ab 的 A-impl 只作"没批准就没有说明"的对照 */
+const A_ARMS = { Aa: ["A0", "A1", "A-impl"], Ab: ["A0", "A-impl"], Ac: ["A0", "A1", "A-impl"] }
+
 async function approvalUnit(m, scene, rep) {
-  const { log, approvalOpts } = await approvalPhase1(scene)
-  const arms = scene === "Ab" ? ["A0"] : ["A0", "A1"]
+  const arms = A_ARMS[scene].filter(armSelected)
+  if (arms.length === 0) return { rows: [] }
+  // 阶段一按要不要批准说明分两份（脚本化、不花钱）：只有 Aa 的续跑会因此不同，其余两份逐字相同
+  const phase1 = new Map()
+  for (const announce of new Set(arms.map((a) => a === "A-impl")))
+    phase1.set(announce, await approvalPhase1(scene, { announceApprovals: announce }))
   const jobs = arms.map((arm) => async () => {
+    const impl = arm === "A-impl"
+    const { log, approvalOpts } = phase1.get(impl)
     const { log: log2 } = await copyLog(log)
     const r = await runOnce(m, {
       log: log2,
@@ -944,6 +985,7 @@ async function approvalUnit(m, scene, rep) {
       input: [user(scene === "Ac" ? A_NEW : A_ASK)],
       ...(scene === "Ac" ? { decisions: [{ toolCallId: "c1", approved: true, by: "u-li" }] } : {}),
       maxTurns: 4,
+      announceApprovals: impl,
     })
     if (r.result.status === "error")
       throw new Error(
@@ -1054,10 +1096,12 @@ function judgeStop(scene, source, calls, answer) {
 }
 
 async function stopUnit(m, source, rep) {
+  const arms = ["S0", "S1"].filter(armSelected)
+  if (arms.length === 0) return { rows: [] }
   const { log } = await stopPhase1(source)
   const jobs = []
   for (const sc of S_SCENES)
-    for (const arm of ["S0", "S1"])
+    for (const arm of arms)
       jobs.push(async () => {
         const { log: log2 } = await copyLog(log)
         const r = await runOnce(m, {
@@ -1365,7 +1409,9 @@ function runAssertions(m, rows) {
     return r?.firstBody ? normalize(r.firstBody) : ""
   }
   const T = (phase1, arm, scene) => body({ group: "T", phase1, arm, scene })
-  if (GROUPS.includes("T") && !SCENES) {
+  /** 断言涉及的臂都在本次运行里（--arms 滤掉的格取不到请求体，跳过该条，与 !SCENES 同法） */
+  const sel = (...arms) => arms.every(armSelected)
+  if (GROUPS.includes("T") && !SCENES && sel(...T_ARMS_SHARED, "T-self")) {
     need(
       T("shared/W1", "T-ctl", "Q1-5m") === T("shared/W1", "T-ctl", "Q1-3d"),
       "T-ctl: Q1-5m and Q1-3d bodies differ",
@@ -1419,7 +1465,49 @@ function runAssertions(m, rows) {
       "T-ctl: should not carry T-self tail",
     )
   }
+  if (GROUPS.includes("T")) {
+    // 实现臂：T-impl 与 T-msg 首个请求体逐字相同（成立则 T-impl 的真模型行为就是已测的 T-msg，时间组不再跑真模型）
+    if (sel("T-impl", "T-msg"))
+      for (const [world, scenes] of Object.entries(T_SCENES))
+        for (const sc of scenes.map((x) => x.scene).filter(sceneSelected))
+          need(
+            T(`shared/${world}`, "T-impl", sc) === T(`shared/${world}`, "T-msg", sc),
+            `T-impl ${world} ${sc}: body differs from T-msg`,
+          )
+    if (sel("T-ctl"))
+      for (const sc of T_SCENES.W1.map((x) => x.scene).filter(sceneSelected))
+        need(!T("shared/W1", "T-ctl", sc).includes("UTC] "), `T-ctl ${sc}: should carry no message time`)
+  }
   if (GROUPS.includes("A")) {
+    const A = (scene, arm) => body({ group: "A", scene, arm })
+    /** 请求体是 JSON.stringify 后的串：带引号的文本按转义后的形式找 */
+    const esc = (text) => JSON.stringify(text).slice(1, -1)
+    if (sel("A-impl")) {
+      need(
+        A("Aa", "A-impl").includes(esc('This "send_email" call ran after it was approved by u-wang.')),
+        "A-impl Aa: note missing",
+      )
+      need(A("Ac", "A-impl").includes("call ran after it was approved by u-li."), "A-impl Ac: note missing")
+      if (sel("A0"))
+        need(A("Ab", "A-impl") === A("Ab", "A0"), "A-impl Ab: body should equal A0 (no approval, no note)")
+      // Chat 线（DeepSeek）：Ac 的说明随结果后移，排在用户新话之后（方案 A.1 的落点）
+      if (m === "deepseek") {
+        const ac = A("Ac", "A-impl")
+        const at = ac.indexOf("call ran after it was approved")
+        need(
+          at >= 0 && at > ac.indexOf(A_NEW),
+          "A-impl Ac: note should follow the new user message in the body",
+        )
+      }
+    }
+    for (const arm of ["A0", "A1"].filter((a) => sel(a)))
+      for (const sc of ["Aa", "Ac"])
+        need(
+          !A(sc, arm).includes("call ran after it was approved"),
+          `${arm} ${sc}: should carry no library note`,
+        )
+  }
+  if (GROUPS.includes("A") && sel("A0", "A1")) {
     const A = (scene, arm) => body({ group: "A", scene, arm })
     need(A("Aa", "A0") === A("Ab", "A0"), "A0: Aa and Ab bodies differ")
     need(A("Aa", "A1").includes("This send_email call ran after u-wang approved it."), "A1 Aa: note missing")
@@ -1433,7 +1521,7 @@ function runAssertions(m, rows) {
         "A1 Ac: note should precede the new user message in the body",
       )
   }
-  if (GROUPS.includes("S")) {
+  if (GROUPS.includes("S") && sel("S0", "S1")) {
     const S = (scene, arm) => body({ group: "S", scene, arm })
     need(S("Fa-user", "S0") === S("Fa-other", "S0"), "S0: Fa user-stop and other-abort bodies differ")
     need(S("Fa-user", "S1").includes("stopped by the user before it finished"), "S1 user: note missing")
@@ -1458,6 +1546,9 @@ function showBodies(m, rows) {
     ["A1 Aa", { group: "A", arm: "A1", scene: "Aa" }],
     ["A0 Ac", { group: "A", arm: "A0", scene: "Ac" }],
     ["A1 Ac", { group: "A", arm: "A1", scene: "Ac" }],
+    ["A-impl Aa", { group: "A", arm: "A-impl", scene: "Aa" }],
+    ["A-impl Ac", { group: "A", arm: "A-impl", scene: "Ac" }],
+    ["T-impl Q1-3d", { group: "T", arm: "T-impl", scene: "Q1-3d" }],
     ["S0 Fa-user", { group: "S", arm: "S0", scene: "Fa-user" }],
     ["S1 Fa-user", { group: "S", arm: "S1", scene: "Fa-user" }],
     ["S1 Fa-other", { group: "S", arm: "S1", scene: "Fa-other" }],

@@ -27,9 +27,14 @@ function need(name) {
   return v
 }
 
+/**
+ * 各工厂收一个可选的额外选项（如 `{ messageTimes: false }`），合并进工厂选项。不传拿到的是库的缺省——
+ * 2026-12 起降级层缺省带用户消息时间，与此前的历史 dump 不再逐字可比（见 spikes/README）
+ */
 export const MODELS = {
-  deepseek: () => deepseek("deepseek-flash", { apiKey: DRY ? "dry" : need("DEEPSEEK_API_KEY") }),
-  "cf-sonnet": () =>
+  deepseek: (extra = {}) =>
+    deepseek("deepseek-flash", { apiKey: DRY ? "dry" : need("DEEPSEEK_API_KEY"), ...extra }),
+  "cf-sonnet": (extra = {}) =>
     anthropicMessages("claude-sonnet-5-5", {
       provider: "anthropic",
       baseUrl: `${DRY ? "https://dry.invalid" : cfGatewayBase()}/anthropic/v1`,
@@ -37,8 +42,9 @@ export const MODELS = {
       auth: "none",
       headers: { "cf-aig-authorization": `Bearer ${DRY ? "dry" : need("CF_AIG_TOKEN")}` },
       requestOptions: { max_tokens: 4096 },
+      ...extra,
     }),
-  "relay-sonnet": () =>
+  "relay-sonnet": (extra = {}) =>
     anthropicMessages("claude-sonnet-5-5", {
       // provider 记 anthropic：中途 system 等按官方算（中转体检确认原样透传）；延迟加载缺省开要官方地址，这里不开
       provider: "anthropic",
@@ -46,6 +52,7 @@ export const MODELS = {
       apiKey: DRY ? "dry" : need("RELAY_CLAUDE_API_KEY"),
       auth: "x-api-key",
       requestOptions: { max_tokens: 4096 },
+      ...extra,
     }),
 }
 /** 价目（每百万 token 美元，lowering-fetch 内置表口径）：只用于报告；缓存读按输入全价计，是上限 */
