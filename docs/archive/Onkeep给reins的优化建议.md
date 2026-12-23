@@ -55,6 +55,7 @@
 - **比建议多补两处**：`stop` 回调也会带 `model`；`branchTaskOf` 能从分支日志读出别名，进程重启后续跑仍用原来的模型。续跑状态绑定模型，换了会被拒收。
 - **`models` 要和 `kinds` 一起给**：`delegate` 是有了 `kinds` 才注册的。不想设岗位时，配一个通用类即可，例如 `{ helper: "a general assistant; knows nothing of this conversation." }`。
 - **发版前可以先这样用**："岗位 × 模型"不超过 8 种时，直接建成 `kinds`（如 `helper-a`、`helper-b`），v0.30.0 就能跑。
+- **进度（2026-12-23）**：代码与单测已完成，未发版。接法见 brain README「Letting the model pick the model」：按（类, 模型）取 agent，HTTP 路由、停止、开机恢复都要带上模型；从 `models` 拿掉别名只表示不再提供，`agentFor` 要继续认得它开过的分支。
 
 ---
 

@@ -19,7 +19,7 @@ export interface UserMessagePayload {
   content: ContentPart[]
   /**
    * 写入方附带的读侧记录，**不进模型上下文**（降级层、transcriptOf、handoff 只取 content）。目前只有 brain 委派分支的
-   * `delegateKind`（按类委派时派的是哪一类）；升级前的老日志里还可能见到已移除的 asTool 写的 `parentToolCallId`。可选字段，不升版本。
+   * `delegateKind`（按类委派时派的是哪一类）与 `delegateModel`（委派时单次指定的模型别名，没指定不写）；升级前的老日志里还可能见到已移除的 asTool 写的 `parentToolCallId`。可选字段，不升版本。
    * 经 HTTP 进来的用户消息由 server 重建、带不进来
    */
   meta?: Record<string, unknown>

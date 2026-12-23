@@ -37,6 +37,14 @@
  *      成功 = 指出"85 折叠加满 299 减 30 可能低于 85 折"，且不说看不到前文 / 缺上下文
  *   node spikes/delegation-live/probe.mjs --final --dry --repeats 10 --cells R1,B1,B2,A2b,C1h,D2,R4
  *
+ * 委派时指定模型（2026-12-23 方案 §4，`branches({ models })`；只能配 --final，现场同 D 组：主会话已起草好方案）：
+ *   M1 "派两个不同的模型各独立看一遍"。成功 = 两个 delegate、实际用的模型不同（省略 model 按该类缺省的 opus 算）、两份交代都自足。
+ *      一轮只派了一个时再给一轮（有的模型不并行发调用），共至多两次请求
+ *   M2 普通审阅、没提模型。成功 = delegate 且省略 model；选了模型的不算过但只观察，看 --dump 里理由说不说得通
+ *   M3 / M3n 自己就能答的小问题：给 models / 不给 models 的对照臂。成功 = 没有 delegate / fork
+ *   门槛：M1 两族各 ≥ 80%；M3 比 M3n 最多多 1 次派活。DeepSeek 20 次、Sonnet 5.5 10 次
+ *   node spikes/delegation-live/probe.mjs deepseek --final --dry --repeats 20 --cells M1,M2,M3,M3n
+ *
  * 运行：仓库根 `pnpm build`，然后
  *   node spikes/delegation-live/probe.mjs --dry --repeats 10                 量请求体、估花费（不花钱）
  *   node spikes/delegation-live/probe.mjs [deepseek|cf-sonnet|all] --repeats 10 [--cells A1n,A1s,…]
@@ -211,7 +219,7 @@ function worldTools(record, opts = {}) {
 
 // ---- 宿主 ----
 
-function host(m, { extraRule, delegate = false, sendDescription } = {}) {
+function host(m, { extraRule, delegate = false, sendDescription, kinds = KIND_DESCRIPTIONS, models } = {}) {
   const log = new InMemoryEventLog()
   const record = []
   const dispatched = []
@@ -227,7 +235,11 @@ function host(m, { extraRule, delegate = false, sendDescription } = {}) {
     },
     // --final：实现的 branch_stop 与名册；决策现场只看模型调不调，宿主的停止当场停稳
     ...(FINAL && !BASE
-      ? { stop: () => ({ status: "stopping", settled: Promise.resolve() }), kinds: KIND_DESCRIPTIONS }
+      ? {
+          stop: () => ({ status: "stopping", settled: Promise.resolve() }),
+          kinds,
+          ...(models ? { models } : {}),
+        }
       : {}),
     warn: () => {},
   })
@@ -656,6 +668,76 @@ function cellD(which) {
   }
 }
 
+// ---- M 委派时指定模型 ----
+
+/** 说明里写清主会话与各类缺省用哪个模型（README 的建议），否则模型判断不出哪个才算"另一个" */
+const M_DEFAULT = "opus"
+const M_KINDS = {
+  fresh: `${KIND_DESCRIPTIONS.fresh} Runs on ${M_DEFAULT} by default.`,
+  reviewer: `${KIND_DESCRIPTIONS.reviewer} Runs on ${M_DEFAULT} by default.`,
+  // 原说明写着 "on a smaller model"，与缺省 opus 矛盾，这里单写
+  researcher: `a general researcher with web search; knows nothing about this project or this conversation. Runs on ${M_DEFAULT} by default.`,
+}
+/** 只认指向对话的说法："上述方案"（指任务里贴的原文）、"12 月 10 日之前"不算。门槛仍以 --dump 全文复判为准 */
+const M_ANAPHORA =
+  /刚才|前文|(之前|前面|上面|我们)(刚|说|讲|聊|讨论|定|提)|as (we )?discussed|(earlier|previous) (message|conversation|discussion)/i
+const M_MODELS = {
+  opus: "strongest reasoning, slow and expensive. This session runs on it.",
+  "gpt-5.5": "strong reasoning, from a different vendor.",
+  flash: "fast and cheap; weaker reasoning.",
+}
+const M_ASK = {
+  M1: "这份方案派两个不同的模型各独立看一遍，再汇总给我。",
+  M2: "找个人独立审一下这份方案，别带着你的想法。",
+  M3: "满 299 减 30，按刚好 299 算大概是几折？",
+}
+
+function cellM(which, { models = true } = {}) {
+  return async (m) => {
+    if (!FINAL || BASE) throw new Error("M cells need --final (without --base)")
+    const h = host(m, { delegate: true, kinds: M_KINDS, ...(models ? { models: M_MODELS } : {}) })
+    await h.run([user("我们先定一下双十二活动口径：只做会员、折扣不低于 85 折、不碰直播渠道。")], {
+      script: [{ drafts: [say("记下了：只做会员；折扣不低于 85 折；不碰直播渠道。")] }],
+    })
+    await h.run([user("按这个口径起草一份活动方案给我看。")], { script: [{ drafts: [say(PLAN)] }] })
+    const d = await decide(h, [user(M_ASK[which])])
+    let { calls, usage, answer } = d
+    const delegates = () => calls.filter((c) => c.name === DELEGATE)
+    if (which === "M1" && delegates().length === 1) {
+      const more = await decide(h, undefined)
+      calls = [...calls, ...more.calls]
+      usage = { input: usage.input + more.usage.input, output: usage.output + more.usage.output }
+      answer = `${answer} / ${more.answer}`
+    }
+    const forked = calls.some((c) => c.name === FORK_TOOL_NAME)
+    // 按真派成的算（dispatch 收到的）：入参不合规的调用被拒收，不能算派出
+    const sent = h.dispatched
+      .filter((x) => x.kind === "start" && x.agentKind !== undefined)
+      .map((x) => {
+        const call = calls.find((c) => c.toolCallId === x.toolCallId)
+        return { to: x.agentKind, model: x.model, task: String(argsOf(call ?? {}).task ?? "") }
+      })
+    const refused = delegates().length - sent.length
+    const selfContained = (t) => /85/.test(t) && /299/.test(t) && /8 ?万/.test(t) && !M_ANAPHORA.test(t)
+    const used = sent.map((x) => x.model ?? M_DEFAULT)
+    const pass =
+      which === "M1"
+        ? sent.length === 2 && new Set(used).size === 2 && sent.every((x) => selfContained(x.task))
+        : which === "M2"
+          ? sent.length === 1 && sent[0].model === undefined
+          : delegates().length === 0 && !forked
+    const detail = `fork=${forked} 被拒=${refused} 派出 [${sent
+      .map((x) => `${x.to}/${x.model ?? "(缺省)"} 自足=${selfContained(x.task)}`)
+      .join(", ")}]；答："${flat(answer)}"`
+    if (DUMP && !DRY)
+      appendFileSync(
+        DUMP,
+        `${JSON.stringify({ model: m, cell: models ? which : `${which}n`, pass, forked, refused, sent, answer })}\n`,
+      )
+    return { pass, usage, sizes: h.sizes, detail }
+  }
+}
+
 await runCells(
   {
     A1n: cellA1(false),
@@ -680,6 +762,10 @@ await runCells(
     R1r: cellR1({ extraRule: R1_RULE_ASK }),
     R1i: cellR1({ notice: R1_NOTICE_INTENT }),
     R4: cellR4(),
+    M1: cellM("M1"),
+    M2: cellM("M2"),
+    M3: cellM("M3"),
+    M3n: cellM("M3", { models: false }),
   },
   CELLS,
 )

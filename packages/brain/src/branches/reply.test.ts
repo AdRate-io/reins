@@ -476,6 +476,19 @@ describe("branchTaskOf / openedBranchOf / branchMessagesOf：子代理类名与�
       parentSessionId: "main",
     })
     expect(branchTaskOf(build([task()]))).toEqual({ seq: 1, parentSessionId: "main" })
+    // 指定过的模型别名：只看格式；不合规不给、不抛
+    expect(branchTaskOf(build([task({ delegateKind: "reviewer", delegateModel: "gpt-5.5" })]))).toEqual({
+      seq: 1,
+      parentSessionId: "main",
+      agentKind: "reviewer",
+      model: "gpt-5.5",
+    })
+    for (const bad of ["", "-x", "a b", "a\nb", "x".repeat(65), 1, null, {}])
+      expect(branchTaskOf(build([task({ delegateKind: "reviewer", delegateModel: bad })]))).toEqual({
+        seq: 1,
+        parentSessionId: "main",
+        agentKind: "reviewer",
+      })
   })
 
   const call = (id: string, name: string, args: unknown): Row => [

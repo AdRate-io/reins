@@ -13,6 +13,7 @@ import {
   FORK_TOOL_NAME,
   KIND_NAME_RE,
   LEGACY_SEND_TOOL_NAME,
+  MODEL_ALIAS_RE,
 } from "./rules.js"
 
 /** 追加消息工具名的全部写法：现名 + 改名前的 `fork_send`（老会话主时间线里的调用要能重建）。认追加消息只经这里 */
@@ -20,18 +21,25 @@ export const SEND_TOOL_NAMES: ReadonlySet<string> = new Set([BRANCH_SEND_TOOL_NA
 
 /**
  * 本会话是不是分支：第一条来源为 `fork.task`、ref 为非空字符串的 core.user_message；不是分支返回 undefined。
- * `agentKind`：子代理分支（delegate 写的任务，`payload.meta.delegateKind` 是合规类名）给出，fork 分支没有——宿主续跑扫描据此选 agent
+ * `agentKind`：子代理分支（delegate 写的任务，`payload.meta.delegateKind` 是合规类名）给出，fork 分支没有——宿主续跑扫描据此选 agent。
+ * `model`：委派时单次指定的模型别名（`payload.meta.delegateModel`）；没指定的没有，用那一类自己的模型
  */
 export function branchTaskOf(
   raw: readonly unknown[],
-): { seq: number; parentSessionId: string; agentKind?: string } | undefined {
+): { seq: number; parentSessionId: string; agentKind?: string; model?: string } | undefined {
   for (const e of raw) {
     if (!isEventShell(e) || e.type !== "core.user_message") continue
     const p = (e as { provenance?: unknown }).provenance as { source?: unknown; ref?: unknown } | undefined
     if (typeof p !== "object" || p === null || p.source !== BRANCH_TASK_SOURCE) continue
     if (typeof p.ref !== "string" || p.ref === "") continue
     const kind = delegateKindOf(e)
-    return { seq: e.seq, parentSessionId: p.ref, ...(kind !== undefined ? { agentKind: kind } : {}) }
+    const model = delegateModelOf(e)
+    return {
+      seq: e.seq,
+      parentSessionId: p.ref,
+      ...(kind !== undefined ? { agentKind: kind } : {}),
+      ...(model !== undefined ? { model } : {}),
+    }
   }
   return undefined
 }
@@ -41,6 +49,17 @@ export function delegateKindOf(e: Event): string | undefined {
   const meta = (e.payload as { meta?: unknown } | null)?.meta as { delegateKind?: unknown } | undefined
   const kind = typeof meta === "object" && meta !== null ? meta.delegateKind : undefined
   return typeof kind === "string" && KIND_NAME_RE.test(kind) ? kind : undefined
+}
+
+/**
+ * 任务消息里委派时指定的模型别名（`payload.meta.delegateModel`）；没指定或不合规为 undefined。
+ * 只看格式、不看别名是否还在当前名册里：宿主下架一个模型后，它开过的分支仍报原来的别名，由宿主决定继续用还是拒绝——
+ * 悄悄换成缺省模型是最坏的做法
+ */
+export function delegateModelOf(e: Event): string | undefined {
+  const meta = (e.payload as { meta?: unknown } | null)?.meta as { delegateModel?: unknown } | undefined
+  const model = typeof meta === "object" && meta !== null ? meta.delegateModel : undefined
+  return typeof model === "string" && MODEL_ALIAS_RE.test(model) ? model : undefined
 }
 
 /**

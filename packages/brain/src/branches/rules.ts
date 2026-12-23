@@ -203,12 +203,17 @@ export const DELEGATE_TOOL_NAME = "delegate"
 /** kinds 的约束 */
 export const KIND_NAME_RE = /^[a-z][a-z0-9_-]{0,31}$/
 export const MAX_KINDS = 8
+/** 类与模型的说明共用这个长度上限 */
 export const KIND_DESCRIPTION_MAX = 500
+/** models 的约束：别名比类名宽（大写、点号、数字开头），真实模型名可以直接当别名 */
+export const MODEL_ALIAS_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
+export const MAX_MODELS = 16
 
 export const DELEGATE_TOOL_DESCRIPTION =
   "Hand one task to a fresh agent of the given kind; it cannot see this conversation. Its final reply comes back later as a new message."
 
-export const delegateInputSchema = (kinds: readonly string[]) =>
+/** 给了 models 才多一个可选的 `model`；没给时与原来逐字相同 */
+export const delegateInputSchema = (kinds: readonly string[], models?: readonly string[]) =>
   ({
     type: "object",
     properties: {
@@ -219,18 +224,35 @@ export const delegateInputSchema = (kinds: readonly string[]) =>
         description: "Everything it needs: goal, inputs, scope, and what to put in the final reply.",
       },
       to: { type: "string", enum: [...kinds] },
+      ...(models !== undefined
+        ? {
+            model: {
+              type: "string",
+              enum: [...models],
+              description: "Optional: the model that runs it. Omit to use the kind's own model.",
+            },
+          }
+        : {}),
     },
     required: ["task", "to"],
     additionalProperties: false,
   }) as const
 
-/** 给了 kinds 时追加在规则段后：名册只写每类带了什么（给感知，不写规则） */
-export const delegateRule = (kinds: Readonly<Record<string, string>>): string =>
-  `${DELEGATE_TOOL_NAME} hands one task to a fresh agent of one of the kinds below instead of a copy of you. It cannot see this conversation, only the task you write. Its final reply arrives later as a new message, and ${BRANCH_SEND_TOOL_NAME} adds instructions to it too. Kinds:\n${Object.entries(
-    kinds,
-  )
+const rosterLines = (roster: Readonly<Record<string, string>>): string =>
+  Object.entries(roster)
     .map(([name, description]) => `- ${name}: ${description}`)
-    .join("\n")}`
+    .join("\n")
+
+/** 给了 kinds 时追加在规则段后：名册只写每类带了什么（给感知，不写规则）；给了 models 再接模型名册，同样不写"什么时候该换" */
+export const delegateRule = (
+  kinds: Readonly<Record<string, string>>,
+  models?: Readonly<Record<string, string>>,
+): string =>
+  `${DELEGATE_TOOL_NAME} hands one task to a fresh agent of one of the kinds below instead of a copy of you. It cannot see this conversation, only the task you write. Its final reply arrives later as a new message, and ${BRANCH_SEND_TOOL_NAME} adds instructions to it too. Kinds:\n${rosterLines(kinds)}${
+    models === undefined
+      ? ""
+      : `\nIt runs on its kind's own model unless you pass \`model\`. Models:\n${rosterLines(models)}`
+  }`
 
 /** 子代理分支任务消息的开场白（形状同 fork 任务：开场白一段 + 任务一段） */
 export const DELEGATE_TASK_OPENING =
@@ -239,8 +261,9 @@ export const DELEGATE_TASK_OPENING =
 export const DELEGATE_NESTED_TEXT =
   "Branches cannot delegate. Put what needs another agent into your final reply."
 export const DELEGATE_UNSUPPORTED_TEXT = `${DELEGATE_TOOL_NAME} is not available on this host path.`
-export const delegatedText = (kind: string, id: string): string =>
-  `Delegated to a ${kind} agent as branch ${quoted(id)}. It works in parallel; do not wait for it. Its final reply will arrive here as a new message.`
+/** 指定了模型时写出别名：同时派出几个分支时，模型靠它把分支 id 与模型对上 */
+export const delegatedText = (kind: string, id: string, model?: string): string =>
+  `Delegated to a ${kind} agent${model !== undefined ? ` on model ${quoted(model)}` : ""} as branch ${quoted(id)}. It works in parallel; do not wait for it. Its final reply will arrive here as a new message.`
 
 // ---- 审批意见同步（2026-12-15） ----
 

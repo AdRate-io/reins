@@ -307,6 +307,7 @@ pnpm changeset    # 改公开行为就加一条；发布前 pnpm changeset versi
 - **`ctx.events` / `ctx.timeline` 是轮初快照，同批前面刚写的在 `ctx.batch.events`**（`mergeEvents`，踩坑 62）。
 - **分支被用户停下的通知必须写明"不是故障、是用户选择停的、意图可能变了"**，删前两句先问用户掉到五到八成，删意图那句 DeepSeek 掉到三分之二；框架不拦 `branch_send`，靠的就是这些感知。
 - **`branch_stop` 是否停稳只由 branches 判**，宿主的 `stop` 立即返回句柄；等不到停稳时 settled 之后调 `afterLate` 只落盘补投。
+- **分支的模型别名只从任务事件 `meta` 取、不看当前 `models` 名册**；宿主停止、路由、恢复都按（类, 模型）取 agent。
 - **pins 常驻快照只在段起点取**（踩坑 57）；`memory({ index })` 由 memory 内部的 pins 写，宿主别再声明同名快照。
 - **`memories` 段归记忆工具独占**，skills 根带它即构造期拒绝——否则模型能写出 system 信任的技能。
 - **memory 写命令 `replayable: false`，编辑经 `writeIf` 以读到的内容为前提写回**，落空回冲突、不自动重试。

@@ -4,7 +4,9 @@
  *
  * 主人格交出去的活分两种分支：
  * - `fork({ task })` 派"带着此刻认知的自己"：把本会话复制到本轮模型输出之前（core `forkPointOf`），把任务直接写进分支；
- * - `delegate({ task, to })`（给了 `kinds` 才有）派"不带此刻认知的人"：分支会话只有一条任务消息，由宿主按类（`to`）选 agent 跑。
+ * - `delegate({ task, to })`（给了 `kinds` 才有）派"不带此刻认知的人"：分支会话只有一条任务消息，由宿主按类（`to`）选 agent 跑；
+ *   给了 `models` 另有可选的 `model`，单次指定由哪个模型来想。fork 不能换模型：它的含义是"带着此刻对话的你自己"，
+ *   换了模型思考内容与提示缓存也都接不上。
  * 两种分支的任务都以 actor model、来源 `fork.task` 写进分支，再经宿主的 `dispatch` 在分支上起 run；
  * `branch_send` 把追加消息交宿主投递，`branch_stop`（给了 `stop` 才有）请宿主硬停分支、等它停稳后把结局回在调用结果里。
  * 分支跑完后，宿主用 `branchReplyOf` + `branchReplyDraft` 把它最后的回复作为一条投递送回主会话（宪法一：怎么收尾归模型，不设 fork_done）。
@@ -97,13 +99,17 @@ import {
   LAST_WORDS_LEAD,
   MAX_BRANCH_STOP_WAIT_MS,
   MAX_KINDS,
+  MAX_MODELS,
+  MODEL_ALIAS_RE,
   NOTHING_MORE_TO_STOP,
 } from "./rules.js"
 import {
   bodyAfterOpening,
   branchTaskOf,
+  delegateModelOf,
   deliveryIdOf,
   deriveBranchId,
+  type OpenedBranch,
   openedBranchOf,
   openingParts,
 } from "./task.js"
@@ -122,6 +128,8 @@ export type BranchDispatch =
       atSeq: number
       /** delegate 的 `to`（宿主据此选哪一类 agent 跑这个分支）；fork 不带，用主会话的 agent */
       agentKind?: string
+      /** delegate 单次指定的模型别名（`models` 里的一个）；没指定不带，用那一类自己的模型 */
+      model?: string
       deliveryId: string
       principal?: Principal
       signal?: AbortSignal
@@ -136,6 +144,8 @@ export type BranchDispatch =
       startToolCallId: string
       /** 子代理分支的类名（同 start 的 `agentKind`，从开它的 delegate 调用取） */
       agentKind?: string
+      /** 开这个分支时指定的模型别名（从分支的任务事件取，不看是否还在当前 `models` 里） */
+      model?: string
       deliveryId: string
       /** 进程内输入草稿（provenance 必在，与 branchMessagesOf 重建的同形）：只能经 runLoop / agent.run 的 input、宿主自己的 pullInput 或 handler.submit / agent.submit 写入，禁止经 HTTP 请求转交 */
       draft: BranchMessageDraft
@@ -155,12 +165,14 @@ export interface BranchStop {
   note?: string
   /** 子代理分支的类名（从开它的 delegate 调用取；fork 分支没有），宿主据此路由到那一类 agent */
   agentKind?: string
+  /** 开这个分支时指定的模型别名（同 message 的 `model`） */
+  model?: string
   principal?: Principal
   signal?: AbortSignal
 }
 
 /**
- * 宿主发出停止后立即返回的句柄（handler 宿主：`agentFor(kind).stop({ sessionId, by: "parent" })` 的结果）。
+ * 宿主发出停止后立即返回的句柄（handler 宿主：`agentFor(kind, model).stop({ sessionId, by: "parent" })` 的结果）。
  * stopping / idle：`settled` 在分支停稳后 resolve；本模块等不到它（超过 `stopWaitMs` 或本次调用被中止）时，
  * 在它 resolve 之后调一次 `afterLate`——宿主在那里把分支的回复以 `wake: "never"` 补投回主会话。
  * busy：没停成（别的实例 / 不可用），`reason` 只给宿主自己排查
@@ -195,8 +207,15 @@ export interface BranchesOptions {
    */
   kinds?: Record<string, string>
   /**
+   * 可供 delegate 单次指定的模型：别名 → 给模型看的说明（擅长什么、贵不贵、快不快）。给了 delegate 才多一个可选的 `model` 参数。
+   * 须与 kinds 一起给。1～16 项；别名 `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`；说明 trim 后 1～500 字符、不含换行。
+   * 别名对应哪个模型由宿主定；同一别名须一直指同一个模型——分支续跑时按它找回当初的定义。
+   * 从这里拿掉一个别名只表示不再提供，宿主仍要认得它开过的分支
+   */
+  models?: Record<string, string>
+  /**
    * 给了才注册 branch_stop：停止与 dispatch 性质不同（要等、要回报是否停稳），宿主做不到停止（如分支在远程队列）就不给，模型也就看不到这个工具。
-   * 宿主以 by "parent" 发出停止后立即返回句柄（handler 宿主：`agentFor(kind).stop`），等不等、等多久由本模块统一判。
+   * 宿主以 by "parent" 发出停止后立即返回句柄（handler 宿主：`agentFor(kind, model).stop`），等不等、等多久由本模块统一判。
    * busy 表示没停成（别的实例 / 不可用）。必须按 deliveryId 幂等（可重放）
    */
   stop?: (s: BranchStop) => Promise<BranchStopHandle> | BranchStopHandle
@@ -255,27 +274,31 @@ const optional = (ctx: ToolContext) => ({
   ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
 })
 
-/** kinds 的构造期校验，返回一份冻结的副本；不给或空对象为 undefined */
-function checkKinds(kinds: unknown): Readonly<Record<string, string>> | undefined {
-  if (kinds === undefined) return undefined
-  if (typeof kinds !== "object" || kinds === null || Array.isArray(kinds))
+/** 名册（kinds / models）的构造期校验，返回一份冻结的副本；不给或空对象为 undefined */
+function checkRoster(
+  field: "kinds" | "models",
+  value: unknown,
+  { re, max, key }: { re: RegExp; max: number; key: string },
+): Readonly<Record<string, string>> | undefined {
+  if (value === undefined) return undefined
+  if (typeof value !== "object" || value === null || Array.isArray(value))
     throw new RangeError(
-      `branches.kinds must be an object of kind name to description, got ${describe(kinds)}`,
+      `branches.${field} must be an object of ${key} to description, got ${describe(value)}`,
     )
-  const entries = Object.entries(kinds as Record<string, unknown>)
+  const entries = Object.entries(value as Record<string, unknown>)
   if (entries.length === 0) return undefined
-  if (entries.length > MAX_KINDS)
-    throw new RangeError(`branches.kinds must have at most ${MAX_KINDS} kinds, got ${entries.length}`)
+  if (entries.length > max)
+    throw new RangeError(`branches.${field} must have at most ${max} ${field}, got ${entries.length}`)
   const out: Record<string, string> = {}
   for (const [name, description] of entries) {
-    if (!KIND_NAME_RE.test(name))
-      throw new RangeError(`branches.kinds names must match ${KIND_NAME_RE}, got ${describe(name)}`)
+    if (!re.test(name))
+      throw new RangeError(`branches.${field} names must match ${re}, got ${describe(name)}`)
     if (typeof description !== "string")
-      throw new RangeError(`branches.kinds.${name} must be a string, got ${describe(description)}`)
+      throw new RangeError(`branches.${field}.${name} must be a string, got ${describe(description)}`)
     const d = description.trim()
     if (d.length < 1 || d.length > KIND_DESCRIPTION_MAX || /[\r\n]/.test(d))
       throw new RangeError(
-        `branches.kinds.${name} must be 1 to ${KIND_DESCRIPTION_MAX} characters after trimming, with no line breaks, got ${describe(description)}`,
+        `branches.${field}.${name} must be 1 to ${KIND_DESCRIPTION_MAX} characters after trimming, with no line breaks, got ${describe(description)}`,
       )
     out[name] = d
   }
@@ -320,8 +343,18 @@ export function branches(options: BranchesOptions): Socket {
     throw new RangeError(
       `branches.stopWaitMs must be an integer between 0 and ${MAX_BRANCH_STOP_WAIT_MS}, got ${describe(options.stopWaitMs)}`,
     )
-  const kinds = checkKinds(options.kinds)
+  const kinds = checkRoster("kinds", options.kinds, { re: KIND_NAME_RE, max: MAX_KINDS, key: "kind name" })
   const kindNames = kinds === undefined ? [] : Object.keys(kinds)
+  const models = checkRoster("models", options.models, {
+    re: MODEL_ALIAS_RE,
+    max: MAX_MODELS,
+    key: "model alias",
+  })
+  if (models !== undefined && kinds === undefined)
+    throw new RangeError(
+      "branches.models needs branches.kinds: delegate is registered only when kinds are given",
+    )
+  const modelNames = models === undefined ? undefined : Object.keys(models)
   const stopBranch = options.stop
   const warn = options.warn ?? ((message: string) => console.warn(message))
   const warned = new Set<string>()
@@ -438,17 +471,41 @@ export function branches(options: BranchesOptions): Socket {
   }
 
   /**
-   * 本次的任务：来源、主会话与正文都对得上（正文一并比，挡住同一主会话里别的调用写下的任务）。
+   * 本次的任务：来源、主会话、类与模型、正文都对得上（正文一并比，挡住同一主会话里别的调用写下的任务）。
    * 先按来源判，正文经 `bodyAfterOpening` 读（升级前写下的单段老任务也认得，重放不会误判撞车）
    */
   const isTaskOf =
-    (ctx: ToolContext, opening: string, task: string, kind: string | undefined) => (e: Event | undefined) =>
-      e !== undefined &&
-      e.type === "core.user_message" &&
-      e.provenance?.source === BRANCH_TASK_SOURCE &&
-      e.provenance.ref === ctx.sessionId &&
-      bodyAfterOpening((e.payload as { content?: unknown } | null)?.content, opening) === task &&
-      ((e.payload as { meta?: { delegateKind?: unknown } } | null)?.meta?.delegateKind ?? undefined) === kind
+    (ctx: ToolContext, opening: string, task: string, picked: { kind?: string; model?: string } = {}) =>
+    (e: Event | undefined) => {
+      if (e === undefined) return false
+      const p = e.payload as {
+        content?: unknown
+        meta?: { delegateKind?: unknown; delegateModel?: unknown }
+      } | null
+      return (
+        e.type === "core.user_message" &&
+        e.provenance?.source === BRANCH_TASK_SOURCE &&
+        e.provenance.ref === ctx.sessionId &&
+        bodyAfterOpening(p?.content, opening) === task &&
+        (p?.meta?.delegateKind ?? undefined) === picked.kind &&
+        (p?.meta?.delegateModel ?? undefined) === picked.model
+      )
+    }
+
+  /**
+   * 开这个分支时指定的模型别名。唯一来源是分支任务事件的 meta，不从 delegate 调用的入参取（与 agentKind 不同）：
+   * 没给 models 时 validate 忽略模型多传的 `model`，但日志里的入参原样保存，从那里取会带上一个从未生效的模型
+   */
+  const modelOf = async (
+    ctx: ToolContext,
+    opened: OpenedBranch,
+    branch: string,
+  ): Promise<{ model?: string }> => {
+    if (opened.name !== "delegate") return {}
+    const task = await eventAt(ctx, branch, 1)
+    const model = task === undefined ? undefined : delegateModelOf(task)
+    return model !== undefined ? { model } : {}
+  }
 
   const forkTool: Tool<{ task: string }> = {
     name: FORK_TOOL_NAME,
@@ -495,7 +552,7 @@ export function branches(options: BranchesOptions): Socket {
         FORK_TASK_OPENING,
         task,
         undefined,
-        isTaskOf(ctx, FORK_TASK_OPENING, task, undefined),
+        isTaskOf(ctx, FORK_TASK_OPENING, task),
       )
       if (notWritten !== undefined) return notWritten
 
@@ -516,25 +573,30 @@ export function branches(options: BranchesOptions): Socket {
     },
   }
 
-  const delegateTool: Tool<{ task: string; to: string }> | undefined =
+  const delegateTool: Tool<{ task: string; to: string; model?: string }> | undefined =
     kinds === undefined
       ? undefined
       : {
           name: DELEGATE_TOOL_NAME,
           description: DELEGATE_TOOL_DESCRIPTION,
-          inputSchema: delegateInputSchema(kindNames) as unknown as Record<string, unknown>,
+          inputSchema: delegateInputSchema(kindNames, modelNames) as unknown as Record<string, unknown>,
           validate: (args) => {
             const o = objectArgs(args, DELEGATE_TOOL_NAME)
             const task = textArg(o, "task", BRANCH_TEXT_MAX)
             if (typeof o.to !== "string" || !kindNames.includes(o.to))
               throw new RangeError(`\`to\` must be one of ${kindNames.join(", ")}`)
-            return { task, to: o.to }
+            // 没给 models 时不看 `model`（多传的照旧忽略）
+            if (modelNames === undefined || o.model === undefined) return { task, to: o.to }
+            if (typeof o.model !== "string" || !modelNames.includes(o.model))
+              throw new RangeError(`\`model\` must be one of ${modelNames.join(", ")}, or omitted`)
+            return { task, to: o.to, model: o.model }
           },
           // 与 fork 同：开分支本身不改外部世界，幂等所以可重放
           risk: "low",
           replayable: true,
           resultTrust: "system",
-          async execute({ task, to }, ctx) {
+          async execute({ task, to, model }, ctx) {
+            const picked = model !== undefined ? { model } : {}
             const timeline = await readShells(ctx, ctx.sessionId)
             if (!onRunLoopPath(timeline)) return fail(DELEGATE_UNSUPPORTED_TEXT)
             if (branchTaskOf(timeline) !== undefined) return fail(DELEGATE_NESTED_TEXT)
@@ -552,8 +614,8 @@ export function branches(options: BranchesOptions): Socket {
               1,
               DELEGATE_TASK_OPENING,
               task,
-              { delegateKind: to },
-              isTaskOf(ctx, DELEGATE_TASK_OPENING, task, to),
+              { delegateKind: to, ...(model !== undefined ? { delegateModel: model } : {}) },
+              isTaskOf(ctx, DELEGATE_TASK_OPENING, task, { kind: to, ...picked }),
             )
             if (notWritten !== undefined) return notWritten
 
@@ -566,12 +628,13 @@ export function branches(options: BranchesOptions): Socket {
                 toolCallId: ctx.toolCallId,
                 atSeq: 0,
                 agentKind: to,
+                ...picked,
                 deliveryId: deliveryIdOf(ctx.sessionId, ctx.toolCallId),
                 ...optional(ctx),
               },
               ctx,
             )
-            return failed ?? ok(delegatedText(to, branchId))
+            return failed ?? ok(delegatedText(to, branchId, model))
           },
         }
 
@@ -588,6 +651,7 @@ export function branches(options: BranchesOptions): Socket {
       if (branchTaskOf(timeline) !== undefined) return fail(BRANCH_SEND_FROM_BRANCH_TEXT)
       const opened = openedBranchOf(timeline, branch, deriveIn(ctx.sessionId))
       if (opened === undefined) return fail(branchNoSuchText(branch))
+      const picked = await modelOf(ctx, opened, branch)
 
       throwIfAborted(ctx)
       const failed = await handOver(
@@ -598,6 +662,7 @@ export function branches(options: BranchesOptions): Socket {
           toolCallId: ctx.toolCallId,
           startToolCallId: opened.toolCallId,
           ...(opened.agentKind !== undefined ? { agentKind: opened.agentKind } : {}),
+          ...picked,
           deliveryId: deliveryIdOf(ctx.sessionId, ctx.toolCallId),
           draft: branchMessageDraft(ctx.sessionId, ctx.toolCallId, message),
           ...optional(ctx),
@@ -691,6 +756,7 @@ export function branches(options: BranchesOptions): Socket {
             if (branchTaskOf(timeline) !== undefined) return fail(BRANCH_STOP_FROM_BRANCH_TEXT)
             const opened = openedBranchOf(timeline, branch, deriveIn(ctx.sessionId))
             if (opened === undefined) return fail(branchNoSuchText(branch))
+            const picked = await modelOf(ctx, opened, branch)
             throwIfAborted(ctx)
 
             // 是否停稳只由这里判：计时器从调宿主之前开始，宿主的 stop 本身与 settled 都和同一个计时器、signal 赛跑
@@ -707,6 +773,7 @@ export function branches(options: BranchesOptions): Socket {
                     deliveryId: deliveryIdOf(ctx.sessionId, ctx.toolCallId),
                     ...(note !== undefined ? { note } : {}),
                     ...(opened.agentKind !== undefined ? { agentKind: opened.agentKind } : {}),
+                    ...picked,
                     ...optional(ctx),
                   }),
                 )
@@ -766,7 +833,7 @@ export function branches(options: BranchesOptions): Socket {
   const rules = [
     BRANCHES_RULES,
     ...(stopTool ? [BRANCH_STOP_RULE] : []),
-    ...(kinds !== undefined ? [delegateRule(kinds)] : []),
+    ...(kinds !== undefined ? [delegateRule(kinds, models)] : []),
   ].join("\n")
   // 任一名字被宿主或排在前面的 Socket 占用：整个模块不注册（工具与规则都不出），告警一次
   const registers = ownToolsGuard({ module: BRANCHES_SOCKET_NAME, factory: "branches", tools, warn })

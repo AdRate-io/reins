@@ -1080,6 +1080,192 @@ describe("delegate", () => {
   })
 })
 
+// ---- 委派时指定模型（2026-12-23） ----
+
+describe("delegate 指定模型（models）", () => {
+  const MODELS = { opus: "strong.", "gpt-5.5": "another vendor." }
+  const branch = `${MAIN}/fork/d1`
+  type Args = { task: string; to: string; model?: unknown }
+  const stopCalls: BranchStop[] = []
+  const setup = async (args: Args, over: Partial<BranchesOptions>) => {
+    const log = new InMemoryEventLog()
+    await seed(log, MAIN, [BOUND(), U("hi"), C("d1", DELEGATE_TOOL_NAME, args)])
+    const h = harness({
+      kinds: KINDS,
+      stop: (s) => {
+        stopCalls.push(s)
+        return { status: "idle", settled: Promise.resolve() }
+      },
+      ...over,
+    })
+    return { log, ...h, tools: await toolsOf(h.socket, log) }
+  }
+  /** delegate 的成功结果落进主会话之后，branch_send 与 branch_stop 各交给宿主什么 */
+  const followUp = async (log: EventLog, h: ReturnType<typeof harness>, id = "d1", seq = 4) => {
+    await log.append([
+      ev(MAIN, seq, "core.tool_result", { toolCallId: id, name: "x", content: [], isError: false }),
+    ])
+    const tools = await toolsOf(h.socket, log)
+    const at = { branch: `${MAIN}/fork/${id}` }
+    await exec(tools.branch_send, { ...at, message: "more" }, ctxOf(log, { toolCallId: "s1" }))
+    await exec(tools.branch_stop, at, ctxOf(log, { toolCallId: "t1" }))
+    return { sent: h.dispatched.at(-1), stopped: stopCalls.at(-1) }
+  }
+
+  it("构造期校验：只给 models、超过 16 项、别名与说明不合规；空对象等于没给", async () => {
+    const make =
+      (models: unknown, kinds: Record<string, string> | undefined = KINDS) =>
+      () =>
+        branches({
+          dispatch: () => {},
+          ...(kinds ? { kinds } : {}),
+          models: models as Record<string, string>,
+        })
+    const alone = "branches.models needs branches.kinds: delegate is registered only when kinds are given"
+    expect(() => branches({ dispatch: () => {}, models: MODELS })).toThrow(alone)
+    expect(make(MODELS, {})).toThrow(alone)
+    expect(make([])).toThrow("branches.models must be an object of model alias to description, got object")
+    const many = (n: number) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`m${i}`, "d"]))
+    expect(make(many(17))).toThrow("branches.models must have at most 16 models, got 17")
+    expect(make(many(16))).not.toThrow()
+    for (const bad of ["", ".x", "a b", "a/b", "x".repeat(65)])
+      expect(make({ [bad]: "d" })).toThrow("branches.models names must match")
+    expect(make({ "gpt-5.5": "a\nb" })).toThrow("branches.models.gpt-5.5 must be 1 to 500 characters")
+    expect(make({ "gpt-5.5": 1 })).toThrow("branches.models.gpt-5.5 must be a string, got 1")
+    expect(make({ "claude-opus-5-5": "x", "4o": "y", GPT_5: "z" })).not.toThrow()
+    expect(() => branches({ dispatch: () => {}, models: {} })).not.toThrow()
+    const { tools, socket, log } = await setup({ task: "x", to: "reviewer" }, { models: {} })
+    expect(JSON.stringify(tools.delegate?.inputSchema)).not.toContain('"model"')
+    const rules = typeof socket.systemPrompt === "function" ? await socket.systemPrompt(setupOf(log)) : ""
+    expect(rules).toBe(`${BRANCHES_RULES}\n${BRANCH_STOP_RULE}\n${delegateRule(KINDS)}`)
+  })
+
+  it("指定别名：写进任务 meta、交给宿主、结果写出模型；重放不重写、同一 deliveryId 与 model；branch_send / branch_stop 带回同一个", async () => {
+    const args = { task: "review", to: "reviewer", model: "gpt-5.5" }
+    const { log, tools, ...h } = await setup(args, { models: MODELS })
+    for (let i = 0; i < 2; i++)
+      expect(await exec(tools.delegate, args, ctxOf(log, { toolCallId: "d1" }))).toEqual({
+        text: delegatedText("reviewer", branch, "gpt-5.5"),
+        isError: false,
+      })
+    const b = await all(log, branch)
+    expect(b).toHaveLength(1)
+    expect(b[0]?.payload).toMatchObject({ meta: { delegateKind: "reviewer", delegateModel: "gpt-5.5" } })
+    expect(branchTaskOf(b)).toMatchObject({ agentKind: "reviewer", model: "gpt-5.5" })
+    const start = { kind: "start", agentKind: "reviewer", model: "gpt-5.5", deliveryId: `${MAIN}/d1` }
+    expect(h.dispatched).toHaveLength(2)
+    for (const d of h.dispatched) expect(d).toMatchObject(start)
+    const { sent, stopped } = await followUp(log, h)
+    expect(sent).toMatchObject({ kind: "message", agentKind: "reviewer", model: "gpt-5.5" })
+    expect(stopped).toMatchObject({ branchSessionId: branch, agentKind: "reviewer", model: "gpt-5.5" })
+
+    // 名册变更后（别名已下架）：旧分支仍报原来的别名
+    const later = harness({ kinds: KINDS, models: { other: "x" } })
+    const tools2 = await toolsOf(later.socket, log)
+    await exec(tools2.branch_send, { branch, message: "again" }, ctxOf(log, { toolCallId: "s2" }))
+    expect(later.dispatched[0]).toMatchObject({ model: "gpt-5.5" })
+  })
+
+  it("省略 model：meta、dispatch、branch_send、branch_stop 都没有该字段，文案同没给 models", async () => {
+    const args = { task: "review", to: "reviewer" }
+    const { log, tools, ...h } = await setup(args, { models: MODELS })
+    expect(await exec(tools.delegate, args, ctxOf(log, { toolCallId: "d1" }))).toEqual({
+      text: delegatedText("reviewer", branch),
+      isError: false,
+    })
+    expect((await all(log, branch))[0]?.payload).toHaveProperty("meta", { delegateKind: "reviewer" })
+    expect(h.dispatched[0]).not.toHaveProperty("model")
+    const { sent, stopped } = await followUp(log, h)
+    expect(sent).toMatchObject({ kind: "message" })
+    expect(sent).not.toHaveProperty("model")
+    expect(stopped).not.toHaveProperty("model")
+  })
+
+  it("不在名册里的（含空串、null、非字符串）：经 runLoop 以 isError 列出可选项，不写任务、不调 dispatch", async () => {
+    const { tools } = await setup({ task: "x", to: "reviewer" }, { models: MODELS })
+    for (const model of ["haiku", "", null, 1])
+      expect(() => tools.delegate?.validate?.({ task: "x", to: "reviewer", model })).toThrow(
+        "`model` must be one of opus, gpt-5.5, or omitted",
+      )
+    const log = new InMemoryEventLog()
+    const h = harness({ kinds: KINDS, models: MODELS })
+    const lowering = new ScriptedLowering([
+      { drafts: [callTool("d1", DELEGATE_TOOL_NAME, { task: "x", to: "reviewer", model: "haiku" })] },
+      { drafts: [say("ok")] },
+    ])
+    await drain(
+      runLoop({
+        sessionId: MAIN,
+        log,
+        lowering,
+        model: MODEL,
+        sockets: [h.socket],
+        input: [
+          { type: "core.user_message", actor: "user", payload: { content: [{ type: "text", text: "go" }] } },
+        ],
+      }),
+    )
+    const result = (await all(log, MAIN)).find((e) => e.type === "core.tool_result")
+    expect(result?.payload).toMatchObject({ isError: true })
+    expect(JSON.stringify(result?.payload)).toContain("must be one of opus, gpt-5.5, or omitted")
+    expect(await all(log, branch)).toEqual([])
+    expect(h.dispatched).toEqual([])
+  })
+
+  it("没给 models 而模型多传了 model：照旧忽略；随后 branch_send / branch_stop 也不带（不从入参取）", async () => {
+    const args = { task: "review", to: "reviewer", model: "opus" }
+    const { log, tools, ...h } = await setup(args, {})
+    expect(await exec(tools.delegate, args, ctxOf(log, { toolCallId: "d1" }))).toEqual({
+      text: delegatedText("reviewer", branch),
+      isError: false,
+    })
+    expect((await all(log, branch))[0]?.payload).toHaveProperty("meta", { delegateKind: "reviewer" })
+    const { sent, stopped } = await followUp(log, h)
+    expect(h.dispatched[0]).not.toHaveProperty("model")
+    expect(sent).toMatchObject({ kind: "message", agentKind: "reviewer" })
+    expect(sent).not.toHaveProperty("model")
+    expect(stopped).not.toHaveProperty("model")
+  })
+
+  it("同一会话同一正文、别名不同的任务：不当重放，判撞车", async () => {
+    const args = { task: "review", to: "reviewer", model: "opus" }
+    const { log, tools, dispatched } = await setup(args, { models: MODELS })
+    await exec(tools.delegate, args, ctxOf(log, { toolCallId: "d1" }))
+    for (const other of [
+      { ...args, model: "gpt-5.5" },
+      { task: "review", to: "reviewer" },
+    ])
+      expect(await exec(tools.delegate, other, ctxOf(log, { toolCallId: "d1" }))).toEqual({
+        text: BRANCH_COLLISION_TEXT,
+        isError: true,
+      })
+    expect(dispatched).toHaveLength(1)
+  })
+
+  it("fork 分支不带 model，即便复制来的历史里有带别名的任务形状", async () => {
+    const log = new InMemoryEventLog()
+    const h = harness({
+      kinds: KINDS,
+      models: MODELS,
+      stop: (s) => {
+        stopCalls.push(s)
+        return { status: "idle", settled: Promise.resolve() }
+      },
+    })
+    await seed(log, MAIN, [
+      ["core.user_message", { content: [{ type: "text", text: "hi" }], meta: { delegateModel: "opus" } }],
+      BOUND(),
+      C("f1", FORK_TOOL_NAME, { task: "do x" }),
+    ])
+    await exec((await toolsOf(h.socket, log)).fork, { task: "do x" }, ctxOf(log))
+    const { sent, stopped } = await followUp(log, h, "f1")
+    expect(sent).toMatchObject({ kind: "message", startToolCallId: "f1" })
+    expect(sent).not.toHaveProperty("model")
+    expect(stopped).toMatchObject({ branchSessionId: `${MAIN}/fork/f1` })
+    expect(stopped).not.toHaveProperty("model")
+  })
+})
+
 // ---- branch_stop（2026-12-15） ----
 
 describe("branch_stop", () => {
