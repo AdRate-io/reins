@@ -1751,7 +1751,7 @@ reins 全家升到 v0.28.0（core 0.21.0 / brain 0.15.0 / store-pg 0.7.0 / agent
 
 `branches({ models })`（你们没装 branches）、pi 版降级层与 TanStack 适配器的改动、OpenAI Responses 流内错误的原因不再丢失。
 
-# v0.31.1 升级须知（2026-12-23，reins 主动告知；待发布）
+# v0.31.1 升级须知（2026-12-23，reins 主动告知；2026-12-23 已发布）
 
 > 版本：只有 tools-mcp 0.5.7，其余包不变。安全修复，建议尽快升。
 
