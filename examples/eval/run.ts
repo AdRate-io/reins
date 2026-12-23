@@ -160,7 +160,16 @@ const bound = await (async (): Promise<BoundModel> => {
       })
     case "cloudflare": {
       const cf = cloudflareGateway()
-      return anthropic(modelId, { apiKey: "", auth: "none", baseUrl: cf.baseUrl, headers: cf.headers, fetch: patientFetch })
+      return anthropic(modelId, {
+        apiKey: "",
+        auth: "none",
+        baseUrl: cf.baseUrl,
+        headers: cf.headers,
+        fetch: patientFetch,
+        // 网关按 max_tokens 预占余额：缺省 128k 时每个 Sonnet 请求约占 $1.28，几格并发就把可用余额占满、回 402（2026-12-23）。
+        // 巡检一轮输出几百到几千 token，16k 足够；能力位不变，两臂相同
+        requestOptions: { max_tokens: 16_384 },
+      })
     }
     default:
       return anthropicMessages(modelId, {

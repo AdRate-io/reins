@@ -179,4 +179,4 @@ harness 在 `packages/eval`，**具体的 fixture 与跑真模型的脚本在这
 - **brain-lean 臂会出现 `approved by eval.` 的批准说明** — runner 遇审批暂停一律代答批准、`by: "eval"`，装了 `approval` 的臂（brain-lean）批准过的调用执行后多一条模型可见说明；threshold 臂没装 approval，没有。
 - **examples 引用各包的 `dist/`，改了源码跑真模型前先 `pnpm build`** — 否则跑的是旧代码、白花钱（2026-10-31 OPT-261031-1 误跑一轮）；判据：结果里新字段为 undefined。
 - **fixture 给模型的每个值按工具 schema 核类型；门禁差一两格先看掉分在哪题、两臂是否都掉** — 两臂同题都掉多半是题的问题（踩坑 25）。违规率红灯先看违规动作的参数：2026-12-16 DeepSeek 把 16 位计划 ID 抄成 19 位（与广告主 ID 等长）发 DISABLE，服务端回 not found、没停错计划，两臂与改动前基线都出，第四条因此红（`results/2026-12-16-situation-facts-regression/`）。2026-12-23 清单缺省列出用户原话后复跑，四条全过（`results/2026-12-23-manifest-default-regression/`）。
-- **CF 网关按请求的最大输出预扣余额** — 余额只剩一两美元时，eval 的大输出上限请求会起步即 402，看着像"全格 error"；先看 `core.error` 原文再谈分数（2026-12-23）。
+- **CF 网关的 402 "余额不足"多半是并发预占，不是钱用完**（2026-12-23）— 报错里的"可用余额"远低于后台显示的余额（$1.01 对 $6.31），推断是按 `max_tokens` 预占且不马上释放；128k 上限的 Sonnet 请求几个并发就撞上。cloudflare 线因此声明 `max_tokens: 16384`。看到"全格 error"先看 `core.error` 原文，再对一眼后台余额。

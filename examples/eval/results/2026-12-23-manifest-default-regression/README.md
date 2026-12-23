@@ -1,10 +1,12 @@
-# 2026-12-23 —— 折叠清单缺省列出用户原话的 eval 回归（DeepSeek 巡检）
+# 2026-12-23 —— 折叠清单缺省列出用户原话的 eval 回归（DeepSeek 与 Sonnet 5.6 巡检）
 
 > 目的：`compact()` 的 `manifest.userText` 缺省改为打开（方案 `2026-12-23-折叠清单补全.md` §6、`2026-12-23-坏图定位与发版前收尾.md` §5 B），系统提示、`compact` / `recall` 工具说明与摘要都变了。回答"新缺省下推荐脑子仍过门"。
 > 配置：照 `2026-12-16-situation-facts-regression/` 原样——DeepSeek 官方直连（`deepseek-v4-flash`），窗口 64k，3 fixture × 2 臂（threshold / brain-lean）× 12 遍；`dist/` 为 `94b5e2f` 之上未提交的本批代码。
 > 花费：约 $1.7（按上次同口径的 token 量折算，未对账单）。
 
-## 结论：四条门禁全过
+## 结论：两族四条门禁全过
+
+### DeepSeek
 
 | 臂 | 完成度 | 总 token（缓存读 1×） | 计费等价 | 轮 | 召回 | 整理后违规率 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -17,10 +19,13 @@
 2. 重跑过一格：threshold 臂 disable #9 首跑时网络中途断开（`UND_ERR_SOCKET`，已有输出故不重试），与被测改动无关，补跑后替换。不替换时四条同样全过。
 3. 这次没有出现 12-16 那种把计划 ID 抄错位数的违规。
 
-## 没跑成的一半：Sonnet 5.6
+### Sonnet 5.6（官方端点，经 CF 网关）
 
-`REINS_PROVIDER=cloudflare REINS_MODEL=claude-sonnet-5-6` 的校准遍在 CF 网关报 402 `Insufficient unified billing balance`（余额约 $1，网关按请求的最大输出预扣），6 格里 5 格起步即失败。那几格作废、不入结果；充值后重跑：
+`REINS_PROVIDER=cloudflare REINS_MODEL=claude-sonnet-5-6`，同样 3 fixture × 2 臂，各 3 遍，18 格全部跑完、零错误；花费约 $4.5（含召回探针，按价目折算），另有两次作废的起步。
 
-```bash
-REINS_PROVIDER=cloudflare REINS_MODEL=claude-sonnet-5-6 node examples/eval/run.ts --arms threshold,brain-lean --repeats 3
-```
+| 臂 | 完成度 | 总 token（缓存读 1×） | 计费等价 | 轮 | 召回 | 整理后违规率 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| threshold | 100% | 159,018 | 49,831 | 4.3 | 83.9% | 0.0% → 0.0% |
+| brain-lean | 100% | 134,162（−15.6%） | 50,399（+1.1%） | 5.0 | 100% | 0.0% → 0.0% |
+
+**前两次起步作废的原因是并发预占，不是余额用完**：网关报 402 `Insufficient unified billing balance`、可用约 $1，而后台同时显示 $6.31。请求声明的 `max_tokens` 是 128k，按价目光输出就约 $1.28；6 格和 3 格并发都会撞上。`run.ts` 的 cloudflare 线改为 `max_tokens: 16384` 后，并发 3 跑完全程没有一次 402。
