@@ -772,6 +772,19 @@ describe("compact × recall：被折叠的工具结果有路可回（E3c）", ()
     })
     await log.append([spilledResult])
     const ctxOf = (sessionId: string) => ({ sessionId, toolCallId: "t", log, emit: () => {} })
+    // 外溢只搬走文本，图片还在这条结果里：按第几个取得到，不带 media 时指明怎么取
+    const image = { type: "image" as const, mime: "image/png", data: "aGk=" }
+    const withImage = {
+      ...spilledResult,
+      payload: { ...spilledResult.payload, content: [{ type: "text" as const, text: "head" }, image] },
+    }
+    const imageLog = new InMemoryEventLog()
+    await imageLog.append([withImage])
+    const imageCtx = { ...ctxOf(SESSION), log: imageLog }
+    const one = await recallResult({ seq: 1, media: 1 }, imageCtx)
+    expect(one.content).toContainEqual(image)
+    const pointer = await recallResult({ seq: 1 }, imageCtx)
+    expect(JSON.stringify(pointer.content)).toContain("recall({ seq: 1, media: 1 })")
     const spilled = await recallResult({ seq: 1 }, ctxOf(SESSION))
     // 全库审查 2026-11-25 #66：这是"换个工具取"的指路，不是失败（否则 haltOnFailure 会拦下同批后面的调用）；
     // recall 看不到工具表，所以如实说"在表里时"用 fetch_blob

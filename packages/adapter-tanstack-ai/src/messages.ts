@@ -53,9 +53,10 @@ export interface ToModelMessagesOptions {
   messageTimes?: boolean
   /**
    * 随消息一起发出的系统提示与工具表。给了、且型号会拿前文核对思考块时（core `bindsThinkingToHistory`），前文变过的旧思考不回放，
-   * 并回 `historyDigest`；不给则不查——消息之外的部分变没变，这里看不出来
+   * 并回 `historyDigest`；不给则不查——消息之外的部分变没变，这里看不出来。
+   * `"unknown"`：引擎会换掉工具表、换成什么这里看不到（结构化输出的收尾请求），这类型号的旧思考一律不回放
    */
-  history?: { systemPrompts: readonly unknown[]; tools: readonly ToolSpec[] }
+  history?: { systemPrompts: readonly unknown[]; tools: readonly ToolSpec[] } | "unknown"
 }
 
 export interface LoweredMessages {
@@ -102,16 +103,19 @@ export function toModelMessages(events: readonly Event[], opts: ToModelMessagesO
   const first = messagesOnce(events, opts, new Set())
   if (!opts.history || !bindsThinkingToHistory(opts.model.id))
     return { messages: first.messages, landings: first.landings }
-  const { digest, stale } = checkThinkingHistory(historyOf(first.messages, first.thinking, opts.history))
+  const { digest, stale } =
+    opts.history === "unknown"
+      ? { digest: undefined, stale: [...first.thinking.values()].map((e) => e.id) }
+      : checkThinkingHistory(historyOf(first.messages, first.thinking, opts.history))
   const { messages, landings } = stale.length > 0 ? messagesOnce(events, opts, new Set(stale)) : first
-  return { messages, landings, historyDigest: digest }
+  return { messages, landings, ...(digest !== undefined ? { historyDigest: digest } : {}) }
 }
 
 /** 系统提示 + 工具表 + 消息 → 前文片段（core `checkThinkingHistory`）。各家适配器把 ModelMessage 拼成请求体，这里只认它的上一步 */
 function* historyOf(
   messages: readonly ModelMessage[],
   thinking: ReadonlyMap<unknown, Event>,
-  history: NonNullable<ToModelMessagesOptions["history"]>,
+  history: Exclude<ToModelMessagesOptions["history"], undefined | "unknown">,
 ): Generator<HistoryItem<string>> {
   yield { kind: "content", value: history.systemPrompts }
   yield {

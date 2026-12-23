@@ -848,7 +848,8 @@ export function reinsMiddleware(options: ReinsMiddlewareOptions): ReinsChatMiddl
     const systemPrompts = systemPrompt !== undefined ? [systemPrompt] : s.systemPrompts
     const { messages, landings, historyDigest } = toModelMessages(omitMedia(visible, omitted), {
       model: s.model,
-      history: { systemPrompts, tools },
+      // 结构化输出的收尾请求由引擎与适配器另配工具表，前文必变
+      history: ctx.phase === "structuredOutput" ? "unknown" : { systemPrompts, tools },
       ...(options.trustMarkers !== undefined ? { trustMarkers: options.trustMarkers } : {}),
       ...(options.messageTimes !== undefined ? { messageTimes: options.messageTimes } : {}),
     })

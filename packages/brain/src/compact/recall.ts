@@ -158,14 +158,20 @@ export async function recallResult(
   }
   const { name, spilled, isError, content } = result.payload
   const head = `${name}(${digest(call?.payload.args)})`
+  // 先于外溢判断：外溢只搬走文本，图片还留在这条结果里，按第几个取拿得到
+  if (args.media !== undefined)
+    return oneMedia(content, args.seq, args.media, `tool result seq ${args.seq}: ${head}`)
   if (spilled) {
     // 不是失败而是"换个工具取"的指路：以 isError 回会让 haltOnFailure 拦下同批后面的调用。
     // recall 看不到本 run 的工具表（spill({ tool: false }) 或后来去掉了 spill 时没有 fetch_blob），只能如实附条件（全库审查 2026-11-25 #66）
-    const text = `[seq ${args.seq} ${head} was too large to keep inline; its full output is stored verbatim as blob "${spilled.blobId}". Read it with ${FETCH_BLOB_TOOL_NAME}({ id: "${spilled.blobId}" }) if that tool is in your tool list; ${RECALL_TOOL_NAME} cannot return it.]`
+    const media = mediaPartsOf(content).length
+    const alsoMedia =
+      media > 0
+        ? ` Its media items (${media}) are not in the blob: use ${RECALL_TOOL_NAME}({ seq: ${args.seq}, media: 1 }) and so on.`
+        : ""
+    const text = `[seq ${args.seq} ${head} was too large to keep inline; its full ${media > 0 ? "text " : ""}output is stored verbatim as blob "${spilled.blobId}". Read it with ${FETCH_BLOB_TOOL_NAME}({ id: "${spilled.blobId}" }) if that tool is in your tool list; ${RECALL_TOOL_NAME} cannot return it.${alsoMedia}]`
     return { content: [{ type: "text", text }], isError: false }
   }
-  if (args.media !== undefined)
-    return oneMedia(content, args.seq, args.media, `tool result seq ${args.seq}: ${head}`)
   const header = `[Recalled tool result seq ${args.seq}: ${head}${isError ? " (the tool reported an error)" : ""}. Original output follows verbatim.]`
   return { content: [{ type: "text", text: header }, ...content], isError: false }
 }

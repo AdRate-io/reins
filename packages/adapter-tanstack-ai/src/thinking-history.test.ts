@@ -36,7 +36,8 @@ function setup(id: string) {
         id: `e${events.length + 1}`,
       }),
     )
-  const lower = (history = BASE, view: Event[] = events) => toModelMessages(view, { model, history })
+  const lower = (history: typeof BASE | "unknown" = BASE, view: Event[] = events) =>
+    toModelMessages(view, { model, history })
   const say = (text: string) =>
     add({ type: "core.user_message", actor: "user", payload: { content: [{ type: "text", text }] } })
   const assembler = new BlockAssembler({ provider: "anthropic", api: "tanstack-ai", model: id })
@@ -78,6 +79,14 @@ describe("TanStack 路径：思考与前文绑定", () => {
     s.turn(3, changed)
     s.say("next")
     expect(s.sent(s.lower(changed))).toEqual(["sig3"])
+  })
+
+  it("工具表看不到（结构化输出收尾）：旧思考一律不回放、不出指纹；旧型号照旧", () => {
+    const s = setup("claude-sonnet-5-6")
+    expect(s.sent(s.lower("unknown"))).toEqual([])
+    expect(s.lower("unknown").historyDigest).toBeUndefined()
+    const old = setup("claude-opus-5")
+    expect(old.sent(old.lower("unknown"))).toEqual(["sig1", "sig2"])
   })
 
   it("不核对的旧型号照旧全部回放", () => {
