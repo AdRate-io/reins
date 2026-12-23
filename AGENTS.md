@@ -287,7 +287,7 @@ pnpm changeset    # 改公开行为就加一条；发布前 pnpm changeset versi
 - **模型给的 toolCallId 撞了或为空会被改写成 `reins_…`**，宿主回填客户端工具结果必须用日志里的 id。
 - **阈值兜底比"估算 + 固定开销（`contextOverheadOf`）"**，`budget_usage.contextEstimate` 必须是注入后送出视图的估算；告诉模型的阈值要用例锁住"报过线 ⟺ 真的动作"（踩坑 40）。
 - **瞬断重试先看本次尝试落了几条模型输出（落了半截不重试），再看降级层给的 `retryable`，没给才按状态码定**，文案只兜底。
-- **媒体被厂商拒收时先移出一部分再问（至多两次，不占重试次数），写 `core.media_omitted`**；`ctx.events` 仍是原图，占位只在交给降级层之前换上，估算送出视图要包 `omissionAwareEstimate`（踩坑 69）。
+- **媒体被厂商拒收时先移出一部分再问（不占重试次数），写 `core.media_omitted`**；坏图点了名的只移那张、没点名的先移新来的；`ctx.events` 仍是原图，占位只在交给降级层之前换上，估算送出视图要包 `omissionAwareEstimate`（踩坑 69 / 71）。
 - **`pullInput` 只在调模型前拉**，补跑轮、回填收尾轮、触顶、收尾时不拉；宿主须 await 完认领再迭代（否则重复写），run 结束后仍要再查一次队列；拉到后 `timeline` 整体重绑，别用旧引用。
 - **续跑补齐 pending、回填补齐最后结果之后还会调一次 `onTurnEnd`**，handoff 意图从日志重建。
 - **Socket 钩子抛错不冒出生成器**（beforeTool 按 block、afterTool 换文案、其余经 `fail()`）；Socket 暂停的 `code` 只是标注，写错也不改变结局。
@@ -299,7 +299,7 @@ pnpm changeset    # 改公开行为就加一条；发布前 pnpm changeset versi
 
 ### 脑子模块（brain）
 
-- **compact 摘要附被折叠清单，`recall({ seq })` 逐字取回**；重排 seq 会让历史引用失效，关 `manifest` 必须一并换 `rules`（踩坑 8）。
+- **compact 摘要附被折叠清单（工具结果与每条用户消息），`recall({ seq })` 逐字取回**；重排 seq 会让历史引用失效，关 `manifest` 必须一并换 `rules`（踩坑 8）。
 - **compact 缺省过 75%、80% 各请模型整理一次（`forced`）**，请求以 user 送达（踩坑 42）。
 - **approval 放 sockets 末尾、先 `validate` 再判定；allow 不留事件**；缺省 byRisk 把未声明 risk 的工具当要问人。
 - **Socket 顺序有讲究**：haltOnFailure 最前；stopAfter 在 handoff 之后、compact / budget 之前；sessions 在 compact 之后；lazy 工具的来源要注册在 lazy-tools 之前。

@@ -50,7 +50,7 @@
 | --- | --- |
 | `src/index.ts` | 公共出口：工厂、`PiAiLowering`、矩阵、模型解析、system_note 工具函数（`framedSystemNote` 是 core `systemNoteFrame` 的再导出）与 replay 类型 |
 | `src/pi-lowering.ts` | `PiAiLowering` 类本体：实现 `capabilities` / `toRequest` / `stream`，装配 apiKey、fetch、headers、requestOptions、`contextWindow` 覆盖函数（按模型改 `capabilities().contextWindow`，优先于内置表与 ModelDefinition）与 `onPayload` 钩子；导出 `rewritePayload` 按 api 分派 |
-| `src/models.ts` | `ModelRef` → pi-ai `Model`：内置只挂 `anthropic.models` / `openai.models` 两张静态表，宿主模型经 `ModelDefinition` → `definitionToModel` 补齐；不支持的 provider / api 在这里抛 `LoweringError` |
+| `src/models.ts` | `ModelRef` → pi-ai `Model`：内置只挂 `anthropic.models` / `openai.models` 两张静态表，宿主模型经 `ModelDefinition` → `definitionToModel` 补齐；不支持的 provider / api 在这里抛 `LoweringError`；`requiresAdaptiveThinking(id)` 按型号定思考写法（内部，2026-12-23） |
 | `src/capabilities.ts` | 按模型 id 正则与 requestOptions 推断 `LoweringCapabilities`（`midConversationSystem` / `taskBudget` / `thinkingReplay` …），宿主声明的 `CapabilityOverrides` 覆盖推断结果 |
 | `src/factories.ts` | 一行拿到"模型 + 降级层"的 `anthropic(id, opts)` / `openai(id, opts)`，返回 core 的 `BoundModel`；带 `baseUrl` 即按 `ModelDefinition` 登记走代理/网关；不带 baseUrl 也可设 contextWindow（经 `PiAiLowering` 的 `contextWindow` 函数），两种模式都在构造期校验 |
 | `src/to-request.ts` | 核心翻译：`eventsToContext` 把事件流分组成三角色消息，同时逐条记 `LandingRecord`；后移队列（`deferred` / `awaiting`）在这里；L1：`tool_reference` 段展开成文本（pi-ai 请求整形改不了，无 `defer_loading` 落点）、`deferLoading` 的工具不发，能力位 `deferredTools` 恒假；视频 / 音频片段 pi-ai 无落点，一律换占位记 lossy（`MEDIA_PLACEHOLDER_NOTE`），能力位 `video` / `audio` 不设；未换回的图片引用落 `[image unavailable]`、记 lossy（2026-11-24）；白名单外的旧图片（`isSupportedImageMime` 判否）落 core `unsupportedImageText`、记 lossy（`IMAGE_UNSUPPORTED_NOTE`，2026-11-25）；可信通道（2026-12-15）：长相只调 core——user_message 按用户位置、tool_result 按工具结果位置 `presentParts`，system_note 内层 `presentNote`、外框 `systemNoteFrame`，compaction `presentCompaction`；`trustMarkers` 映射成 `{ markers }`；呈现后没有非空内容的用户消息不发、记 dropped（`EMPTY_USER_NOTE`）；只有 system 信任的说明带本请求标记 |
@@ -139,6 +139,7 @@
 ### 降级层
 
 - **前文指纹算在 pi-ai 的 Context 上，不在真正的请求体上**（2026-12-23，BUG-261223-1）— 落点要在 `toRequest` 就定，而请求体由 pi-ai 发出时才拼。同一版 pi-ai 下两者一一对应，所以指纹里带 `PI_AI_VERSION`：升级 pi-ai 要一起改（用例锁住），代价是在途会话丢一次旧思考。每请求随机的说明标记换成固定值再算。`thinking-history.test.ts` 覆盖。真接口（Sonnet 5.6，自定义型号）改前文的格子里只有 1 次确有旧思考被去掉，其余那几次模型没思考。
+- **经 `baseUrl` 接 Claude 时思考写法按型号 id 选，名单与"会不会核对前文"那份不同、别合并**（2026-12-23，OPT-261223-2）— Opus 4.7 起与整个 5 系拒收 budget 写法（400），其中 Opus 4.7 / 4.8、Opus 5、Sonnet 5 却不核对前文。Opus 4.6 / Sonnet 4.6 两种都收，刻意留在 budget：换成 adaptive 会让宿主设的 `thinkingBudgetTokens` 静默失效（pi-ai 内置表把它们标成 adaptive，那只影响不带 `baseUrl` 的用法）。中转站改名用 `adaptiveThinking` 声明。宿主显式 `thinkingEnabled: false` 时 5.6 仍 400，不替它改。
 - **`LoweredRequest.payload` 里的 system_note 是 user 角色，真发出去的才是 system** — 改写在 pi-ai 的 `onPayload` 里；照 payload 排查线上 400 会查错方向。
 - **说明的内部标记每请求随机一枚（`newSystemNoteMark()`，经 `PiLoweredPayload.systemNoteMark` 带到 `stream`），用户文本伪造不了；Anthropic 中途 system 落不到 user 之后时在 `eventsToContext` 就退回带标签的 user（与 fetch 版同一取向）** — 预判与改写调同一个 `midSystemSlotOf`，预判的 body 必须与线上一致：pi-ai 会整条丢掉纯空白 user，漏排除就判出不存在的前一条 user。独立调用进阶导出不传 `mark` 时退回静态标记，仍可伪造。
 - **给 `anthropic()` / `openai()` 传 `requestOptions` 是整体覆盖不是合并** — OpenAI 丢掉 `reasoningEffort` 后不开 reasoning，thinking 无签名不可回放。
