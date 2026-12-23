@@ -1,5 +1,7 @@
+import { createCoreEvent, createCoreRegistry } from "@reinsjs/core"
 import { describe, expect, it } from "vitest"
 import { anthropic, openai } from "./factories.js"
+import { requiresAdaptiveThinking } from "./models.js"
 
 describe("anthropic() / openai() 工厂", () => {
   it("返回绑定好的模型：内置表模型直接能力查询；key 只对本 provider 生效", async () => {
@@ -71,6 +73,81 @@ describe("anthropic() / openai() 工厂", () => {
     const unknown = anthropic("claude-future-9", { apiKey: "k" })
     expect(() => unknown.lowering.capabilities(unknown.model)).toThrow(/baseUrl/)
   })
+
+  it("经 baseUrl 接 Claude：思考写法按型号选，宿主声明优先，非 Claude 与内置表不受影响", async () => {
+    /** 真正发出去的请求体里的 thinking */
+    const thinkingOf = async (id: string, extra: Partial<Parameters<typeof anthropic>[1]> = {}) => {
+      let body: { thinking?: Record<string, unknown> } = {}
+      const m = anthropic(id, {
+        apiKey: "k",
+        fetch: async (input, init) => {
+          body = (await new Request(input, init).json()) as typeof body
+          return new Response("", { status: 400 })
+        },
+        ...extra,
+      })
+      const user = createCoreEvent(createCoreRegistry(), {
+        type: "core.user_message",
+        actor: "user",
+        payload: { content: [{ type: "text", text: "hi" }] },
+        sessionId: "s",
+        seq: 1,
+        at: 1,
+        id: "e1",
+      })
+      await drain(m.lowering.stream(m.lowering.toRequest({ events: [user], tools: [], model: m.model })))
+      return body.thinking
+    }
+    const baseUrl = "https://gw.example"
+    expect(await thinkingOf("claude-sonnet-5-6", { baseUrl })).toMatchObject({ type: "adaptive" })
+    expect(await thinkingOf("claude-sonnet-4-6", { baseUrl })).toMatchObject({ type: "enabled" })
+    expect(await thinkingOf("deepseek-flash", { baseUrl })).toMatchObject({ type: "enabled" })
+    expect(await thinkingOf("my-alias", { baseUrl, adaptiveThinking: true })).toMatchObject({
+      type: "adaptive",
+    })
+    expect(await thinkingOf("claude-sonnet-5-6", { baseUrl, adaptiveThinking: false })).toMatchObject({
+      type: "enabled",
+    })
+    // 内置表的型号带不带都由 pi-ai 自己的标记定
+    expect(await thinkingOf("claude-opus-5")).toMatchObject({ type: "adaptive" })
+    expect(await thinkingOf("claude-sonnet-4-5")).toMatchObject({ type: "enabled" })
+    expect(() => anthropic("claude-opus-5", { apiKey: "k", adaptiveThinking: true })).toThrow(
+      /^adaptiveThinking must be used with baseUrl/,
+    )
+  })
+
+  it.each([
+    "claude-opus-4-7",
+    "claude-opus-4.7",
+    "claude-opus-4-8-20260301",
+    "claude-opus-5",
+    "claude-opus-5-6",
+    "claude-sonnet-5",
+    "claude-sonnet-5-20260101",
+    "claude-sonnet-5-6",
+    "claude-haiku-5-5",
+    "claude-fable-5",
+    "claude-fable-5-2",
+    "claude-mythos-5",
+    "anthropic/claude-opus-5.6",
+    "us.anthropic.claude-opus-4-7-v1",
+    "claude-opus-6",
+  ])("%s 只收 adaptive", (id) => expect(requiresAdaptiveThinking(id)).toBe(true))
+
+  it.each([
+    "claude-opus-4-20250514",
+    "claude-opus-4-1-20250805",
+    "claude-opus-4-5",
+    "claude-opus-4-6",
+    "claude-opus-4.6",
+    "claude-sonnet-4-20250514",
+    "claude-sonnet-4-6",
+    "claude-haiku-4-5-20251001",
+    "claude-3-7-sonnet-latest",
+    "claude-instant-1.2",
+    "deepseek-flash",
+    "my-alias",
+  ])("%s 仍用 budget", (id) => expect(requiresAdaptiveThinking(id)).toBe(false))
 
   it("openai() 缺省开 reasoning（有 encrypted reasoning 可回放），requestOptions 可整体覆盖", () => {
     const m = openai("gpt-5.5", { apiKey: "k" })

@@ -50,6 +50,26 @@ export interface ModelDefinition {
    * 中转站把型号改了名、id 里认不出 Claude 版本时由宿主声明
    */
   bindsThinkingToHistory?: boolean
+  /**
+   * 思考用不用 adaptive 写法（`thinking.type: "adaptive"`），只对 anthropic-messages 有意义。新 Claude 对旧的 budget 写法回 400。
+   * 缺省按型号 id 判（`requiresAdaptiveThinking`）；中转站把型号改了名、id 里认不出 Claude 版本时由宿主声明
+   */
+  adaptiveThinking?: boolean
+}
+
+/**
+ * 仍收 budget 写法的旧 Claude：3.x 及更早、4.x（Opus 只到 4.6）。其余 claude 型号一律当作只收 adaptive，将来的新型号不用改这里。
+ * Opus 4.6 / Sonnet 4.6 两种都收，留在 budget：改成 adaptive 会让宿主设的 `thinkingBudgetTokens` 静默失效。
+ *
+ * 与 core `bindsThinkingToHistory` 的名单**不同、别合并**：Opus 5、Sonnet 5、Opus 4.7 不核对前文，却拒绝 budget 写法
+ */
+const TAKES_BUDGET_THINKING =
+  /claude-(?:\d|instant|(?:haiku|sonnet)-4(?!\d)|opus-4(?!\d|[-.](?:[7-9]|[1-9]\d)(?!\d)))/
+
+/** 这个型号是不是只收 adaptive 思考。只看 id；非 Claude（如 DeepSeek 的 Anthropic 端口）不是 */
+export function requiresAdaptiveThinking(modelId: string): boolean {
+  const id = modelId.toLowerCase()
+  return id.includes("claude-") && !TAKES_BUDGET_THINKING.test(id)
 }
 
 const BUILTIN: Readonly<Record<string, Readonly<Record<string, PiModel>>>> = {
@@ -71,6 +91,8 @@ export function definitionToModel(def: ModelDefinition): PiModel {
     maxTokens: def.maxOutputTokens,
   }
   if (def.headers) model.headers = def.headers
+  if (def.api === "anthropic-messages" && (def.adaptiveThinking ?? requiresAdaptiveThinking(def.id)))
+    model.compat = { forceAdaptiveThinking: true }
   return model
 }
 

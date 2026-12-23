@@ -29,6 +29,8 @@ export interface BoundModelOptions {
   midConversationSystem?: boolean
   /** 仅 baseUrl 模式：这个模型会不会拿前文核对思考块。缺省按型号 id 判，见 `ModelDefinition.bindsThinkingToHistory` */
   bindsThinkingToHistory?: boolean
+  /** 仅 baseUrl 模式：思考用不用 adaptive 写法。缺省按型号 id 判，见 `ModelDefinition.adaptiveThinking` */
+  adaptiveThinking?: boolean
   fetch?: typeof globalThis.fetch
   headers?: Record<string, string | null>
   /** 信任框（untrusted / relayed / 用户位置的 system_note），见 `PiAiLoweringOptions.trustMarkers`。缺省开；关掉是宿主自担风险 */
@@ -44,6 +46,7 @@ const BASE_URL_ONLY = [
   "images",
   "midConversationSystem",
   "bindsThinkingToHistory",
+  "adaptiveThinking",
 ] as const
 
 function bound(
@@ -84,6 +87,7 @@ function bound(
           ...(opts.bindsThinkingToHistory !== undefined
             ? { bindsThinkingToHistory: opts.bindsThinkingToHistory }
             : {}),
+          ...(opts.adaptiveThinking !== undefined ? { adaptiveThinking: opts.adaptiveThinking } : {}),
         },
       ]
     : []

@@ -27,6 +27,7 @@ export const agent = createAgent({ model: claude, store, tools })
 | `requestOptions` | passed to pi-ai **as a whole, not merged** — if you set it on `openai()`, include `reasoningEffort` yourself or reasoning turns off |
 | `contextWindow` | the context window reins works with — compaction requests, auto-folding and `perception()` follow it; set it lower to cap how large a request gets. With `baseUrl` it defaults to 200k; without, to pi-ai's built-in table |
 | `maxOutputTokens`, `reasoning`, `images`, `midConversationSystem` | only with `baseUrl` (passing them without it throws): they describe the model behind that endpoint, defaulting to 16k output, reasoning and images on, no mid-conversation system. Without `baseUrl` the capabilities come from pi-ai's built-in table, and a model it does not know needs `baseUrl` (or a `ModelDefinition` passed to `new PiAiLowering({ models })`); `new PiAiLowering({ contextWindow: (model) => … })` overrides the window per model. A `system_note` marked `directive: true` is always sent as a framed `user` message |
+| `adaptiveThinking` | only with `baseUrl`: send thinking as `{ type: "adaptive" }` instead of a token budget. By default decided from the model id: Claude Opus 4.7 and later, and every Claude 5 model, reject the budget form. Set it when a gateway renames the model. `thinkingEnabled: false` is passed on as you wrote it, and Claude 5.6 answers 400 to it: thinking cannot be turned off there |
 | `trustMarkers` | default on: each piece of content is framed by its trust in the request (the log keeps the original) — untrusted content such as tool output in `<untrusted-<suffix> source="tool:…">`, text the model wrote that reaches it as someone else's words (a delegated task, a model-written pin) in `<relayed-<suffix> …>`, and framework text in a user message in `<system_note>`; the suffix comes from the event id. `false` turns every trust frame off (at your own risk); a note still gets its `<system_note kind="…">` tag (its category, not a trust frame) in either role |
 | `messageTimes` | default on: each user message starts with the time it entered the conversation, `[2026-12-13 10:00 UTC] `, outside any trust frame; `false` drops it |
 
@@ -46,7 +47,7 @@ pi-ai declares ten dependencies (≈65 MB installed, about 29 MB of which reins 
 
 ## Rejected media
 
-When a provider rejects a request because of its images, only an answer with status 413 makes the loop take media out and retry on this path. The usual answer, a 400 that names the limit, is recognized only by `@reinsjs/lowering-fetch`, which is what we recommend for new hosts.
+When a provider rejects a request because of its images, only an answer with status 413 makes the loop take media out and retry on this path. The usual answer, a 400 that names the limit, is recognized only by `@reinsjs/lowering-fetch`, which is what we recommend for new hosts. The same goes for a damaged image: on this path it keeps the session failing, on `lowering-fetch` only that image is taken out. A wrong type label (a PNG sent as `image/jpeg`) is corrected on both.
 
 ## Documentation
 
