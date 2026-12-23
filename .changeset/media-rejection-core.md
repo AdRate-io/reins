@@ -4,7 +4,7 @@
 
 A request rejected because of its images (too many, too large, or the body too big) no longer leaves the session stuck. The log only grows, so every later run used to send the same images and be rejected again. The loop now takes media out of the model's view and asks again: the older ones first, keeping the latest 10, then all of them. At most two extra requests per model call, outside `retry.maxAttempts`, and only when no output has landed. There is no switch: it acts only where the run was about to end with `error`.
 
-Each step is logged as a new model-invisible event, `core.media_omitted`, so later turns, runs and forks start from the reduced view. The model sees a placeholder naming the `seq`; `recall` brings the original back.
+Each step is logged as a new model-invisible event, `core.media_omitted`, so later turns, runs and forks start from the reduced view. The model sees a placeholder naming the `seq` and, when the message had several, which media item it was; `recall({ seq, media })` brings that one back. New `mediaPartsOf(content)` is the shared numbering.
 
 **Rollback:** a session that contains `core.media_omitted` cannot be read by earlier versions. Upgrade every instance together and do not roll back.
 

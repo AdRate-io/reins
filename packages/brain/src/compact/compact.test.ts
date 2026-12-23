@@ -710,6 +710,49 @@ describe("compact × recall：被折叠的工具结果有路可回（E3c）", ()
     expect(resultOf(await all(log), "r1").payload.content).toContainEqual(image)
   })
 
+  it("一条消息多张图被拒：占位写明第几张；recall({ seq, media }) 只取回那一张，不再把整批带回来", async () => {
+    const log = new InMemoryEventLog()
+    const image = (i: number) => ({ type: "image" as const, mime: "image/png", data: `pic${i}=` })
+    const lowering = new ScriptedLowering([
+      { drafts: [], outcome: { stopReason: "error", errorMessage: "x", rejected: "media_limit" } },
+      { drafts: [callTool("r1", "recall", { seq: 2, media: 1 })] },
+      { drafts: [say("a cat")] },
+    ])
+    const input = [
+      { type: "text" as const, text: "看第 1 张" },
+      ...Array.from({ length: 15 }, (_, i) => image(i + 1)),
+    ]
+    await drain(runLoop(config(lowering, log, { input })))
+    const sent = (i: number) => JSON.stringify(lowering.requests[i]?.events)
+    const imagesIn = (i: number) => sent(i).split('"image/png"').length - 1
+    expect([0, 1, 2].map(imagesIn)).toEqual([15, 10, 11])
+    expect(sent(1)).toContain("in the session log at seq 2, media item 1 of 15.")
+    expect(sent(1)).toContain("media item 5 of 15.")
+    expect(sent(1)).not.toContain("media item 6 of 15.")
+    const { content } = resultOf(await all(log), "r1").payload
+    expect(content).toHaveLength(2)
+    expect(content[0]).toMatchObject({
+      text: expect.stringMatching(/^\[Recalled media item 1 of 15 \(image\) from user message seq 2/),
+    })
+    expect(content[1]).toEqual(image(1))
+
+    // 越界、没有媒体、入参不合规
+    const ctx = { sessionId: SESSION, toolCallId: "t", log, emit: () => {} }
+    expect(await recallResult({ seq: 2, media: 16 }, ctx)).toMatchObject({
+      isError: true,
+      content: [{ text: "seq 2 has 15 media item(s); `media` must be 1 to 15." }],
+    })
+    const plain = new InMemoryEventLog()
+    await drain(runLoop(config(new ScriptedLowering([{ drafts: [say("hi")] }]), plain, { input: "hi" })))
+    expect(await recallResult({ seq: 2, media: 1 }, { ...ctx, log: plain })).toMatchObject({
+      isError: true,
+      content: [{ text: expect.stringContaining("seq 2 has no media.") }],
+    })
+    for (const media of [0, 1.5, "1", null])
+      expect(() => parseRecallArgs({ seq: 2, media })).toThrow(RangeError)
+    expect(parseRecallArgs({ seq: 2, media: 3 })).toEqual({ seq: 2, media: 3 })
+  })
+
   it("已外溢的原件不复述预览而指向 blob；只读本会话；fork 出的会话保留 seq 所以照样能取", async () => {
     const log = new InMemoryEventLog()
     const spilledResult = createCoreEvent(registry, {
@@ -1707,9 +1750,9 @@ describe("perception + compact × runLoop：机械裁剪的说法跟着投影链
 describe("缺省规则四种组合逐字快照（进系统提示与 configHash）", () => {
   // 2026-12-15 重构前取的快照：force × recall 四种组合的长度与 SHA-256。改措辞是有意变化，须同时更新这里
   const SNAPSHOT: Record<string, [number, string]> = {
-    "true/true": [1935, "c8327144a945d65027d82c6229ef49d217bc8b9846f8733900b6bc229356c9bd"],
+    "true/true": [2033, "93894f6e37c123cb12a591790c1a14f920e9a1b1fcaabc93cd5898902f95aee3"],
     "true/false": [1677, "7db8dafccf5ea720bef8dc366d87d713878d1ef8e602851a310d839c67990383"],
-    "false/true": [1736, "1652743ffb24d75fcf80483f22d9a2a0e468c320f82464891974087663fe3eb9"],
+    "false/true": [1834, "7a1326baa5d161709110d304b04e2ecc8526659e7bb48cc0dc4eaadded55960c"],
     "false/false": [1478, "601132010404f1f82e89a4406bb2f3abec56c828d4a0a08868fa45315ed8a822"],
   }
   const sha256 = async (text: string) =>

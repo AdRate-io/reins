@@ -83,7 +83,7 @@ const listedUserMessages = (userText: boolean): string =>
 
 /** 规则里讲"能用 recall 取回"的那一行。compact({ recall: false }) 且没自定义 rules 时换成 compactNoRecallRule */
 export function compactRecallRule(userText = DEFAULT_MANIFEST_USER_TEXT): string {
-  return `- Nothing folded is lost for good: under each summary the harness lists the folded tool results as \`seq N tool(arguments)\` and ${listedUserMessages(userText)}, and \`${RECALL_TOOL_NAME}({ seq })\` brings one back verbatim. When asked about a detail your summary did not keep, recall the ${userText ? "result or message" : "result"} that contained it instead of guessing or saying it is gone. A placeholder for omitted media names the seq it came from; \`${RECALL_TOOL_NAME}\` on that seq returns the whole message or result, including all of its media, so bring back only what you need.`
+  return `- Nothing folded is lost for good: under each summary the harness lists the folded tool results as \`seq N tool(arguments)\` and ${listedUserMessages(userText)}, and \`${RECALL_TOOL_NAME}({ seq })\` brings one back verbatim. When asked about a detail your summary did not keep, recall the ${userText ? "result or message" : "result"} that contained it instead of guessing or saying it is gone. A placeholder for omitted media names the seq it came from and, when there were several, which media item it was; pass that number as \`media\` to bring back just that one. Without \`media\` the whole message or result comes back with all of its media, which can be rejected again.`
 }
 
 /** compactRecallRule 的缺省组合 */

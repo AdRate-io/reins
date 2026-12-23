@@ -5,19 +5,20 @@ import type { LoweringCapabilities } from "@reinsjs/core"
 import type { FetchModel } from "./models.js"
 
 /**
- * Anthropic 带正文的中途 system 消息（S1 / F0 实测 + 官方支持清单 2026-11-03）：Fable 5.x / Mythos 5.x / Opus 5 / Opus 5.5 /
- * Opus 4.8 / Sonnet 5.5 / Haiku 5.5 支持；Sonnet 5、Opus 4.7、Haiku 4.5 及更早回厂商原文 400。按 id 前缀匹配，带日期后缀的
- * id 也能命中（`opus-5` 同时覆盖 `opus-5-5`）；第三方 Anthropic 协议上游由内置条目（DeepSeek 官方端口，models.ts
+ * Anthropic 带正文的中途 system 消息（S1 / F0 实测 + 官方支持清单 2026-11-03）：Fable 5.x / Mythos 5.x / Opus 5 / Opus 5.5 / Opus 5.6 /
+ * Opus 4.8 / Sonnet 5.5 / Sonnet 5.6 / Haiku 5.5 支持；Sonnet 5、Opus 4.7、Haiku 4.5 及更早回厂商原文 400。按 id 前缀匹配，带日期后缀的
+ * id 也能命中（`opus-5` 同时覆盖 `opus-5-5` / `opus-5-6`）；第三方 Anthropic 协议上游由内置条目（DeepSeek 官方端口，models.ts
  * `deepseekAnthropicOf`）或宿主经 `midConversationSystem` 声明。与 lowering-pi 同名正则逐字一致，由
  * `scripts/structure/anthropic-capability-regex.test.ts` 锁住（OPT-261125-3）。
  */
-const ANTHROPIC_MID_SYSTEM = /^claude-(fable-5|mythos-5|opus-5|opus-4-8|sonnet-5-5|haiku-5-5)(-|$)/
+const ANTHROPIC_MID_SYSTEM = /^claude-(fable-5|mythos-5|opus-5|opus-4-8|sonnet-5-[56]|haiku-5-5)(-|$)/
 
 /**
  * 服务端 task budget（beta，官方支持清单 2026-11-03）：上面那一组再加 Opus 4.7；不含 Sonnet 5。
  * 只是能力位，漏判只少用一项功能、不报错。
  */
-const ANTHROPIC_TASK_BUDGET = /^claude-(fable-5|mythos-5|opus-5|opus-4-8|opus-4-7|sonnet-5-5|haiku-5-5)(-|$)/
+// biome-ignore format: 须单行，结构守门按行抽正则
+const ANTHROPIC_TASK_BUDGET = /^claude-(fable-5|mythos-5|opus-5|opus-4-8|opus-4-7|sonnet-5-[56]|haiku-5-5)(-|$)/
 
 /**
  * 原生延迟加载（defer_loading + tool_reference，L1）缺省开的上游：只认实测过的。

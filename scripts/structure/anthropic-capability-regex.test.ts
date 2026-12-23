@@ -34,7 +34,7 @@ describe("Anthropic 能力位：两个降级层的型号正则逐字一致", () 
 })
 
 /** 型号列表的书面形式（矩阵 `when` 与 README 共用），随正则一起改 */
-const MID_SYSTEM_FAMILIES = "Fable 5.x / Mythos 5.x / Opus 5 / Opus 5.5 / Opus 4.8 / Sonnet 5.5 / Haiku 5.5"
+const MID_SYSTEM_FAMILIES = "Fable 5.x / Mythos 5.x / Opus 5 / Opus 5.5 / Opus 5.6 / Opus 4.8 / Sonnet 5.5 / Sonnet 5.6 / Haiku 5.5"
 
 describe("中途 system 的型号列表：矩阵文案与 README 同一份", () => {
   it.each([
@@ -46,8 +46,8 @@ describe("中途 system 的型号列表：矩阵文案与 README 同一份", () 
   })
 
   it("书面列表与正则的型号族一一对应", () => {
-    // 正则分支：fable-5 | mythos-5 | opus-5（含 opus-5-5）| opus-4-8 | sonnet-5-5 | haiku-5-5
+    // 正则分支：fable-5 | mythos-5 | opus-5（含 opus-5-5 / 5-6）| opus-4-8 | sonnet-5-[56] | haiku-5-5
     const branches = /\(([^)]+)\)/.exec(regexLiteral(FETCH, "ANTHROPIC_MID_SYSTEM"))?.[1]?.split("|")
-    expect(branches).toEqual(["fable-5", "mythos-5", "opus-5", "opus-4-8", "sonnet-5-5", "haiku-5-5"])
+    expect(branches).toEqual(["fable-5", "mythos-5", "opus-5", "opus-4-8", "sonnet-5-[56]", "haiku-5-5"])
   })
 })

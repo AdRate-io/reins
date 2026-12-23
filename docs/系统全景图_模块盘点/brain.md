@@ -74,7 +74,7 @@
 | `packages/brain/src/compact/compact.ts` | `compact(opts): Socket`：注册 `compact` / `recall` 工具与规则提示，afterTool 落 compaction 并换回执（算 `pinsKept` 的时间线拼上本批事件，同批前面的 pin 取代了旧 pin 时旧的不进 `pinsKept`；`decidedBy` 仍按 `timelineSoFar` 判），onTurnEnd 查连续整理上限 |
 | `packages/brain/src/compact/plan.ts` | 纯函数 `planCompaction`：算切点、幸存者、被吸收的旧摘要、被折叠工具结果清单；另有按轮分段与连续整理计数 |
 | `packages/brain/src/compact/request.ts` | 到线请模型整理：`DEFAULT_FORCE_AT`（两级）、`renderCompactRequest`（按 attempt 换措辞）、`isCompactRequest`、`compactRequestedSinceLastCompaction` / `compactRequestsSinceLastCompaction`、`contextUsageRatio`（全从时间线读，无跨轮状态）；`modelActedSinceLastCompaction` / `timelineSoFar` 从 shared/segment.ts 再导出 |
-| `packages/brain/src/compact/recall.ts` | `recall({ seq })` 工具：从本会话日志按 seq 逐字取回一条被折叠的工具结果或用户消息（含媒体）；用户消息的表头经 sessions `authorOf` 写作者与来源（分支回复、分支任务、宿主投递不再一律说成 "user message"）；原片段上的 system 在工具出口被截到 untrusted |
+| `packages/brain/src/compact/recall.ts` | `recall({ seq, media? })` 工具：从本会话日志按 seq 逐字取回一条被折叠的工具结果或用户消息（含媒体），给了 `media` 只取其中第几个媒体片段；用户消息的表头经 sessions `authorOf` 写作者与来源（分支回复、分支任务、宿主投递不再一律说成 "user message"）；原片段上的 system 在工具出口被截到 untrusted |
 | `packages/brain/src/compact/rules.ts` | compact / recall 的工具名、工具说明与规则提示：`compactRules({ force, recall, autoTruncates })` 按开关拼（与 `handoffRules(carryPins)` 同惯例，公开导出；`autoTruncates: false` 即投影链无阈值兜底，去掉末行与请求那行的句尾，2026-12-16），`COMPACT_RULES` 是缺省组合；分句常量 `COMPACT_REQUEST_RULE` / `COMPACT_REQUEST_RULE_NO_FALLBACK` / `COMPACT_RECALL_RULE` / `COMPACT_NO_RECALL_RULE` 与 `compactToolDescription(recall)` |
 | `packages/brain/src/compact/compact.test.ts` | compact 的全部用例（自决整理、阈值兜底与连续上限、recall、纯函数层；同批两次整理的 `decidedBy` 不变、同批先替换 pin 再整理时 `pinsKept` 不含被取代的旧 pin） |
 | `packages/brain/src/pins/index.ts` | pins 子模块聚合导出 |
@@ -379,6 +379,7 @@
 ### 脑子模块
 
 - **媒体被拒后立刻重试的那一次请求，感知说明仍写着"上文逐字都在"** — 说明在 beforeModel 时已落盘，缩减发生在其后的重试循环里、钩子不重跑，下一轮才补上例外那句。占位自己说得清楚，所以不为它重跑钩子；真模型对照若出现编造图片内容，先查这里。
+- **`recall` 的 `media` 不能省掉：一条消息多张图被移出后，整条取回必然再被拒**（2026-12-23，`spikes/media-rejection/live.mjs` L1）— 只能整条取回时 DeepSeek 取回 49 次全部无效、2/10 触到 `maxTurns` 没有答复；占位写明"第几个、共几个"并能单取后 10/10 一次取回就答对
 - **compact 摘要里自动附被折叠工具结果清单，`recall({ seq })` 按 `tool_result` 的 seq 逐字取回** — 靠 fork 保留 seq；任何重排 / 重编号 seq 的改动都会让历史摘要里的引用失效。关掉 `manifest` 必须一并换 `rules`，否则缺省文案说"会列清单"就成了谎话。
 - **模型看到"已整理过一次"会认定旧细节已丢而拒答，即使原件就在上文** — 解法是让它能取回，不是删说明（踩坑 8）。
 - **compact 缺省过 75%、80% 各请模型整理一次（`force`），照做记 `decidedBy: "forced"`** — 每段每级一次、刚整理完模型没动过不请，判据全从时间线读；请求标 `directive`，降级层一律以带标签的 user 送达（号池中转站对中途 system 里的指令不执行，踩坑 42）。消费方按 `=== "model"` 判"模型自己挑的时机"，forced 不算。

@@ -21,6 +21,9 @@ export const REPEATS = Number(opt("--repeats", "3"))
 export const CONCURRENCY = Number(opt("--concurrency", "6"))
 export const targets = which === "all" ? ["deepseek", "cf-sonnet"] : [which]
 
+/** 2026-12-23 起 Sonnet 臂用 5.6（同价）；此前的历史结论都是 5.5 跑的。`--sonnet claude-sonnet-5-5` 可换回 */
+const SONNET = opt("--sonnet", "claude-sonnet-5-6")
+
 function need(name) {
   const v = maybe(name)
   if (!v) throw new Error(`missing ${name} in .env.local`)
@@ -35,7 +38,7 @@ export const MODELS = {
   deepseek: (extra = {}) =>
     deepseek("deepseek-flash", { apiKey: DRY ? "dry" : need("DEEPSEEK_API_KEY"), ...extra }),
   "cf-sonnet": (extra = {}) =>
-    anthropicMessages("claude-sonnet-5-5", {
+    anthropicMessages(SONNET, {
       provider: "anthropic",
       baseUrl: `${DRY ? "https://dry.invalid" : cfGatewayBase()}/anthropic/v1`,
       apiKey: "",
@@ -45,7 +48,7 @@ export const MODELS = {
       ...extra,
     }),
   "relay-sonnet": (extra = {}) =>
-    anthropicMessages("claude-sonnet-5-5", {
+    anthropicMessages(SONNET, {
       // provider 记 anthropic：中途 system 等按官方算（中转体检确认原样透传）；延迟加载缺省开要官方地址，这里不开
       provider: "anthropic",
       baseUrl: `${DRY ? "https://dry.invalid" : need("RELAY_BASE_URL").replace(/\/+$/, "")}/v1`,

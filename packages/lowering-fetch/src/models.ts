@@ -219,6 +219,9 @@ const O_SERIES = { reasoning: true, contextWindow: 200_000, maxOutputTokens: 100
 export const BUILTIN_MODELS: readonly FetchModel[] = [
   // 当前一代（官方价目 2026-11-03 查阅，输入 / 输出 / 缓存读 / 5 分钟缓存写均为官方公布价；1 小时缓存写是输入价 2 倍）
   anthropicModel("claude-fable-5-2", { input: 8, output: 40, cacheRead: 0.2, cacheWrite: 10 }),
+  // 5.6 与 5.5 同价（2026-12-23 补）
+  anthropicModel("claude-opus-5-6", { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 }),
+  anthropicModel("claude-sonnet-5-6", { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 }),
   anthropicModel("claude-opus-5-5", { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 }),
   anthropicModel("claude-sonnet-5-5", { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 }),
   // Haiku 5.5 按提示长度分档：≤100K 为 $0.10 / $0.50，超过为 $0.50 / $2.50。这里存低档官方价，

@@ -46,6 +46,14 @@ function isMedia(p: ContentPart): p is MediaPart {
   return p.type === "image" || p.type === "video" || p.type === "audio"
 }
 
+/**
+ * 一条消息 / 结果里的媒体片段，按出现顺序（真源索引）。占位写的"第几个、共几个"与 brain `recall({ seq, media })` 取第几个
+ * 都数它，两边口径不同就会取错图。`index` 是片段在 content 里的下标
+ */
+export function mediaPartsOf(content: readonly ContentPart[]): { index: number; part: MediaPart }[] {
+  return content.flatMap((part, index) => (isMedia(part) ? [{ index, part }] : []))
+}
+
 /** 能带媒体的只有用户消息与工具结果；其余事件返回 undefined */
 function contentOf(e: Event): readonly ContentPart[] | undefined {
   if (e.type !== "core.user_message" && e.type !== "core.tool_result") return undefined
@@ -55,11 +63,19 @@ function contentOf(e: Event): readonly ContentPart[] | undefined {
 
 /**
  * 占位文字。片段标 system 信任：是框架的话，落在工具结果的不可信框之外。
- * 只写 seq、不提取回工具（core 不知道装没装 recall，与兜底摘要同一惯例）。
+ * 只写 seq 与第几个、不提取回工具（core 不知道装没装 recall，与兜底摘要同一惯例）。多个媒体时必须写第几个：
+ * 只写 seq 时模型只能整条取回，15 张一起回来又被拒、又移出同样几张（真模型 49 次取回全部无效，spikes/media-rejection/live.mjs）。
  * 全部移出（all）时多一句：问题可能就出在这张图本身，不说的话模型会把同一张超限的图反复取回
  */
-function placeholderOf(type: MediaPart["type"], seq: number, stage: OmissionStage): ContentPart {
-  const base = `${type} omitted: the provider rejected a request with this conversation's media in it. The original is in the session log at seq ${seq}.`
+function placeholderOf(
+  type: MediaPart["type"],
+  seq: number,
+  stage: OmissionStage,
+  nth: number,
+  total: number,
+): ContentPart {
+  const which = total > 1 ? `, media item ${nth} of ${total}` : ""
+  const base = `${type} omitted: the provider rejected a request with this conversation's media in it. The original is in the session log at seq ${seq}${which}.`
   const tail =
     stage === "all"
       ? " It may itself exceed the provider's limits; bringing it back unchanged can be rejected again."
@@ -72,11 +88,12 @@ function omitOne(e: Event, omitted: OmittedMedia): Event {
   const parts = at === undefined ? undefined : contentOf(e)
   if (at === undefined || parts === undefined) return e
   let changed = false
+  const media = mediaPartsOf(parts)
   const content = parts.map((p, i) => {
     const stage = at.get(i)
     if (stage === undefined || !isMedia(p)) return p
     changed = true
-    return placeholderOf(p.type, e.seq, stage)
+    return placeholderOf(p.type, e.seq, stage, media.findIndex((m) => m.index === i) + 1, media.length)
   })
   return changed ? { ...e, payload: { ...(e.payload as object), content } } : e
 }

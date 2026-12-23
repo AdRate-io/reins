@@ -20,6 +20,7 @@
 import {
   type ContentPart,
   type CoreEventOf,
+  mediaPartsOf,
   type Tool,
   type ToolCallEvent,
   type ToolContext,
@@ -38,6 +39,12 @@ export const RECALL_INPUT_SCHEMA = {
       minimum: 1,
       description: "The `seq` shown next to the folded tool result or user message in a summary's list.",
     },
+    media: {
+      type: "integer",
+      minimum: 1,
+      description:
+        "Optional: bring back only this media item of it (1 = the first). Omit for the whole original with all of its media.",
+    },
   },
   required: ["seq"],
   additionalProperties: false,
@@ -45,15 +52,21 @@ export const RECALL_INPUT_SCHEMA = {
 
 export interface RecallArgs {
   seq: number
+  /** 只取第几个媒体片段（1 起，与移出占位写的序号同一口径 core `mediaPartsOf`）；不给是整条 */
+  media?: number
 }
 
 export function parseRecallArgs(raw: unknown): RecallArgs {
   if (typeof raw !== "object" || raw === null) throw new RangeError(`${RECALL_TOOL_NAME} expects an object`)
-  const seq = (raw as Record<string, unknown>).seq
+  const { seq, media } = raw as Record<string, unknown>
   if (typeof seq !== "number" || !Number.isInteger(seq) || seq < 1) {
     throw new RangeError("`seq` must be a positive integer")
   }
-  return { seq }
+  if (media === undefined) return { seq }
+  if (typeof media !== "number" || !Number.isInteger(media) || media < 1) {
+    throw new RangeError("`media` must be a positive integer, or omitted")
+  }
+  return { seq, media }
 }
 
 const fail = (text: string) => ({ content: [{ type: "text", text }] as ContentPart[], isError: true })
@@ -107,6 +120,20 @@ async function locate(ctx: ToolContext, seq: number): Promise<Located> {
   return out
 }
 
+/** 只取第 nth 个媒体片段；没有这么多个时说明有几个 */
+function oneMedia(content: readonly ContentPart[], seq: number, nth: number, from: string) {
+  const media = mediaPartsOf(content)
+  const found = media[nth - 1]
+  if (!found)
+    return fail(
+      media.length === 0
+        ? `seq ${seq} has no media. Call ${RECALL_TOOL_NAME} without \`media\` to bring back its text.`
+        : `seq ${seq} has ${media.length} media item(s); \`media\` must be 1 to ${media.length}.`,
+    )
+  const header = `[Recalled media item ${nth} of ${media.length} (${found.part.type}) from ${from}. The rest of it is not included.]`
+  return { content: [{ type: "text", text: header }, found.part] as ContentPart[], isError: false }
+}
+
 export async function recallResult(
   args: RecallArgs,
   ctx: ToolContext,
@@ -117,7 +144,9 @@ export async function recallResult(
     const source = typeof user.provenance?.source === "string" ? user.provenance.source : undefined
     // 送达时刻跟着原话回来（与降级层用户消息时间前缀同一写法）：被折叠的消息连同时间一起消失，取回时也要拿得回
     const sent = utcMinuteOf(user.at)
-    const header = `[Recalled ${authorOf(user.actor, source)} message seq ${args.seq}${sent ? `, sent at ${sent}` : ""}. Original content follows verbatim.]`
+    const from = `${authorOf(user.actor, source)} message seq ${args.seq}${sent ? `, sent at ${sent}` : ""}`
+    if (args.media !== undefined) return oneMedia(user.payload.content, args.seq, args.media, from)
+    const header = `[Recalled ${from}. Original content follows verbatim.]`
     return { content: [{ type: "text", text: header }, ...user.payload.content], isError: false }
   }
   if (!result) {
@@ -135,6 +164,8 @@ export async function recallResult(
     const text = `[seq ${args.seq} ${head} was too large to keep inline; its full output is stored verbatim as blob "${spilled.blobId}". Read it with ${FETCH_BLOB_TOOL_NAME}({ id: "${spilled.blobId}" }) if that tool is in your tool list; ${RECALL_TOOL_NAME} cannot return it.]`
     return { content: [{ type: "text", text }], isError: false }
   }
+  if (args.media !== undefined)
+    return oneMedia(content, args.seq, args.media, `tool result seq ${args.seq}: ${head}`)
   const header = `[Recalled tool result seq ${args.seq}: ${head}${isError ? " (the tool reported an error)" : ""}. Original output follows verbatim.]`
   return { content: [{ type: "text", text: header }, ...content], isError: false }
 }

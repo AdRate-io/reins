@@ -116,8 +116,9 @@ describe("被拒后缩减重试：两级", () => {
     )
     // 用户消息在 seq 2（tools_bound 之后）；文字在下标 0，所以图从下标 1 起
     expect(second.placeholders).toEqual(
-      Array(2).fill(
-        "[image omitted: the provider rejected a request with this conversation's media in it. The original is in the session log at seq 2.]",
+      [1, 2].map(
+        (n) =>
+          `[image omitted: the provider rejected a request with this conversation's media in it. The original is in the session log at seq 2, media item ${n} of 12.]`,
       ),
     )
     const events = await all(log)

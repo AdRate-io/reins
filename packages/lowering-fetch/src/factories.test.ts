@@ -169,7 +169,14 @@ describe("工厂", () => {
       const m = anthropic(id, { apiKey: "k" })
       return m.lowering.capabilities(m.model)
     }
-    for (const id of ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"])
+    for (const id of [
+      "claude-opus-5-6",
+      "claude-sonnet-5-6",
+      "claude-opus-5-5",
+      "claude-sonnet-5-5",
+      "claude-haiku-5-5",
+      "claude-fable-5-2",
+    ])
       expect(caps(id), id).toMatchObject({
         contextWindow: 1_000_000,
         maxOutputTokens: 128_000,
