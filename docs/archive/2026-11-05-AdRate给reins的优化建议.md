@@ -1727,7 +1727,7 @@ reins 全家升到 v0.28.0（core 0.21.0 / brain 0.15.0 / store-pg 0.7.0 / agent
 - **每条用户消息前带送达时刻**（lowering-fetch / lowering-pi，`messageTimes` 缺省开）：`[2026-12-13 10:00 UTC] `，取事件 `at`、在信任框外，不落盘（升级那一刻正在聊的会话多一次缓存不命中，可忽略）。原因：隔 3 天问之前查过、期间已变的值，没有时间两族 0/10 发现过期，带上后 DeepSeek 8/10、Sonnet 10/10。
 - **`recall` 取回用户消息时表头带 `sent at …`**（brain）。
 
-# v0.31.0 升级须知（2026-12-23，reins 主动告知；待发布）
+# v0.31.0 升级须知（2026-12-23，reins 主动告知；2026-12-23 已发布）
 
 > 版本：core 0.24.0、brain 0.18.0、lowering-fetch 0.13.0、lowering-pi 0.9.0、adapter-tanstack-ai 0.9.0（minor），agent 0.12.2、server 0.14.2、store-pg 0.7.3、store-sqlite 0.5.3、eval 0.6.1、tools-mcp 0.5.6、ui-agui 0.11.2（依赖跟升）。**所有共用一套 pg 的实例须同版升级，升级后不要退回旧版**：会话里一旦写入过新事件 `core.media_omitted`，core 0.23 及更早读不了它（见第一条）。
 
