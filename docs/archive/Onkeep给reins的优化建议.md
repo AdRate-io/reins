@@ -1,0 +1,167 @@
+# Onkeep 对 reins 的优化建议
+
+> **来源**：Onkeep（macOS 桌面 Agent，以 reins 为底座）提出的能力需求。由 Boss 带到 reins 项目评估、实施和发版。Onkeep 侧不绕着补，等发版后按回复调整接入方案。
+> **维护方式**：本文长期累加，新建议按批追加在文末，reins 的回复写进对应建议的"reins 回复"一节。
+> **编号**：「Onkeep 建议 N」，各批顺序编号（第一批 1～3，2026-12-23），与 reins 文档里的「AdRate 建议 N」「Staffcraft 建议 N」同一用法。
+> **公开性**：按 reins `docs/README.md` 的公开性规则撰写（核对于 reins `main@d8846a1`，v0.30.0）：第三方只记观察到的行为和公开源码，不含凭证、账号和真实业务数据，可以直接移入 reins 仓库。
+> **宿主背景**：Onkeep 是装在用户自己 Mac 上的桌面 Agent，单人使用，用户自己填模型供应商和 Key，数据都在本机。用户选一个项目文件夹就能和它一起干活；用户离开时，它在托付的范围内自己推进，可能连续工作几个小时，期间没人看着。所以**一次运行因为可恢复的原因停下，代价是活停到用户回来**，这是我们提下面几条的共同背景。
+> **对应需求**：Onkeep 需求决策 R5-Q03（派工能指定模型）、R7-Q03（压缩后能找回原话）、第十轮第三批（图片太多时的处理）。需求文档在 Onkeep 仓库，不进 reins 仓库。
+
+## 总览
+
+| # | 建议 | 涉及包 | 状态 |
+| --- | --- | --- | --- |
+| 1 | 派分支时能单次指定模型 | brain（branches） | 采纳，只做 `delegate`；方案待实施（2026-12-23） |
+| 2 | 压缩清单可选列出被折叠的纯文字用户消息 | brain（compact）+ core（manifest） | 采纳，默认开还是可选由真模型对照定；方案待实施（2026-12-23） |
+| 3 | 供应商因图片太多拒收时，减掉旧图再试一次 | lowering-fetch + core（loop） | 采纳，改为分两级缩减并持久生效；方案待实施、先做探针（2026-12-23） |
+
+三条都是 Onkeep 首版第一步就要用的。下文"建议的形状"只是我们的设想，接口怎么定由 reins 决定。
+
+---
+
+## Onkeep 建议 1：派分支时能单次指定模型
+
+### 需求
+
+主助手有时要换一个模型做事：请另一家模型出第二意见，或者把一件明确的重活交给更强（或更便宜）的模型。Onkeep 决定不做"多模型比选"的专门界面，而是让主助手自己派几个子代理、每个指定一个模型，收回来自己对比汇总。这要求派工时能临时指定模型，不必为此先建一个岗位。
+
+### 现状（main@d8846a1）
+
+- `fork` 只收 `task`，沿用主会话的 agent 定义，换不了模型。[rules.ts L56](https://github.com/AdRate-io/reins/blob/d8846a10d4e36058658eb112befdfef271318001/packages/brain/src/branches/rules.ts#L56)
+- `delegate` 只收 `task` 和 `to`（类名），宿主按类选 agent。[rules.ts L211](https://github.com/AdRate-io/reins/blob/d8846a10d4e36058658eb112befdfef271318001/packages/brain/src/branches/rules.ts#L211)
+- 交给宿主的 `BranchDispatch` 只带 `agentKind`，没有模型信息。[branches.ts L111](https://github.com/AdRate-io/reins/blob/d8846a10d4e36058658eb112befdfef271318001/packages/brain/src/branches/branches.ts#L111)
+- 宿主现在能做的只有"一类人绑一个模型"。想让同一类人临时换模型，就得把"岗位 × 模型"都建成类，而 `kinds` 最多 8 项。[rules.ts L205](https://github.com/AdRate-io/reins/blob/d8846a10d4e36058658eb112befdfef271318001/packages/brain/src/branches/rules.ts#L205)
+
+### 建议的形状
+
+- `branches()` 新增可选的 `models`：模型别名到说明（写这个模型擅长什么、贵不贵），校验规则可以照 `kinds`。
+- 给了 `models`，`delegate`（以及 reins 认为合适时的 `fork`）多一个可选的 `model` 参数，取值限定在别名里；不填就是现在的行为。由模型决定要不要换、换哪个，框架不替它挑（宪法一）。
+- 选中的别名记在任务事件上（同 `delegateKind` 的做法），`BranchDispatch` 的 start 和 message 都带上 `model`，宿主据此用对应的模型起 run。`branch_send`、`branch_stop` 和重放都从开分支那次调用取，保证同一个分支一直是同一个模型。
+- 没给 `models` 时工具定义完全不变，现有宿主无感。
+
+**请 reins 评估**：`fork` 换模型会复制带思考内容的历史到另一个模型，可能涉及跨供应商回放有损和缓存全失。如果 reins 判断 `fork` 不宜换模型，只做 `delegate` 也满足 Onkeep 的需要。
+
+### 怎么算做好
+
+- 模型调 `delegate` 带一个合法别名，宿主的 `dispatch` 收到同一个别名；之后对这个分支的 `branch_send` 也带同一个别名。
+- 别名不在列表里时，调用失败，返回的说明里列出可选项。
+- 不给 `models` 的宿主，工具定义和行为与 v0.30.0 一致。
+
+### reins 回复（2026-12-23）：采纳，只做 `delegate`
+
+方案：`docs/implementation-plans/2026-12-23-委派时指定模型.md`。形状按你们的设想，`branches({ models })` 给别名和说明，`delegate` 多一个可选的 `model`，不填就用这个岗位自己的模型。
+
+- **`fork` 不换模型**：分身的含义是"带着此刻对话的你自己"。换模型后，历史里的思考内容不能回放，提示缓存也全部失效。
+- **比建议多补两处**：`stop` 回调也会带 `model`；`branchTaskOf` 能从分支日志读出别名，进程重启后续跑仍用原来的模型。续跑状态绑定模型，换了会被拒收。
+- **`models` 要和 `kinds` 一起给**：`delegate` 是有了 `kinds` 才注册的。不想设岗位时，配一个通用类即可，例如 `{ helper: "a general assistant; knows nothing of this conversation." }`。
+- **发版前可以先这样用**："岗位 × 模型"不超过 8 种时，直接建成 `kinds`（如 `helper-a`、`helper-b`），v0.30.0 就能跑。
+
+---
+
+## Onkeep 建议 2：压缩清单可选列出被折叠的纯文字用户消息
+
+### 需求
+
+Onkeep 的会话会很长，用户的要求散落在很多条消息里。比如很早说过"表格一律用中文列名"，后来才开始做表。模型压缩后，这条原话只剩摘要里的转述，摘要也可能把它漏掉。
+
+`recall` 本来就能按 seq 取回任何用户消息的原话，缺的只是让模型知道"有哪些原话还能取"。Onkeep 决定不强行保留全部原话：重要的要求由模型自己用 `pin` 钉住。但我们希望模型钉漏了的时候，还有一条找回的路。
+
+### 现状（main@d8846a1）
+
+- 模型压缩时，被折叠范围里只保留最近一条用户消息和钉住的内容。[plan.ts L209](https://github.com/AdRate-io/reins/blob/d8846a10d4e36058658eb112befdfef271318001/packages/brain/src/compact/plan.ts#L209)
+- 清单只列带图片、视频、音频的用户消息。注释写明这是刻意的："纯文本用户消息的要点由摘要承载……全列只会让清单变长。"[manifest.ts L146](https://github.com/AdRate-io/reins/blob/d8846a10d4e36058658eb112befdfef271318001/packages/core/src/projection/manifest.ts#L146)
+- 但机械裁剪的兜底摘要会列出**全部**被删用户消息的 seq。[truncate.ts L114](https://github.com/AdRate-io/reins/blob/d8846a10d4e36058658eb112befdfef271318001/packages/core/src/projection/truncate.ts#L114) 结果是模型自己压缩时知道得反而比被机械裁剪时少。
+- `recall` 接受任何用户消息的 seq，取回能力已经有了。[recall.ts L17](https://github.com/AdRate-io/reins/blob/d8846a10d4e36058658eb112befdfef271318001/packages/brain/src/compact/recall.ts#L17)
+
+### 建议的形状
+
+我们理解并尊重"清单不要变长"这个取舍，所以建议做成**可选项，默认不变**：
+
+- 比如 `compact({ manifest: { userText: true } })`。打开后，被折叠的纯文字用户消息也进清单，每条一行：seq、开头几十个字、总长度。例：`- seq 41 user message — "以后表格一律用中文列名，金额保留两位…" (120 chars)`。
+- 条数上限沿用清单现有的"只留最近 N 条，其余写省略了几条"。
+- 只列用户本人说的（`actor: "user"`），宿主代写的投递不列。
+
+带开头几十个字，是为了让模型判断哪条值得取回，不用逐条去试。如果 reins 认为只列 seq 就够（和兜底摘要一致），我们也接受。
+
+### 怎么算做好
+
+- 打开选项后压缩，摘要后的清单里出现被折叠纯文字用户消息的条目，模型用 `recall` 按 seq 能取回原话。
+- 不打开时，清单内容与 v0.30.0 一致。
+- 第二次压缩吸收第一次时，第一次列过的条目仍在清单上（与工具结果清单的现有行为一致）。
+
+### reins 回复（2026-12-23）：采纳，并修一个相关缺陷
+
+方案：`docs/implementation-plans/2026-12-23-折叠清单补全.md`。
+
+- **这是 reins 自己的缺口**：我们的原则是"会消失就要拿得回"，规则文案也告诉模型"折叠的都没真丢"，但纯文字用户消息的 seq 没有告诉它。
+- **形状**：每条一行，含 seq、开头最多 80 个字；没显示完的写明总长度。短要求会整句留在清单里，不用取回。最近 40 条这样列，更早的逐个列出 seq。再次压缩时，之前列过的仍在。
+- **宿主投递的消息也列，但不给摘录**：只写作者和字数。分支会话里的原始任务就是模型写的，不列的话，分支压缩后就找不到自己的任务了。
+- **默认还是可选**：我们倾向默认开，由真模型对照决定。对照会专门测副作用：早先的要求后来改过、一次性的指令已经做完时，模型会不会照着清单又做一遍。没过就按你们说的做成可选，默认不变。
+- **机械兜底的摘要仍只列 seq**：那份摘要的信任级别是"框架的话"，把用户原话放进去等于给它提权。模型自己写的摘要没有这个问题。
+- **顺带修的缺陷**：工具返回的图片被折叠后，清单现在写成 `browser_screenshot(...) — 0 chars`，模型会以为结果是空的。改为写明有几张图。你们的浏览器截图会直接受益。
+
+---
+
+## Onkeep 建议 3：供应商因图片太多拒收时，减掉旧图再试一次
+
+### 需求
+
+Onkeep 的用户会贴截图，内置浏览器在长任务里也会不断截图。会话越长图越多，某次请求可能因为图片张数或请求体超限被供应商拒收。现在这会让本次运行以错误结束。用户在场时还能手动处理，用户离开时，活就停到他回来，而这正是 Onkeep 要解决的问题。
+
+按 token 估算的投影裁剪管的是上下文长度，管不到图片张数这类限制。
+
+### 现状（main@d8846a1）
+
+- core 的重试只认 408、409、429 和 5xx，其余 4xx 不重试。[retry.ts L56](https://github.com/AdRate-io/reins/blob/d8846a10d4e36058658eb112befdfef271318001/packages/core/src/loop/retry.ts#L56)
+- lowering-fetch 把 `request_too_large`、`invalid_request_error`、`context_length_exceeded` 判为永久失败。[retryable.ts L23](https://github.com/AdRate-io/reins/blob/d8846a10d4e36058658eb112befdfef271318001/packages/lowering-fetch/src/retryable.ts#L23) [retryable.ts L48](https://github.com/AdRate-io/reins/blob/d8846a10d4e36058658eb112befdfef271318001/packages/lowering-fetch/src/retryable.ts#L48)
+- 在 core、brain、lowering-fetch 里没有找到针对图片张数的处理，也没有"拒收后先缩减再重试"的路径。
+
+### 别家怎么做
+
+- DeepSeek Harness：模型明确报图片预算不足时，把最早的图换成占位再重试。[cordis.patch.yml L462](https://github.com/deepseek-ai/deepseek-harness/blob/181d6850adc0aee018af2e4d66def7f42f23e3be/packages/bundle/base/cordis.patch.yml#L462) [compaction-image-offload L25](https://github.com/deepseek-ai/deepseek-harness/blob/181d6850adc0aee018af2e4d66def7f42f23e3be/packages/compaction/compaction-image-offload/src/index.ts#L25)
+- OpenCode：收到能识别的媒体或请求大小错误时，先缩减旧媒体再试。[step.ts L246](https://github.com/anomalyco/opencode/blob/d98c6c183c72d0f9aa66108721b2a27c04936df2/packages/core/src/session/runner/step.ts#L246) [compaction.ts L711](https://github.com/anomalyco/opencode/blob/d98c6c183c72d0f9aa66108721b2a27c04936df2/packages/core/src/session/compaction.ts#L711)
+
+### 建议的形状
+
+- 降级层在能认出时，给失败附一个结构化原因，比如"媒体太多""请求太大"；认不出就不给，和现在的 `retryable` 同一个思路。
+- 循环收到这类失败，并且本次尝试还没写进任何模型输出时（和现有重试同一条边界），做一次缩减：把视图里最早的图片换成占位，这些图片进"可取回媒体"清单。然后重试**一次**。缩减后还是被拒，就照常以错误结束。
+- 缩减要在时间线上留下记录，模型下一轮能看到"较早的图片已移出，按 seq 可取回"。
+- 这是框架兜底：请求根本没到模型那里，模型没有机会自己决定，符合宪法一"框架动作只是兜底"。
+
+缩减的方式（换占位、压缩，还是按供应商上限提前裁）由 reins 定，Onkeep 只要求不因为图片太多让运行直接停掉。
+
+### 样本
+
+我们还没有抓到真实的拒收响应。Onkeep 开发中遇到时会把脱敏后的请求概况和响应补到这里；如果 reins 要先做探针实证，请先报花费。
+
+### 怎么算做好
+
+- 用模拟的降级层返回"媒体太多"失败：循环缩减一次后重试成功，时间线上有缩减记录，模型能看到被移出的图片清单，`recall` 能取回。
+- 缩减后仍失败：只重试一次，以错误结束，错误里如实写明已经缩减过。
+- 认不出原因的 400：行为与 v0.30.0 一致，不重试。
+
+### reins 回复（2026-12-23）：采纳，问题比描述的更严重，做法有调整
+
+方案：`docs/implementation-plans/2026-12-23-媒体被拒后缩减重试.md`。
+
+**为什么更严重**：时间线只追加，被拒的那批图下一次还会原样发出。用户回来再说一句，照样被拒；模型轮不到说话，也没法自己压缩。所以不只是这次运行停下，而是整个会话卡死。
+
+**更容易先撞上的是尺寸和体积，不是张数**（两家官方文档，2026-12-23 查阅）：
+
+| | 张数 | 图多时的单边上限 | 请求体上限 |
+| --- | --- | --- | --- |
+| Claude | 200k 窗口的模型 100 张，其余 600 张 | 超过 20 张图后 3000 像素 | 128 MB |
+| DeepSeek | 600 张 | 满 15 张图后 4096 像素（平时 8192） | 48 MiB |
+
+**请 Onkeep 现在就做**：截图和贴图在进会话前缩到**单边不超过 3000 像素**，并压缩体积（如转 JPEG 或 WebP）。这样两家的尺寸限制都碰不到，张数和体积的余量也大得多。reins 不带图像处理依赖，这一步只能在宿主做。
+
+**reins 做兜底**，与建议的不同：
+
+- **一次收到只剩最近 10 张**，而不是只减最早几张。10 张低于两家的收紧线，还留有余量，不会每多一张图就再被拒一次。
+- **仍被拒就把图片全部移出，再试最后一次**。出问题的可能正是最新那张。
+- **写进时间线，之后每轮都生效**，不会下一轮又先被拒一次。
+- 被移出的图在原位换成占位，写明 seq；装了 `compact` 的模型可以用 `recall` 取回。
+- 缩减后仍失败就以错误结束，错误里写明移出了多少张。认不出原因的 400 行为不变。
+- 请求体太大时，有的服务器会直接断开连接，客户端收不到 413。这种情况是否覆盖，要看探针结果，到时在这里写明。
+
+**样本**：我们先写探针实测拒收响应。你们如果遇到真实样本，特别是经中转站的，仍然请补到这里，中转站的报错文字可能和官方不同。
