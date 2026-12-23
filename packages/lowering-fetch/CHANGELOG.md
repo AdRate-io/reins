@@ -1,5 +1,24 @@
 # @reinsjs/lowering-fetch
 
+## 0.13.0
+
+### Minor Changes
+
+- 9ecc772: Know Claude Opus 5.6 and Sonnet 5.6: built-in entries with prices and limits (fetch), and mid-conversation `system` messages and task budgets for Sonnet 5.6 (both). Before this, Sonnet 5.6 fell back to conservative defaults and notes were sent as user messages.
+- 2c8acdc: Rejections caused by a request's images or size are now reported as `rejected: "media_limit" | "request_too_large" | "media_invalid"`, on `HttpError` and on the outcome of an `error` frame, so `runLoop` can take media out and ask again. For a damaged image, `rejectedMedia` carries the base64 of the images the provider pointed at (Claude and DeepSeek do, OpenAI does not), so only those are taken out. Recognized by the wording recorded from DeepSeek, Claude and OpenAI, also when a gateway wraps it in a 200 or a 5xx. Other errors are unchanged.
+- d60abbd: Sessions on Claude 5.6 and Fable 5.2 no longer fail after their history changes. These models answer 400 to a thinking block when the system prompt, the tools or any earlier message differs from when it was produced, so compaction, truncation, removed media, an edited system prompt or a new tool ended the session for good. Thinking events now record a digest of the history they came from, and blocks that no longer match are left out of the request and declared as dropped. Text, tool calls and results are still sent. It applies to Claude 5.5 and later; thinking logged by earlier versions has no digest and is left out once on those models. If your gateway renames the model, set `bindsThinkingToHistory` (fetch: under `anthropic`; pi: next to `baseUrl`).
+
+### Patch Changes
+
+- a8138a4: An image with the wrong type label is sent with the right one. Claude rejects a PNG labelled `image/jpeg`, and since the log only grows, that one image failed every later request. The type is now read from the first bytes (new `sniffImageMime` in core) when the request is built; the log is not changed, and images whose bytes are not recognized go out as before.
+- 70890be: OpenAI Responses: the reason for a rejected request is no longer lost. The official endpoint answers an invalid streaming request with status 200 and an `error` event whose details are nested under `error`; the parser read the top level, so the run ended with an empty `error: `. The provider's message is now reported, transient errors sent this way are retried, and rejected images are recognized.
+- Updated dependencies [002ba36]
+- Updated dependencies [6ce9cf9]
+- Updated dependencies [a8138a4]
+- Updated dependencies [2c8acdc]
+- Updated dependencies [d60abbd]
+  - @reinsjs/core@0.24.0
+
 ## 0.12.0
 
 ### Minor Changes

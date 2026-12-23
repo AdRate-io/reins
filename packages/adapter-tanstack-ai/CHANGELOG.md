@@ -1,5 +1,22 @@
 # @reinsjs/adapter-tanstack-ai
 
+## 0.9.0
+
+### Minor Changes
+
+- d60abbd: Sessions on Claude 5.6 and Fable 5.2 no longer fail after their history changes. These models answer 400 to a thinking block when the system prompt, the tools or any earlier message differs from when it was produced, so compaction, truncation, removed media, an edited system prompt or a new tool ended the session for good. Thinking events now record a digest of the history they came from, and blocks that no longer match are left out of the request and declared as dropped. Text, tool calls and results are still sent. It applies to Claude 5.5 and later; thinking logged by earlier versions has no digest and is left out once on those models. If your gateway renames the model, set `bindsThinkingToHistory` (fetch: under `anthropic`; pi: next to `baseUrl`).
+
+### Patch Changes
+
+- a8138a4: An image with the wrong type label is sent with the right one. Claude rejects a PNG labelled `image/jpeg`, and since the log only grows, that one image failed every later request. The type is now read from the first bytes (new `sniffImageMime` in core) when the request is built; the log is not changed, and images whose bytes are not recognized go out as before.
+- 2c8acdc: Know the new `core.media_omitted` event. The TanStack AI adapter shows the model the same placeholders `runLoop` does (it does not retry a rejected request itself); AG-UI maps the event to `CUSTOM`; the pi lowering does not send it.
+- Updated dependencies [002ba36]
+- Updated dependencies [6ce9cf9]
+- Updated dependencies [a8138a4]
+- Updated dependencies [2c8acdc]
+- Updated dependencies [d60abbd]
+  - @reinsjs/core@0.24.0
+
 ## 0.8.0
 
 ### Minor Changes

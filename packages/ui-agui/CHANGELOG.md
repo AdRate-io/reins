@@ -1,5 +1,18 @@
 # @reinsjs/ui-agui
 
+## 0.11.2
+
+### Patch Changes
+
+- 2c8acdc: Know the new `core.media_omitted` event. The TanStack AI adapter shows the model the same placeholders `runLoop` does (it does not retry a rejected request itself); AG-UI maps the event to `CUSTOM`; the pi lowering does not send it.
+- Updated dependencies [002ba36]
+- Updated dependencies [6ce9cf9]
+- Updated dependencies [a8138a4]
+- Updated dependencies [2c8acdc]
+- Updated dependencies [d60abbd]
+  - @reinsjs/core@0.24.0
+  - @reinsjs/server@0.14.2
+
 ## 0.11.1
 
 ### Patch Changes

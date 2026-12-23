@@ -1,5 +1,32 @@
 # @reinsjs/brain
 
+## 0.18.0
+
+### Minor Changes
+
+- 002ba36: `branches({ models })`: let the model pick which model runs a delegated task. Give aliases with a one-line description next to `kinds`, and `delegate` gets an optional `model`; leaving it out keeps the kind's own model. The alias is written on the branch's task (`payload.meta.delegateModel`) and reaches the host as `model` in `dispatch` (start and message) and `stop`, and from `branchTaskOf`, so a branch stays on the model it was opened with across messages, stops and restarts, even after the alias is taken off the list. `fork` takes no model: a fork is the model itself with this conversation.
+
+  Without `models` nothing changes: tool definition, rules and result texts are the same. If you copied the README wiring, you need the new version only when you turn `models` on: agents are then looked up by kind _and_ model (`agentFor(kind, model)`, `routeByKind(agentFor, branchOf)`), because a branch's run state is signed with that definition.
+
+  The recipe also gains `recoverBranches`, which recovers each branch on its own at boot so one failure no longer stops the rest, and `branchDispatch` now looks up the agent before registering the branch. Both are worth taking even without `models`.
+
+- 1fc226d: After a compaction the model now sees every folded user message in the list under its summary, not only the ones that carried images, video or audio: `- seq 41 user message — "Column names in English from now on, amounts in cents"`. The start of what the user wrote (up to 80 characters) is shown, so a short request stays readable and a long one can be brought back with `recall({ seq })`. Messages written by the host or a branch are listed by author and size only. The latest 40 are listed this way, older ones by `seq`.
+
+  Why: a summary is the model's own selection, and a request it left out was gone without a trace. In our comparison (a request folded away and not in the summary) the model followed it 0 times out of 60 without the list and 60 out of 60 with it, on DeepSeek and Claude Sonnet 5.6; it did not repeat finished instructions.
+
+  The system prompt and the `compact` / `recall` descriptions change with it, so the prompt cache misses once after upgrading. `compact({ manifest: { userText: false } })` keeps the old list.
+
+### Patch Changes
+
+- 2c8acdc: After media was taken out of the view because the provider rejected it, the `perception()` note no longer claims that everything above is verbatim: it adds the exception, and `PerceptionReading` has a new `mediaOmitted` flag. Without such an event the note is unchanged. `recall` takes an optional `media` (1 = the first): it brings back just that image, video or audio instead of the whole message. Without it, asking for one picture out of fifteen brought all fifteen back and got the request rejected again. The default `compact()` rules explain this, so the system prompt changes and the prompt cache misses once after upgrading.
+- 8b1f7bb: `recall({ seq, media })` returns an image from a tool result whose text was spilled. Only the text goes to the blob, so neither `recall` nor `fetch_blob` could bring the image back before; the pointer now says how to get it.
+- Updated dependencies [002ba36]
+- Updated dependencies [6ce9cf9]
+- Updated dependencies [a8138a4]
+- Updated dependencies [2c8acdc]
+- Updated dependencies [d60abbd]
+  - @reinsjs/core@0.24.0
+
 ## 0.17.0
 
 ### Minor Changes

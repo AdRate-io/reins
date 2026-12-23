@@ -1,5 +1,28 @@
 # @reinsjs/core
 
+## 0.24.0
+
+### Minor Changes
+
+- 6ce9cf9: Folded tool results that carry images, video or audio are no longer listed as `0 chars`. After a compaction (the model's own or the threshold fallback), a screenshot tool's result used to read `- seq 2 browser_screenshot({"page":1}) — 0 chars`, which looks like an empty result; it now reads `— 1 image (image/png)`, or `— 120 chars, 1 image (image/png)` when there is text too. Results without media are listed exactly as before, and summaries already in the log are not rewritten.
+
+  `FoldedToolResult` gains an optional `media` field (absent when there is none). New exports: `mediaOf`, `describeMedia`, `fmtChars` and the `FoldedMediaItem` type.
+
+- 2c8acdc: A request rejected because of its images (too many, too large, the body too big, or one of them damaged) no longer leaves the session stuck. The log only grows, so every later run used to send the same images and be rejected again. The loop now takes media out of the model's view and asks again: a damaged image alone when the provider says which one it is, otherwise the media that arrived since the last model output; for a limit, the older ones first, keeping the latest 10, then all of them. These extra requests are outside `retry.maxAttempts` and happen only when no output has landed. There is no switch: it acts only where the run was about to end with `error`.
+
+  Each step is logged as a new model-invisible event, `core.media_omitted`, so later turns, runs and forks start from the reduced view. The model sees a placeholder naming the `seq` and, when the message had several, which media item it was, and whether it is damaged; `recall({ seq, media })` brings one back. New `mediaPartsOf(content)` is the shared numbering.
+
+  **Rollback:** a session that contains `core.media_omitted` cannot be read by earlier versions. Upgrade every instance together and do not roll back.
+
+  New: `LoweringOutcome.rejected`, `rejectedMedia` and `MediaRejection` (a custom lowering can set it, or put `rejected` on the error it throws; a plain 413 is recognized without it), `omittedMediaOf`, `omitMedia`, `omissionAwareEstimate`, `MEDIA_KEEP_ON_REJECTION`, `MediaOmittedPayload`. Code that rebuilds a past request from the log should apply `omitMedia` before `hydrateImageRefs`. An exhaustive `switch` over `CoreEvent` needs a case for the new type.
+
+- d60abbd: Sessions on Claude 5.6 and Fable 5.2 no longer fail after their history changes. These models answer 400 to a thinking block when the system prompt, the tools or any earlier message differs from when it was produced, so compaction, truncation, removed media, an edited system prompt or a new tool ended the session for good. Thinking events now record a digest of the history they came from, and blocks that no longer match are left out of the request and declared as dropped. Text, tool calls and results are still sent. It applies to Claude 5.5 and later; thinking logged by earlier versions has no digest and is left out once on those models. If your gateway renames the model, set `bindsThinkingToHistory` (fetch: under `anthropic`; pi: next to `baseUrl`).
+
+### Patch Changes
+
+- 002ba36: Document `delegateModel` in `UserMessagePayload.meta` (written by brain's `delegate` when a model was picked). No behavior change.
+- a8138a4: An image with the wrong type label is sent with the right one. Claude rejects a PNG labelled `image/jpeg`, and since the log only grows, that one image failed every later request. The type is now read from the first bytes (new `sniffImageMime` in core) when the request is built; the log is not changed, and images whose bytes are not recognized go out as before.
+
 ## 0.23.0
 
 ### Minor Changes
