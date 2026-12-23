@@ -123,5 +123,5 @@ POST https://gateway.ai.cloudflare.com/v1/<account id>/<gateway id>/openai/v1/ch
 - **pi-ai 0.85.1 没有 system 角色，`terminated` 是瞬断**（输出 0 token）。
 - **Workers 新 compat date 缺省带部分 Node 兼容** — 判据取 2023 date 无 flag。
 - **`defer_loading` 的定义取回之前不进缓存前缀、不计费，取回后在历史段展开按普通 input 计费**（L1 P9 六臂 6/6）— 请求体仍全量下发，但排除出计费前缀。
-- **MCP client 2.0.0 主入口零 `node:*`，靠 `_shims` 条件导出选校验器（workerd → cf-worker，node → Ajv）；`./stdio` 才带 node:process / cross-spawn**。
+- **MCP client 2.6.0（2026-12-23 复跑，2.0.0 起一直如此）主入口零 `node:*`，靠 `_shims` 条件导出选校验器（workerd → cf-worker，node → Ajv）；`./stdio` 才带 node:process / cross-spawn**。
 - **四运行时矩阵：库代码一行不改，三处差异全在宿主配置** — pi-ai 的 UA 读 `os.release()`，Deno 要 `--allow-sys=osRelease`；`openai` SDK 6.40 的 `EdgeRuntime` 分支裸读 `process.version`，Edge 宿主必须有 `process` 全局（Vercel 线上有、裸 `edge-runtime` 没有）；`Bun.serve` 缺省 `idleTimeout` 10 秒会无声掐断慢模型调用；npm 装的 `bun` / `deno` bin 是 shell 包装，kill 按进程组（踩坑 32～35）。真 Vercel Edge 生产部署 7/7（Boss Hobby 账号，项目 `reins-runtime-probe`）。

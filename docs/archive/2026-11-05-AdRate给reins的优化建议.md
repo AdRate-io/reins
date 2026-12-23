@@ -1750,3 +1750,11 @@ reins 全家升到 v0.28.0（core 0.21.0 / brain 0.15.0 / store-pg 0.7.0 / agent
 ## 不影响你们的（备查）
 
 `branches({ models })`（你们没装 branches）、pi 版降级层与 TanStack 适配器的改动、OpenAI Responses 流内错误的原因不再丢失。
+
+# v0.31.1 升级须知（2026-12-23，reins 主动告知；待发布）
+
+> 版本：只有 tools-mcp 0.5.7，其余包不变。安全修复，建议尽快升。
+
+- **MCP 请求不再跟着重定向去别的域名**（tools-mcp）。以前 MCP 服务器若把请求重定向到别的源，自定义请求头（如 `X-API-Key`）、会话 id 与请求体会一起发过去；`Authorization` 头本来就不会带过去。现在只跟随同源重定向，其余报错，报错里只写目标域名。
+- **你们不用改代码**：TikTok 官方 MCP 地址 2026-12-23 实测不重定向（无凭据请求直接回 401）；`auth: { token, onUnauthorized }` 的刷新与重试不变。另外接了别的 MCP 服务器、且地址靠跳转才能用的，把 `url` 改成最终地址。
+- 传递依赖多一个 `@opentelemetry/api`（MCP SDK 带来的），缺省不启用、不发任何数据。

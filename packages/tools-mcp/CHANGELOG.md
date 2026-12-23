@@ -1,5 +1,13 @@
 # @reinsjs/tools-mcp
 
+## 0.5.7
+
+### Patch Changes
+
+- Security: `@modelcontextprotocol/client` goes from 2.0.0 to 2.6.0, which fixes GHSA-6prh-2h8m-c8cw. Before, if an MCP server redirected a request to another origin, `httpTransport` followed it and sent your custom headers (such as `X-API-Key`), the session id and, on a 307 or 308, the request body to that host. Now only redirects within the same origin that keep the method are followed; any other fails the request. **If your `url` relied on a redirect to another host, set it to the final address.** The error names only the target's origin, since a path may carry a key; the full address is on `cause`.
+
+  The upgrade also clears GHSA-6qxp-vccf-f47h (OAuth credentials sent to an authorization server chosen by the MCP server). `httpTransport({ auth })` never used that code; a custom transport built on the SDK's OAuth client may have.
+
 ## 0.5.6
 
 ### Patch Changes

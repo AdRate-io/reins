@@ -103,7 +103,7 @@ export class McpConnection {
     const promise = (async () => {
       const client = new Client(this.options.clientInfo)
       try {
-        // SDK 2.0.0 缺省 legacy 握手：connect 的第二参是 RequestOptions，signal 传给 initialize 请求，中止时 SDK 自己 close 这个 Client
+        // SDK 缺省 legacy 握手（2.6.0 仍是）：connect 的第二参是 RequestOptions，signal 传给 initialize 请求，中止时 SDK 自己 close 这个 Client
         await client.connect(this.transport.create() as Transport, { signal: controller.signal })
       } catch (err) {
         throw new McpToolsError(
@@ -228,13 +228,23 @@ export class McpConnection {
     opts: { signal?: AbortSignal; timeoutMs: number },
   ): Promise<McpCallResult> {
     const client = await this.ensure()
-    const result = await this.track(client, () =>
-      client.callTool(
-        { name, arguments: (args ?? {}) as Record<string, unknown> },
-        { timeout: opts.timeoutMs, ...(opts.signal ? { signal: opts.signal } : {}) },
-      ),
-    )
-    return result as McpCallResult
+    try {
+      const result = await this.track(client, () =>
+        client.callTool(
+          { name, arguments: (args ?? {}) as Record<string, unknown> },
+          { timeout: opts.timeoutMs, ...(opts.signal ? { signal: opts.signal } : {}) },
+        ),
+      )
+      return result as McpCallResult
+    } catch (err) {
+      // 这条错误会原样成为模型看到的 tool_result：没跟随的重定向先去掉目标路径，其余错误照抛
+      if (!isRedirect(err)) throw err
+      throw new McpToolsError(
+        `MCP tools/call failed (${this.transport.label}): ${messageOf(err)}`,
+        this.transport.label,
+        { cause: err },
+      )
+    }
   }
 
   /**
@@ -271,6 +281,19 @@ function closeQuietly(client: Client): void {
   client.close().catch(() => {})
 }
 
+/** SDK 只跟随同源、不改方法的重定向，其余以这个错误拒绝（凭据头、会话 id 与请求体不会发给别的源） */
+function isRedirect(err: unknown): err is SdkHttpError {
+  return SdkHttpError.isInstance(err) && err.status !== undefined && err.status >= 300 && err.status < 400
+}
+
+/**
+ * 错误文案。没跟随的重定向，SDK 会写出目标的完整地址；路径里可能有密钥（与标签只留 origin 同一条理由），
+ * 而这段文案会进日志与发给模型的结果，所以只留 origin，完整地址留在 `cause` 里给宿主排查
+ */
 function messageOf(err: unknown): string {
-  return err instanceof Error ? err.message : String(err)
+  if (!(err instanceof Error)) return String(err)
+  if (!isRedirect(err)) return err.message
+  return err.message.replace(/https?:\/\/\S+/g, (url) =>
+    URL.canParse(url) ? `${new URL(url).origin}/…` : "(address omitted)",
+  )
 }

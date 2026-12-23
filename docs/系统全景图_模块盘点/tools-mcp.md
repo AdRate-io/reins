@@ -6,7 +6,7 @@
 
 把一台 MCP 服务器接成 reins 的**一个 Socket**。形状刻意最小：只用 Socket 的静态贡献 `tools`（异步函数），一个钩子都不挂 —— run 起步 `tools/list` 一次翻成 `Tool[]`，`execute` 就是 `tools/call`。其余全部交给既有机制：spill 在 afterTool 外溢大结果、approval 在 beforeTool 按 risk 问人、budget 计数、循环把抛错记成 `tool_result(isError)`。服务器不需要知道 reins（P3）。
 
-依赖只有两个：`@reinsjs/core`（workspace）与官方 `@modelcontextprotocol/client@2.0.0`（pin 精确版本）。MCP SDK 的类型**不出本包**：对外只有 reins 的 `Tool` / `Socket` 和本包几个纯数据形状（`McpToolInfo`、`McpToolAnnotations`、`McpTransport`）。
+依赖只有两个：`@reinsjs/core`（workspace）与官方 `@modelcontextprotocol/client@2.6.0`（pin 精确版本）。MCP SDK 的类型**不出本包**：对外只有 reins 的 `Tool` / `Socket` 和本包几个纯数据形状（`McpToolInfo`、`McpToolAnnotations`、`McpTransport`）。
 
 两个入口：
 - `@reinsjs/tools-mcp`（主入口）：`mcpTools()`、`httpTransport()`（Streamable HTTP）与翻译纯函数。零 `node:*`；官方 client 主入口实测也零 `node:*`（靠 `_shims` 条件导出在 workerd 选 cf-worker 校验器、Node 选 Ajv）。最严档 workerd（2023 compat date、无 `nodejs_compat`）实测 list + call 通过。
@@ -29,7 +29,7 @@ transport.create() → MCP SDK Transport → Client.connect
 
 | 文件路径 | 职责 |
 | --- | --- |
-| `packages/tools-mcp/package.json` | `@reinsjs/tools-mcp`，exports `.` 与 `./node`；依赖 `@reinsjs/core` + `@modelcontextprotocol/client` 2.0.0（精确）；devDeps 官方 server、zod、brain（测试用） |
+| `packages/tools-mcp/package.json` | `@reinsjs/tools-mcp`，exports `.` 与 `./node`；依赖 `@reinsjs/core` + `@modelcontextprotocol/client` 2.6.0（精确）；devDeps 官方 server、zod、brain（测试用） |
 | `packages/tools-mcp/tsup.config.ts` | 两个入口，`removeNodeProtocol: false`，dts 清 paths |
 | `packages/tools-mcp/README.md` | 对外说明（英文）：用法、按 run 绑定、注解映射、连接生命周期、免重启原理与漂移三选一、网关型服务器审批配方、大而平工具表配方（只读 → `lazy` 进 lazy-tools 菜单、业务错误信封转 isError，2026-09-22）、一台服务器多份凭据（`route`，2026-11-19）、上游实测 |
 | `packages/tools-mcp/src/index.ts` | 主入口门面：`mcpTools`、`ROUTE_NOT_SENT_TEXT`、`httpTransport`、翻译纯函数、公开类型 |
@@ -98,8 +98,11 @@ transport.create() → MCP SDK Transport → Client.connect
 
 - **连接懒建、跨 run 复用、断了在下一次需要时按配方重建一次，不做退避重试** — 服务器死了那次调用是 isError、run 起步 list 失败缺省抛。"断了"含有状态 HTTP 服务器回 404（会话失效，SDK 不触发 onclose）：`tools/list` 在同一次调用里重握手，`tools/call` 只作废不重发；作废只清引用，同连接上的在途调用跑完才关旧 Client。
 - **注解只定缺省：readOnly → low、destructive → high + 要审批、其余 medium**（与 spec 的差异见不对称清单）。
-- **`listTools` 必须 `cacheMode: "bypass"`** — client 2.0 缓存列表结果，不绕过拿不到服务器此刻的表。
+- **`listTools` 必须 `cacheMode: "bypass"`** — client 2.x 缓存列表结果，不绕过拿不到服务器此刻的表。
 - **起步握手与 `tools/list` 带 run 的 signal，但共用的握手只在全部等待者都放手（且没有不带 signal 的等待者）时才取消** — 一个 run 停止不能掐断别的 run 正在等的连接；被取消的握手不进缓存，下次从头连；中止不算"服务器挂了"，`optional: true` 不告警、不退回空表。
+- **HTTP 只跟随同源、不改方法的重定向，其余报错** — SDK 2.3.0 起如此（GHSA-6prh-2h8m-c8cw：之前跨域重定向会把自定义头、`mcp-session-id` 与请求体发给对方）。刻意不暴露 `redirectPolicy: "follow"`，服务器搬家由宿主改 `url`。SDK 的报错带目标完整地址，路径可能有密钥，`messageOf` 只留 origin、原错误放 `cause`；升级 SDK 后要确认这段文案仍被盖住（`http.test.ts` 的重定向用例）。宿主自定义的 `fetch` 若自己跟随重定向，不在保护内。
+- **`auth` 不走 SDK 的 OAuth 客户端** — 我们只交 `{ token, onUnauthorized }`，SDK 靠 `tokens` + `clientInformation` 两个方法认 OAuth provider，所以 GHSA-6qxp-vccf-f47h 不波及 `httpTransport`；别把 `McpAuth` 扩成那个形状。
+- **分页游标为空串时 SDK 2.2.0 起不当结束** — 末页回 `nextCursor: ""` 且把空游标当首页的服务器（不合规范）会翻到 64 页后报 `exceeded listMaxPages`，run 起步失败；2.0.0 会停下但首页工具重复。
 - **一个 `WebStandardStreamableHTTPServerTransport` 只服务一个会话** — 自己搭的服务器用 `createMcpHandler(factory)`，业务状态放工厂外（踩坑 19）。
 - **模型侧工具名改写为 `^[A-Za-z0-9_-]{1,64}$`** — MCP 名字可带点号，不改写请求 400；调用按原名。改写后撞名追加 `_N`（合规原名优先占名、改写的按原名排序），宿主要实际名字看 `override` 收到的 `tool.name`，别用 `modelToolName` 推算。
 - **`route` 连接池跨会话共享、只按键区分，`keyOf` 是唯一授权点；`route` 不进 configHash** — `keyOf` 要在调用前判 principal 能否用该身份；`transportFor` 每键只调一次，不能捕获请求级上下文。`RoutePool.acquire` 必须同步（取项到在途 +1 之间加 await 会让被 evict 的连接在池外被用上）；发出前中止要返回"没发出"结果而不是抛（抛了循环写"结果未知"）。

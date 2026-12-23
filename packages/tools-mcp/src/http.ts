@@ -4,6 +4,9 @@
  * 固定令牌用 `headers: { Authorization: "Bearer …" }` 就够。会过期的令牌（OAuth）必须用 `auth`：
  * headers 在构造时就定死了，而连接是懒建、跨 run 复用、断了按同一配方重建的——令牌一过期，重建也是拿旧的。
  * `auth.token()` 每个请求前现取，401 时 `onUnauthorized()` 刷新后自动重试一次（都由 MCP SDK 的传输层做）。
+ *
+ * 重定向：SDK 只跟随同源、不改方法的（含同主机缺省端口的 http → https），其余报错，凭据与请求体不发给别的源（GHSA-6prh-2h8m-c8cw）。
+ * 刻意不暴露 SDK 的 `redirectPolicy: "follow"`：服务器真搬了家，宿主改 `url` 就好。
  */
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/client"
 import { transportLabel } from "./label.js"
@@ -18,7 +21,7 @@ export interface HttpTransportOptions {
    * 与 `headers.Authorization` 互斥（两者都给在构造期即拒绝：静默让一个盖掉另一个，排查时看不出来）
    */
   auth?: McpAuth
-  /** 自定义 fetch（代理、测试里直连内存服务器） */
+  /** 自定义 fetch（代理、测试里直连内存服务器）。须照 `init.redirect` 办：自己跟随重定向会绕开上面的同源限制 */
   fetch?: typeof fetch
   /**
    * 给 Socket.name、告警与报错用的标签。缺省只取 URL 的 origin：不少托管 MCP 服务把密钥放在路径里，

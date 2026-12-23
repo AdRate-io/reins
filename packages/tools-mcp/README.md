@@ -115,6 +115,14 @@ server's config JSON, closing sockets whose config disappeared. They should also
 every build (see `@reinsjs/agent`): each `createAgent()` otherwise gets its own slot registry, and requests on one
 session no longer see each other's runs.
 
+### Redirects
+
+`httpTransport` follows a redirect only when it stays on the same origin and keeps the request method (`http` to
+`https` on the same host with default ports counts as the same origin). Anything else fails the request, so your
+headers, the session id and the request body never reach another host. The error message names only the target's
+origin, since a path may carry a key; the full address is on the error's `cause`. If the server really moved, change
+`url`. A custom `fetch` has to honor `init.redirect`: one that follows redirects on its own bypasses this check.
+
 ## Hot reload without restarts
 
 There is no reload API because none is needed. `createAgent()` only assembles objects (keep the MCP sockets and

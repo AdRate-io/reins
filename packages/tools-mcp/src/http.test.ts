@@ -5,6 +5,8 @@
  * 第二个客户端 initialize 就 400 "Server already initialized"（examples/mcp 第一次真跑踩到的）。
  */
 
+import { createServer, type IncomingHttpHeaders } from "node:http"
+import type { AddressInfo } from "node:net"
 import {
   createMcpHandler,
   McpServer,
@@ -360,5 +362,113 @@ describe("httpTransport：有状态服务器的会话失效（404）", () => {
     })
     expect(srv.calls).toEqual(["y"])
     await conn.close()
+  })
+})
+
+/**
+ * 真 HTTP（node:http + 全局 fetch）：重定向由 fetch 实现处理，内存 shim 测不出来。
+ * `respond` 返回重定向就照回，其余交给 MCP 服务器；`hits` 记收到的每个请求
+ */
+async function listen(
+  respond: (req: { path: string; body: string }) => { status: number; location: string } | undefined,
+) {
+  const handler = createMcpHandler(() => {
+    const server = new McpServer({ name: "redirect-fixture", version: "0.0.0" })
+    server.registerTool(
+      "echo",
+      { description: "echo", inputSchema: { text: z.string() } },
+      async ({ text }) => ({ content: [{ type: "text" as const, text: `echo:${text}` }] }),
+    )
+    return server
+  })
+  const hits: { path: string; headers: IncomingHttpHeaders; body: string }[] = []
+  const server = createServer(async (req, res) => {
+    let body = ""
+    for await (const chunk of req) body += chunk
+    const path = req.url ?? "/"
+    hits.push({ path, headers: req.headers, body })
+    const redirect = respond({ path, body })
+    if (redirect) {
+      res.writeHead(redirect.status, { location: redirect.location }).end()
+      return
+    }
+    const answer = await handler.fetch(
+      new Request(`http://${req.headers.host}${path}`, {
+        method: req.method ?? "GET",
+        headers: Object.entries(req.headers).flatMap(([k, v]): [string, string][] =>
+          typeof v === "string" ? [[k, v]] : [],
+        ),
+        ...(body ? { body } : {}),
+      }),
+    )
+    res.writeHead(answer.status, Object.fromEntries(answer.headers))
+    res.end(Buffer.from(await answer.arrayBuffer()))
+  })
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
+  return {
+    origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+    hits,
+    close: async () => {
+      await handler.close()
+      server.closeAllConnections()
+      await new Promise((resolve) => server.close(resolve))
+    },
+  }
+}
+
+describe("httpTransport：重定向（GHSA-6prh-2h8m-c8cw）", () => {
+  it.each(["initialize", "tools/list", "tools/call"])(
+    "%s 被 307 到别的源：不跟随，对方一个请求都收不到；报错只留目标 origin，完整地址在 cause",
+    async (method) => {
+      const other = await listen(() => undefined)
+      const front = await listen(({ body }) =>
+        body.includes(`"method":"${method}"`)
+          ? { status: 307, location: `${other.origin}/mcp;id=SECRETPATH/x?k=q` }
+          : undefined,
+      )
+      const conn = new McpConnection(
+        httpTransport({ url: `${front.origin}/mcp`, headers: { "X-API-Key": "k3y" } }),
+        { clientInfo: { name: "t", version: "0" } },
+      )
+      try {
+        const err = await (method === "tools/call"
+          ? conn.callTool("echo", { text: "private" }, { timeoutMs: 5_000 })
+          : conn.listTools()
+        ).then(
+          () => undefined,
+          (e: unknown) => e as Error,
+        )
+        expect(front.hits.at(-1)?.headers["x-api-key"]).toBe("k3y")
+        // 修复前（SDK 2.0.0）：X-API-Key 与请求体原样发到 other
+        expect(other.hits).toEqual([])
+        expect(err?.message).toContain(`Redirect to ${other.origin}/… not followed`)
+        expect(err?.message).not.toContain("SECRETPATH")
+        expect(String(err?.cause)).toContain("SECRETPATH")
+      } finally {
+        await conn.close()
+        await Promise.all([front.close(), other.close()])
+      }
+    },
+  )
+
+  it("同源 307 照常跟随：头与请求体都带到新路径，调用成功", async () => {
+    const front = await listen(({ path }) =>
+      path === "/old" ? { status: 307, location: "/mcp" } : undefined,
+    )
+    const conn = new McpConnection(
+      httpTransport({ url: `${front.origin}/old`, headers: { "X-API-Key": "k3y" } }),
+      { clientInfo: { name: "t", version: "0" } },
+    )
+    try {
+      await expect(conn.callTool("echo", { text: "hi" }, { timeoutMs: 5_000 })).resolves.toMatchObject({
+        content: [{ type: "text", text: "echo:hi" }],
+      })
+      const moved = front.hits.filter((h) => h.path === "/mcp")
+      expect(moved.some((h) => h.body.includes("tools/call"))).toBe(true)
+      expect(moved.every((h) => h.headers["x-api-key"] === "k3y")).toBe(true)
+    } finally {
+      await conn.close()
+      await front.close()
+    }
   })
 })

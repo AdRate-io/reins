@@ -1,6 +1,6 @@
 {
   "name": "@reinsjs/tools-mcp",
-  "version": "0.5.6",
+  "version": "0.5.7",
   "description": "reins — MCP servers as a Socket: tools/list once per run, tools/call as Tool.execute, annotations → risk / approval defaults. Streamable HTTP on the Web-standard entry, stdio under ./node",
   "keywords": [
     "agent",
@@ -39,11 +39,11 @@
     "build": "tsup"
   },
   "dependencies": {
-    "@modelcontextprotocol/client": "2.0.0",
+    "@modelcontextprotocol/client": "2.6.0",
     "@reinsjs/core": "workspace:*"
   },
   "devDependencies": {
-    "@modelcontextprotocol/server": "2.0.0",
+    "@modelcontextprotocol/server": "2.6.0",
     "@reinsjs/brain": "workspace:*",
     "@types/node": "^22.0.0",
     "zod": "^4.2.0"

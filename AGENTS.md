@@ -134,7 +134,7 @@ reins（缰绳）是 Boss 与我（AI 技术合伙人）从零建起、现在由
 | 测试 | vitest（alias 指向源码） | 测试与源码同目录 `*.test.ts` |
 | lint / 格式 | Biome 2.5.12（单一工具） | 不引 ESLint / Prettier / husky |
 | 版本 | changesets | |
-| 运行时外部依赖（仅四处；adapter 另有只用类型的 `@standard-schema/spec`） | `@earendil-works/pi-ai@0.85.1`（lowering-pi）、`@tanstack/ai@0.53.0`（adapter，peer）、`@modelcontextprotocol/client@2.0.0`（tools-mcp）、存储驱动由宿主传入 | 全部 pin 精确版本，类型不出所在包 |
+| 运行时外部依赖（仅四处；adapter 另有只用类型的 `@standard-schema/spec`） | `@earendil-works/pi-ai@0.85.1`（lowering-pi）、`@tanstack/ai@0.53.0`（adapter，peer）、`@modelcontextprotocol/client@2.6.0`（tools-mcp）、存储驱动由宿主传入 | 全部 pin 精确版本，类型不出所在包 |
 
 ## 架构
 
@@ -336,6 +336,7 @@ pnpm changeset    # 改公开行为就加一条；发布前 pnpm changeset versi
 ### MCP（tools-mcp）
 
 - **连接懒建、跨 run 复用、断了下次按配方重建一次，不做退避重试**；`listTools` 必须 `cacheMode: "bypass"`。
+- **HTTP 只跟随同源重定向，报错只留目标 origin**（路径可能带密钥）；不开放 SDK 的 `redirectPolicy`。
 - **一个 `WebStandardStreamableHTTPServerTransport` 只服务一个会话**，自己搭服务器用 `createMcpHandler(factory)`（踩坑 19）。
 - **模型侧工具名改写为 `^[A-Za-z0-9_-]{1,64}$`、撞名追加 `_N`**，实际名字看 `override` 收到的 `tool.name`。
 - **`route` 连接池跨会话共享，`keyOf` 是唯一授权点**；`transportFor` 每键只调一次、不能捕获请求级上下文（否则凭据跨会话串用）；`RoutePool.acquire` 必须同步。
