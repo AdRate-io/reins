@@ -29,6 +29,7 @@ import type { CoreEventOf } from "../events/core.js"
 import { partTrustOf } from "../events/trust.js"
 import { HANDOFF_PROVENANCE_SOURCE } from "../loop/handoff.js"
 import { isPinNote } from "../projection/fold.js"
+import { sniffImageMime } from "./image-mime.js"
 
 /** 转义过本框闭合时的落点说明（有损矩阵 `note`），各降级包共用这一句 */
 export const FRAME_ESCAPED_NOTE = "a closing tag of the content's own frame was found inside it and escaped"
@@ -186,6 +187,16 @@ function bare(p: ContentPart): ContentPart {
   return p.type === "text" ? { type: "text", text: p.text } : p
 }
 
+/**
+ * 内联图片的 mime 与字节对不上时，换成按字节认出来的那个；认不出、引用形态、其它片段原样返回同一对象。
+ * 图片一个字节没少，改的只是错误的标签，落点仍算 exact；日志不动
+ */
+function withActualMime(p: ContentPart): ContentPart {
+  if (p.type !== "image" || !("data" in p)) return p
+  const actual = sniffImageMime(p.data)
+  return actual === undefined || actual === p.mime ? p : { ...p, mime: actual }
+}
+
 function openTagOf(kind: Exclude<FrameKind, "none">, suffix: string, source: string): string {
   return kind === "system_note" ? "<system_note>" : `<${kind}-${suffix} source="${attr(source)}">`
 }
@@ -244,14 +255,16 @@ function frameRun(
 
 /**
  * 内容片段 → 模型看到的长相（`position` 按最终落点算：Anthropic 挪到 user 旁注的文字、Chat 上浮附件都按 "user"）。
- * 连续同档的片段成一段、各自按上表加框；不加框的段原样（去掉 `trust` 字段）。不改动入参
+ * 连续同档的片段成一段、各自按上表加框；不加框的段原样（去掉 `trust` 字段）。标错类型的图片在这里纠正（`withActualMime`）——
+ * 三个降级出口都经过本函数，一处改全生效。不改动入参
  */
 export function presentParts(
   e: Event,
-  parts: readonly ContentPart[],
+  content: readonly ContentPart[],
   position: PresentPosition,
   options: PresentOptions = {},
 ): PresentedParts {
+  const parts = content.map(withActualMime)
   if (options.markers === false) return { parts: parts.map(bare), escaped: false }
   const suffix = frameSuffixOf(e)
   const source = frameSourceOf(e)

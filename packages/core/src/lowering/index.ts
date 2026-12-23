@@ -1,4 +1,5 @@
 export * from "./errors.js"
+export * from "./image-mime.js"
 export * from "./present.js"
 export * from "./thinking-history.js"
 export * from "./tool-arguments.js"

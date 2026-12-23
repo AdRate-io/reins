@@ -53,3 +53,17 @@ it("工具结果里的占位在不可信框外，原图不下发", () => {
   expect(text).not.toContain("AAAA")
   expect(landings.at(-1)).toMatchObject({ type: "core.media_omitted", kind: "dropped" })
 })
+
+it("标错类型的图按字节纠正后发出，落点仍是 exact", () => {
+  const png = { type: "image", mime: "image/jpeg", data: "iVBORw0KGgoAAAANSUhEUg==" }
+  for (const trustMarkers of [true, false]) {
+    const { context, landings } = eventsToContext({
+      events: [mk(1, "core.user_message", "user", { content: [png] })],
+      model: { provider: "anthropic", id: "m", api: "anthropic-messages", reasoning: true } as Input["model"],
+      capabilities: { images: true, api: "anthropic-messages" } as Input["capabilities"],
+      trustMarkers,
+    })
+    expect(JSON.stringify(context.messages)).toContain('"mimeType":"image/png"')
+    expect(landings[0]?.kind).toBe("exact")
+  }
+})
