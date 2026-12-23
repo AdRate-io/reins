@@ -33,7 +33,13 @@ export interface RetryOptions {
  */
 export type ModelCallFailure =
   | { kind: "thrown"; error: unknown }
-  | { kind: "outcome"; message: string; retryable?: boolean; rejected?: MediaRejection }
+  | {
+      kind: "outcome"
+      message: string
+      retryable?: boolean
+      rejected?: MediaRejection
+      rejectedMedia?: readonly string[]
+    }
 
 export const DEFAULT_RETRY_MAX_ATTEMPTS = 3
 export const DEFAULT_RETRY_BASE_DELAY_MS = 1000
@@ -125,6 +131,7 @@ interface ErrorShape {
   status?: unknown
   headers?: unknown
   rejected?: unknown
+  rejectedMedia?: unknown
   cause?: unknown
 }
 
@@ -135,6 +142,7 @@ function structuredOf(error: unknown): {
   name?: string
   shouldRetry?: boolean
   rejected?: MediaRejection
+  rejectedMedia?: readonly string[]
   texts: string[]
 } {
   const layers: ErrorShape[] = []
@@ -156,6 +164,10 @@ function structuredOf(error: unknown): {
     if (out.rejected === undefined) {
       const rejected = asMediaRejection(l.rejected)
       if (rejected !== undefined) out.rejected = rejected
+    }
+    if (out.rejectedMedia === undefined) {
+      const media = asRejectedMedia(l.rejectedMedia)
+      if (media !== undefined) out.rejectedMedia = media
     }
     if (typeof l.message === "string") out.texts.push(l.message)
   }
@@ -180,7 +192,11 @@ export function isTransientFailure(failure: ModelCallFailure): boolean {
 }
 
 function asMediaRejection(v: unknown): MediaRejection | undefined {
-  return v === "media_limit" || v === "request_too_large" ? v : undefined
+  return v === "media_limit" || v === "request_too_large" || v === "media_invalid" ? v : undefined
+}
+
+function asRejectedMedia(v: unknown): readonly string[] | undefined {
+  return Array.isArray(v) && v.length > 0 && v.every((x) => typeof x === "string") ? v : undefined
 }
 
 /**
@@ -201,6 +217,13 @@ export function mediaRejectionOf(failure: ModelCallFailure): MediaRejection | un
   if (info.rejected !== undefined) return info.rejected
   const status = info.status ?? info.texts.map(statusFromMessage).find((s) => s !== undefined)
   return status === 413 ? "request_too_large" : undefined
+}
+
+/** 降级层点名的媒体（base64 原文）；没点名、形状不对返回 undefined。只在 `mediaRejectionOf` 判成 media_invalid 时有意义 */
+export function rejectedMediaOf(failure: ModelCallFailure): readonly string[] | undefined {
+  return asRejectedMedia(
+    failure.kind === "outcome" ? failure.rejectedMedia : structuredOf(failure.error).rejectedMedia,
+  )
 }
 
 /** 第 attempt 次失败后等多久：base × 2^(attempt−1)，封顶 maxDelay。不加抖动，保证可测、可回放 */

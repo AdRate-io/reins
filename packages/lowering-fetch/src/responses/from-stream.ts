@@ -12,7 +12,7 @@
  *   response.function_call_arguments.delta { output_index, delta } / response.function_call_arguments.done { arguments }
  *   response.output_item.done { output_index, item }           ← 项的最终形状（reasoning 带 encrypted_content、message 带 id）
  *   response.completed / response.incomplete { response: { status, incomplete_details, usage, output } }
- *   response.failed { response: { error: { code, message } } } / error { code, message }
+ *   response.failed { response: { error: { code, message } } } / error { code, message } 或 error { error: { type, code, message } }
  * 未知字段一律忽略（CF 网关会多个 "p"）。
  */
 import {
@@ -57,6 +57,7 @@ interface ResponsesStreamEvent {
   arguments?: unknown
   code?: unknown
   message?: unknown
+  error?: { type?: unknown; code?: unknown; message?: unknown } | null
   response?: {
     id?: unknown
     model?: unknown
@@ -329,9 +330,17 @@ function apply(ev: ResponsesStreamEvent, a: ResponsesAssembly, ctx: LoweringStre
       if (ev.response?.usage) a.usage = ev.response.usage
       break
     }
-    case "error":
-      a.error = { code: str(ev.code) ?? "error", message: str(ev.message) ?? "" }
+    case "error": {
+      // 官方端点把请求不合法放进 200 的流里，详情嵌在 error 里、code 是 null（spikes/media-rejection/broken-live.mjs 撞出来的）；
+      // 文档写的是平铺在顶层，两种都认
+      const nested = ev.error !== null && typeof ev.error === "object" ? ev.error : undefined
+      const e = nested ?? ev
+      a.error = {
+        code: str(e.code) ?? str(nested?.type) ?? "error",
+        message: str(e.message) ?? "the error event carries no detail",
+      }
       break
+    }
     default:
       // response.output_text.done / content_part.* / reasoning_summary_part.done / 未知事件：无事可做
       break

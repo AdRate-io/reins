@@ -174,8 +174,155 @@ describe("被拒后缩减重试：两级", () => {
     })
     const timeline = await all(log)
     const reversed = [...timeline].reverse()
-    const planned = planOmission(reversed, omittedMediaOf(timeline), new Set(["image"]))
+    const planned = planOmission({
+      visible: reversed,
+      omitted: omittedMediaOf(timeline),
+      accepted: new Set(["image"]),
+      reason: "media_limit",
+      rejectedMedia: undefined,
+      timeline,
+    })
     expect(planned).toEqual({ stage: "oldest", parts: [{ seq: 2, indexes: [1, 2] }], count: 2 })
+  })
+})
+
+/** 坏图被拒；names = 厂商点名的 base64 原文，不给 = 没报位置 */
+const INVALID = (...names: string[]): ScriptedTurn => ({
+  drafts: [],
+  outcome: {
+    stopReason: "error",
+    errorMessage: "400 bad image",
+    retryable: false,
+    rejected: "media_invalid",
+    ...(names.length > 0 ? { rejectedMedia: names } : {}),
+  },
+})
+const DAMAGED = (seq: number, which = "") =>
+  `[image omitted: the provider could not read it; it is damaged or not a supported format. The original is in the session log at seq ${seq}${which}.]`
+
+describe("坏图（media_invalid）", () => {
+  it("点名的只移那一张：同一张出现两次一起认出，好图仍发；下一个 run 不再被拒", async () => {
+    const log = new InMemoryEventLog()
+    const lowering = new ScriptedLowering([INVALID("img1"), OK])
+    const { result } = await run(log, lowering, { input: ask(img(0), img(1), img(2), img(1)) })
+    expect(result.status).toBe("done")
+    expect(seen(lowering.requests[1])).toEqual({
+      images: ["img0", "img2"],
+      placeholders: [DAMAGED(2, ", media item 2 of 4"), DAMAGED(2, ", media item 4 of 4")],
+    })
+    expect(omissionsIn(await all(log)).map((e) => e.payload)).toEqual([
+      { reason: "media_invalid", stage: "named", parts: [{ seq: 2, indexes: [2, 4] }] },
+    ])
+    const next = new ScriptedLowering([OK])
+    await run(log, next, { input: ask(img(3)) })
+    expect(next.requests).toHaveLength(1)
+    expect(seen(next.requests[0]).images).toEqual(["img0", "img2", "img3"])
+  })
+
+  it("一次只报一张（DeepSeek）：几张坏的就重试几次，不受 maxAttempts 与两级之限", async () => {
+    const lowering = new ScriptedLowering([INVALID("img0"), INVALID("img2"), INVALID("img3"), OK])
+    const { result } = await run(new InMemoryEventLog(), lowering, {
+      input: ask(...imgs(5)),
+      retry: { ...noWait, maxAttempts: 1 },
+    })
+    expect(result.status).toBe("done")
+    expect(lowering.requests.map((r) => seen(r).images.length)).toEqual([5, 4, 3, 2])
+  })
+
+  it("空图的原文是空串：照样认得出", async () => {
+    const lowering = new ScriptedLowering([INVALID(""), OK])
+    await run(new InMemoryEventLog(), lowering, {
+      input: ask(img(0), { type: "image", mime: "image/png", data: "" }),
+    })
+    expect(seen(lowering.requests[1])).toEqual({
+      images: ["img0"],
+      placeholders: [DAMAGED(2, ", media item 2 of 2")],
+    })
+  })
+
+  it("引用形态的图：按换回之后的字节比对", async () => {
+    const blobs = new InMemoryBlobStore()
+    const refs: ContentPart[] = []
+    for (let i = 0; i < 2; i++) {
+      const { id } = await blobs.put(new Uint8Array([1, 2, i]), { mime: "image/png", sessionId: SESSION })
+      refs.push({ type: "image", mime: "image/png", blobId: id })
+    }
+    const log = new InMemoryEventLog()
+    const lowering = new ScriptedLowering([INVALID(btoa("\x01\x02\x01")), OK])
+    await run(log, lowering, { input: ask(...refs), blobs })
+    expect(omissionsIn(await all(log)).map((e) => e.payload.parts)).toEqual([[{ seq: 2, indexes: [2] }]])
+    expect(seen(lowering.requests[1]).images).toEqual([btoa("\x01\x02\x00")])
+  })
+
+  it("没报位置（OpenAI），或报的在视图里找不到：只移最后一条模型输出之后新来的，上次收下过的留着", async () => {
+    for (const rejection of [INVALID(), INVALID("no-such-image")]) {
+      const log = new InMemoryEventLog()
+      await run(log, new ScriptedLowering([OK]), { input: ask(...imgs(2)) })
+      const lowering = new ScriptedLowering([rejection, OK])
+      const { result } = await run(log, lowering, { input: ask(...imgs(2, 10)) })
+      expect(result.status).toBe("done")
+      const after = seen(lowering.requests[1])
+      expect(after.images).toEqual(["img0", "img1"])
+      expect(after.placeholders).toHaveLength(2)
+      expect(after.placeholders[0]).toMatch(
+        /^\[image omitted: the provider rejected a request .*media item 1 of 2\. It, or another item removed at the same time, is damaged or not a supported format\.\]$/,
+      )
+      expect(omissionsIn(await all(log)).map((e) => e.payload.stage)).toEqual(["recent"])
+    }
+  })
+
+  it("工具刚返回的坏图也算新来的", async () => {
+    const shot = defineTool({
+      name: "shot",
+      risk: "low",
+      description: "截图",
+      inputSchema: { type: "object" },
+      execute: () => "ok",
+      toModelOutput: () => [img(9)],
+    })
+    const lowering = new ScriptedLowering([{ drafts: [callTool("c1", "shot", {})] }, INVALID(), OK])
+    await run(new InMemoryEventLog(), lowering, { input: ask(img(0)), tools: [shot] })
+    expect(lowering.requests.map((r) => seen(r).images)).toEqual([["img0"], ["img0", "img9"], ["img0"]])
+  })
+
+  it("换过模型、坏的是旧图：没有新来的时落到原有两级，占位说的是损坏而不是超限", async () => {
+    const log = new InMemoryEventLog()
+    await run(log, new ScriptedLowering([OK]), { input: ask(...imgs(12)) })
+    const lowering = new ScriptedLowering([INVALID(), INVALID(), OK])
+    const { result } = await run(log, lowering, { input: "再问" })
+    expect(result.status).toBe("done")
+    expect(lowering.requests.map((r) => seen(r).images.length)).toEqual([12, 10, 0])
+    expect(omissionsIn(await all(log)).map((e) => e.payload.stage)).toEqual(["oldest", "all"])
+    for (const text of seen(lowering.requests[2]).placeholders)
+      expect(text).toMatch(/is damaged or not a supported format\.\]$/)
+  })
+
+  it("点名的随抛出的错误（包在 cause 里）也能带到；形状不对的不当真", async () => {
+    const cases: [unknown, string[]][] = [
+      [["img1"], ["img0"]],
+      ["img1", []],
+      [[1], []],
+    ]
+    for (const [rejectedMedia, left] of cases) {
+      const inner = Object.assign(new Error("400 bad"), { rejected: "media_invalid", rejectedMedia })
+      const lowering = new ScriptedLowering([
+        { drafts: [], throws: new Error("outer", { cause: inner }) },
+        OK,
+      ])
+      await run(new InMemoryEventLog(), lowering, { input: ask(...imgs(2)) })
+      expect(seen(lowering.requests[1]).images).toEqual(left)
+    }
+  })
+
+  it("落盘期间宿主中止：暂停、不再发请求", async () => {
+    const log = new BatchLog()
+    const ac = new AbortController()
+    log.onBatch = (types) => {
+      if (types.includes("core.media_omitted")) ac.abort()
+    }
+    const lowering = new ScriptedLowering([INVALID("img0"), OK])
+    const { result } = await run(log, lowering, { input: ask(...imgs(2)), signal: ac.signal })
+    expect([lowering.requests.length, result.status]).toEqual([1, "paused"])
   })
 })
 

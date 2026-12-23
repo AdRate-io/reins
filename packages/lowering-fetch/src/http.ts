@@ -14,6 +14,8 @@ export class HttpError extends Error {
   override readonly name = "HttpError"
   /** 厂商因媒体或体积拒收时才有值；在构造函数里认，三个抛出点（非 2xx、2xx 却是 JSON 的两处）不会漏 */
   readonly rejected: MediaRejection | undefined
+  /** 被点名的坏图在请求体里的 base64 原文，由 `FetchLowering.stream` 填（这里拿不到请求体）；见 `LoweringOutcome.rejectedMedia` */
+  rejectedMedia?: string[]
   constructor(
     readonly status: number,
     readonly headers: Headers,

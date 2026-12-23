@@ -11,7 +11,6 @@
  *   node spikes/media-rejection/live.mjs [--cells L1c,L1,L2] [--repeats 10] [--dump <file.jsonl>]
  */
 import { appendFileSync, writeFileSync } from "node:fs"
-import { crc32, deflateSync } from "node:zlib"
 import { compact } from "../../packages/brain/dist/index.js"
 import { InMemoryEventLog, runLoop } from "../../packages/core/dist/index.js"
 import { ScriptedLowering, say } from "../../packages/core/dist/testing/index.js"
@@ -27,67 +26,17 @@ import {
   pool,
   usageOf,
 } from "../forks-live/common.mjs"
+import { code, digitsPng } from "./common.mjs"
 
 const REPEATS = Number(opt("--repeats", "10"))
 const NAMES = opt("--cells", "L1c,L1,L2").split(",")
 const DUMP = opt("--dump", "")
 
-// ---- 图：白底黑字的 5 位数字（5×7 点阵放大） ----
-
-const FONT = [
-  "0111010001100111010111001100010111 0",
-  "00100011000010000100001000010001110",
-  "01110100010000100010001000100011111",
-  "11111000100010000010000011000101110",
-  "00010001100101010010111110001000010",
-  "11111100001111000001000011000101110",
-  "00110010001000011110100011000101110",
-  "11111000010001000100010000100001000",
-  "01110100011000101110100011000101110",
-  "01110100011000101111000010001001100",
-].map((s) => s.replace(/ /g, ""))
-function chunk(type, data) {
-  const body = Buffer.concat([Buffer.from(type, "latin1"), data])
-  const out = Buffer.alloc(body.length + 8)
-  out.writeUInt32BE(data.length, 0)
-  body.copy(out, 4)
-  out.writeUInt32BE(crc32(body), body.length + 4)
-  return out
-}
-function digitsPng(code, w, h) {
-  const scale = Math.floor(Math.min(w / (code.length * 6 + 1), h / 9))
-  const left = Math.floor((w - (code.length * 6 - 1) * scale) / 2)
-  const top = Math.floor((h - 7 * scale) / 2)
-  const raw = Buffer.alloc((w + 1) * h, 0xff)
-  for (let y = 0; y < h; y++) {
-    raw[y * (w + 1)] = 0
-    const row = Math.floor((y - top) / scale)
-    if (y < top || row > 6) continue
-    for (let i = 0; i < code.length; i++)
-      for (let col = 0; col < 5; col++)
-        if (FONT[Number(code[i])][row * 5 + col] === "1") {
-          const x = y * (w + 1) + 1 + left + (i * 6 + col) * scale
-          raw.fill(0, x, x + scale)
-        }
-  }
-  const head = Buffer.alloc(13)
-  head.writeUInt32BE(w, 0)
-  head.writeUInt32BE(h, 4)
-  head.set([8, 0, 0, 0, 0], 8)
-  return Buffer.concat([
-    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-    chunk("IHDR", head),
-    chunk("IDAT", deflateSync(raw)),
-    chunk("IEND", Buffer.alloc(0)),
-  ])
-}
 const image = (code, w, h) => ({
   type: "image",
   mime: "image/png",
   data: digitsPng(code, w, h).toString("base64"),
 })
-/** 只用互不形近的 1 / 2 / 4 / 7：首跑用全部数字，对照格 0/3，错的都是形近字（0→6、3→5、8→6），会被误判成编造 */
-const code = () => Array.from({ length: 5 }, () => "1247"[Math.floor(Math.random() * 4)]).join("")
 const text = (t) => ({ type: "text", text: t })
 const user = (...content) => ({ type: "core.user_message", actor: "user", payload: { content } })
 

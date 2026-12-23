@@ -59,7 +59,7 @@ import {
 } from "./media-refs.js"
 import { MAX_TURNS_PAUSE_CODE, pauseDetailOf, resolveSocketPause } from "./pause-code.js"
 import { raceAbort } from "./race-abort.js"
-import { type ModelCallFailure, mediaRejectionOf, resolveRetry } from "./retry.js"
+import { type ModelCallFailure, mediaRejectionOf, rejectedMediaOf, resolveRetry } from "./retry.js"
 import { awaitingOf } from "./run-status.js"
 import {
   assertDecisionsAwaitApproval,
@@ -1103,6 +1103,7 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
             message: outcome.errorMessage ?? "model response failed",
             ...(outcome.retryable !== undefined ? { retryable: outcome.retryable } : {}),
             ...(outcome.rejected !== undefined ? { rejected: outcome.rejected } : {}),
+            ...(outcome.rejectedMedia !== undefined ? { rejectedMedia: outcome.rejectedMedia } : {}),
           }
       }
       ctx.budget.wallMs = now() - startedAt
@@ -1124,12 +1125,22 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
               detail: { usage: outcome?.usage } as Record<string, unknown>,
             }
 
-      // ---- 媒体被厂商拒收：移出一部分再问（两级，见 planOmission）----
+      // ---- 媒体被厂商拒收：移出一部分再问（逐级，见 planOmission）----
       // 请求没到模型那里，模型没有自决的机会；不缩减，之后每个 run 都带着同一批图被拒，会话就此卡死。所以不设开关。
       // 判在瞬断之前：中转站会把上游的 400 包成 5xx，按瞬断重试只会原样再被拒。
       const rejection = attemptOutput === 0 && !cfg.signal?.aborted ? mediaRejectionOf(failure) : undefined
       const omission =
-        rejection !== undefined ? planOmission(visible, omitted, acceptedMediaOf(capabilities)) : undefined
+        rejection !== undefined
+          ? planOmission({
+              // 换回引用之后的视图：厂商点名的是字节，引用形态上比不出来。片段下标与 visible 一致
+              visible: hydrated ?? visible,
+              omitted,
+              accepted: acceptedMediaOf(capabilities),
+              reason: rejection,
+              rejectedMedia: rejectedMediaOf(failure),
+              timeline,
+            })
+          : undefined
       if (rejection !== undefined && omission !== undefined) {
         // 错误与缩减记录同一次 append，且在重试之前：重试成功时它必须先于模型输出存在，进程死在重试前也不会让下一个 run 再被拒一次
         const written = await append([

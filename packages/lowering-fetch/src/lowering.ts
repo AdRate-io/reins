@@ -20,9 +20,10 @@ import { encodeAnthropicRequest, uniformCacheTtl } from "./anthropic/to-request.
 import { capabilitiesOf } from "./capabilities.js"
 import { consumeChatStream } from "./chat/from-stream.js"
 import { encodeChatRequest } from "./chat/to-request.js"
-import { DEFAULT_TIMEOUT_MS, postJson, requestSignals, touchChunks, touchEach } from "./http.js"
+import { DEFAULT_TIMEOUT_MS, HttpError, postJson, requestSignals, touchChunks, touchEach } from "./http.js"
 import { eventsToIr } from "./ir.js"
 import { endpointOf, type FetchApi, type FetchModel, resolveModel } from "./models.js"
+import { rejectedMediaIn } from "./rejection.js"
 import { consumeResponsesStream } from "./responses/from-stream.js"
 import { encodeResponsesRequest } from "./responses/to-request.js"
 import { parseSse } from "./sse.js"
@@ -66,6 +67,17 @@ export interface FetchLoweredPayload {
   body: Record<string, unknown>
   /** 前文指纹（只有会核对前文的 Claude 有）：不发给厂商，stream 时记进这轮思考，供以后判断还能不能回放 */
   historyDigest?: string
+}
+
+/** 坏图拒收时把被点名的媒体填上（抛错与流内错误两种出口共用）；定位不到不写字段，core 按"新来的"移 */
+function nameRejectedMedia<T extends Pick<LoweringOutcome, "rejectedMedia"> & { rejected?: unknown }>(
+  failure: T,
+  { api, body }: FetchLoweredPayload,
+  text: string,
+): T {
+  const media = failure.rejected === "media_invalid" ? rejectedMediaIn(api, body, text) : undefined
+  if (media !== undefined) failure.rejectedMedia = media
+  return failure
 }
 
 export class FetchLowering implements Lowering<FetchLoweredPayload> {
@@ -140,6 +152,7 @@ export class FetchLowering implements Lowering<FetchLoweredPayload> {
       })
     } catch (err) {
       signals.dispose()
+      if (err instanceof HttpError) nameRejectedMedia(err, req.payload, err.body)
       throw err
     }
     signals.touch()
@@ -165,13 +178,14 @@ export class FetchLowering implements Lowering<FetchLoweredPayload> {
         : {}),
       ...(req.payload.historyDigest !== undefined ? { historyDigest: req.payload.historyDigest } : {}),
     }
+    const named = (out: LoweringOutcome) => nameRejectedMedia(out, req.payload, out.errorMessage ?? "")
     switch (req.payload.api) {
       case "openai-chat":
-        return yield* consumeChatStream(streamInput, ctx)
+        return named(yield* consumeChatStream(streamInput, ctx))
       case "anthropic-messages":
-        return yield* consumeAnthropicStream(streamInput, ctx)
+        return named(yield* consumeAnthropicStream(streamInput, ctx))
       case "openai-responses":
-        return yield* consumeResponsesStream(streamInput, ctx)
+        return named(yield* consumeResponsesStream(streamInput, ctx))
       default:
         // touchEach 的 finally 只在消息流被迭代过才走到，这里没迭代，计时器要自己清
         signals.dispose()

@@ -306,8 +306,11 @@ export interface ToolsBoundPayload {
  */
 export interface MediaOmittedPayload {
   reason: MediaRejection
-  /** oldest：移出较旧的、留最近几个；all：全部移出 */
-  stage: "oldest" | "all"
+  /**
+   * named：厂商点名的那几个；recent：最后一条模型输出之后新来的（都只用于 media_invalid）；
+   * oldest：较旧的、留最近几个；all：全部移出
+   */
+  stage: "named" | "recent" | "oldest" | "all"
   /** 本次新移出的片段：事件 seq + 它在 payload.content 里的下标 */
   parts: { seq: number; indexes: number[] }[]
 }

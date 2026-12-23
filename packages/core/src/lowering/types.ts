@@ -123,11 +123,12 @@ export interface LoweringStreamContext {
 }
 
 /**
- * 厂商因请求里的媒体或体积拒收：
+ * 厂商因请求里的媒体或体积拒收（认得出才给）：
  * - media_limit：图片的张数、尺寸或大小超限
  * - request_too_large：请求体字节数超限
+ * - media_invalid：某张图本身读不了（截断、其实是网页、空的、不是 base64、类型标错）
  */
-export type MediaRejection = "media_limit" | "request_too_large"
+export type MediaRejection = "media_limit" | "request_too_large" | "media_invalid"
 
 export interface LoweringOutcome {
   stopReason: "stop" | "length" | "toolUse" | "error" | "aborted"
@@ -146,6 +147,11 @@ export interface LoweringOutcome {
    * （core `mediaRejectionOf`）；抛错的降级层把同名字段放在错误对象上即可，效果相同
    */
   rejected?: MediaRejection
+  /**
+   * 被厂商点名的那几张在请求体里的 base64 原文，只在 `rejected === "media_invalid"` 且定位得到时给。循环拿它与视图里的媒体
+   * 逐字比对，只移出那几张；不给就按"新来的 → 较旧的 → 全部"移。空图的原文是 `""`，别按真假判。抛错的降级层同样把它放在错误对象上
+   */
+  rejectedMedia?: string[]
   /** 厂商实际用的模型（可能因回退与请求的不同） */
   responseModel?: string
 }
