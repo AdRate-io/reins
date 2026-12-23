@@ -11,6 +11,12 @@
 import type { ContentPart, Event } from "../events/base.js"
 import type { CoreEventOf } from "../events/core.js"
 
+/** 一个媒体片段在清单里要说的事：是什么、什么格式 */
+export interface FoldedMediaItem {
+  type: "image" | "video" | "audio"
+  mime: string
+}
+
 export interface FoldedToolResult {
   /** tool_result 事件的 seq —— 模型取回时报这个号 */
   seq: number
@@ -19,6 +25,8 @@ export interface FoldedToolResult {
   args: unknown
   /** 结果正文（文本片段）的字符数；外溢过的结果只算留下的预览 */
   chars: number
+  /** 结果里的媒体片段，按出现顺序；没有时不带该字段。只报字数会把截图说成 "0 chars"，模型当成空结果 */
+  media?: FoldedMediaItem[]
   isError: boolean
   /** 结果已外溢到 BlobStore 时的 blob id：原件在 blob 里，不在事件里 */
   spilledBlobId?: string
@@ -35,6 +43,38 @@ function textChars(content: readonly ContentPart[]): number {
   let n = 0
   for (const p of content) if (p.type === "text") n += p.text.length
   return n
+}
+
+/** 一条内容里的媒体片段，按出现顺序 */
+export function mediaOf(content: readonly ContentPart[]): FoldedMediaItem[] {
+  const media: FoldedMediaItem[] = []
+  for (const p of content) {
+    switch (p.type) {
+      case "image":
+      case "video":
+      case "audio":
+        media.push({ type: p.type, mime: p.mime })
+        break
+      case "text":
+      case "tool_reference":
+        break
+      default: {
+        // 新增片段类型时在这里报类型错；运行时遇到不认识的（老版本读新日志）略过
+        const _exhaustive: never = p
+        void _exhaustive
+      }
+    }
+  }
+  return media
+}
+
+/** 媒体的一句话描述，同类合并计数，例：`2 images (image/png, image/jpeg), 1 video (video/mp4)` */
+export function describeMedia(media: readonly FoldedMediaItem[]): string {
+  const byType = new Map<string, string[]>()
+  for (const m of media) byType.set(m.type, [...(byType.get(m.type) ?? []), m.mime])
+  return [...byType.entries()]
+    .map(([type, mimes]) => `${mimes.length} ${type}${mimes.length > 1 ? "s" : ""} (${mimes.join(", ")})`)
+    .join(", ")
 }
 
 /** 从一段被折叠（或被裁掉）的事件里挑出工具结果，按 seq 升序 */
@@ -62,6 +102,8 @@ export function foldedToolResults(
       chars: textChars(r.payload.content),
       isError: r.payload.isError,
     }
+    const media = mediaOf(r.payload.content)
+    if (media.length > 0) item.media = media
     if (r.payload.spilled) item.spilledBlobId = r.payload.spilled.blobId
     out.push(item)
   }
@@ -99,7 +141,8 @@ export function digestArgs(args: unknown, max = 100): string {
   return text.length > max ? `${text.slice(0, max - 1)}…` : text
 }
 
-function fmtChars(n: number): string {
+/** 清单里字符数的写法：`120 chars` / `1.5k chars` / `12k chars` */
+export function fmtChars(n: number): string {
   return n >= 1000 ? `${(n / 1000).toFixed(n >= 10_000 ? 0 : 1)}k chars` : `${n} chars`
 }
 
@@ -112,13 +155,20 @@ export function renderFoldedToolResults(
   const { shown, omittedLine } = keepLatest(items, opts.maxItems)
   const lines = omittedLine ? [opts.heading, omittedLine] : [opts.heading]
   for (const it of shown) {
+    const media = it.media?.length ? describeMedia(it.media) : ""
     const tail = it.spilledBlobId
       ? // 与 brain recall 的说法一致：core 不知道本 run 有没有 fetch_blob（spill({ tool: false })、后来去掉了 spill），只附条件（第二波返修）
-        `stored as blob "${it.spilledBlobId}"; read it with fetch_blob if that tool is in your tool list`
-      : `${fmtChars(it.chars)}${it.isError ? ", error" : ""}`
+        `stored as blob "${it.spilledBlobId}"; read it with fetch_blob if that tool is in your tool list${media ? `; also ${media}` : ""}`
+      : `${sizeOf(it.chars, media)}${it.isError ? ", error" : ""}`
     lines.push(`- seq ${it.seq} ${it.name}(${digestArgs(it.args, opts.maxArgsChars)}) — ${tail}`)
   }
   return lines.join("\n")
+}
+
+/** 正文大小：只有媒体时不写 "0 chars"（会被读成空结果），两样都有时都写 */
+function sizeOf(chars: number, media: string): string {
+  if (!media) return fmtChars(chars)
+  return chars > 0 ? `${fmtChars(chars)}, ${media}` : media
 }
 
 /**
@@ -149,7 +199,7 @@ export interface FoldedUserMedia {
   /** user_message 事件的 seq —— 模型取回时报这个号 */
   seq: number
   /** 消息里的媒体片段，按出现顺序 */
-  media: { type: "image" | "video" | "audio"; mime: string }[]
+  media: FoldedMediaItem[]
 }
 
 /** 从一段被折叠（或被裁掉）的事件里挑出带媒体的用户消息，按 seq 升序 */
@@ -157,23 +207,7 @@ export function foldedUserMedia(removed: readonly Event[]): FoldedUserMedia[] {
   const out: FoldedUserMedia[] = []
   for (const e of removed) {
     if (e.type !== "core.user_message") continue
-    const media: FoldedUserMedia["media"] = []
-    for (const p of (e as CoreEventOf<"core.user_message">).payload.content) {
-      switch (p.type) {
-        case "image":
-        case "video":
-        case "audio":
-          media.push({ type: p.type, mime: p.mime })
-          break
-        case "text":
-        case "tool_reference":
-          break
-        default: {
-          const _exhaustive: never = p
-          return _exhaustive
-        }
-      }
-    }
+    const media = mediaOf((e as CoreEventOf<"core.user_message">).payload.content)
     if (media.length > 0) out.push({ seq: e.seq, media })
   }
   return out.sort((a, b) => a.seq - b.seq)
@@ -188,12 +222,7 @@ export function renderFoldedUserMedia(
   const { shown, omittedLine } = keepLatest(items, opts.maxItems)
   const lines = omittedLine ? [opts.heading, omittedLine] : [opts.heading]
   for (const it of shown) {
-    const byType = new Map<string, string[]>()
-    for (const m of it.media) byType.set(m.type, [...(byType.get(m.type) ?? []), m.mime])
-    const desc = [...byType.entries()]
-      .map(([type, mimes]) => `${mimes.length} ${type}${mimes.length > 1 ? "s" : ""} (${mimes.join(", ")})`)
-      .join(", ")
-    lines.push(`- seq ${it.seq} user message — ${desc}`)
+    lines.push(`- seq ${it.seq} user message — ${describeMedia(it.media)}`)
   }
   return lines.join("\n")
 }

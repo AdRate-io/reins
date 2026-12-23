@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import type { Actor, Event } from "../events/base.js"
+import type { Actor, ContentPart, Event } from "../events/base.js"
 import {
   type CoreEventOf,
   type CoreEventPayloads,
@@ -477,6 +477,42 @@ describe("被折叠工具结果清单（manifest）", () => {
     expect(digestArgs({ z: [3, { y: 1, x: 2 }], a: null })).toBe('{"a":null,"z":[3,{"x":2,"y":1}]}')
     expect(digestArgs("x".repeat(200), 10)).toBe(`"${"x".repeat(8)}…`)
     expect(digestArgs(undefined)).toBe("")
+  })
+})
+
+describe("被折叠工具结果里的媒体（Onkeep 建议 2）", () => {
+  const png = { type: "image" as const, mime: "image/png", data: "AA" }
+  const shot = (seq: number, content: ContentPart[], extra: Record<string, unknown> = {}) =>
+    ev(seq, "core.tool_result", { toolCallId: "c1", name: "shot", content, isError: false, ...extra })
+  const tailOf = (e: Event) =>
+    renderFoldedToolResults(foldedToolResults([e]), { heading: "H" }).split(" — ")[1]
+
+  it("只有文字与空结果不变；只有媒体不写 0 chars；两样都有都写；出错与外溢接在后面", () => {
+    const words = { type: "text" as const, text: "x".repeat(120) }
+    expect(tailOf(shot(2, [words]))).toBe("120 chars")
+    expect(tailOf(shot(2, []))).toBe("0 chars")
+    expect(tailOf(shot(2, [png]))).toBe("1 image (image/png)")
+    expect(tailOf(shot(2, [words, png, { type: "video", mime: "video/mp4", data: "BB" }]))).toBe(
+      "120 chars, 1 image (image/png), 1 video (video/mp4)",
+    )
+    expect(tailOf(shot(2, [png], { isError: true }))).toBe("1 image (image/png), error")
+    expect(tailOf(shot(2, [words, png], { spilled: { blobId: "b1", summary: "big" } }))).toBe(
+      'stored as blob "b1"; read it with fetch_blob if that tool is in your tool list; also 1 image (image/png)',
+    )
+  })
+
+  it("没有媒体的条目不带 media 字段", () => {
+    const [plain, withImage] = foldedToolResults([shot(2, [{ type: "text", text: "x" }]), shot(3, [png])])
+    expect(plain).not.toHaveProperty("media")
+    expect(withImage?.media).toEqual([{ type: "image", mime: "image/png" }])
+  })
+
+  it("阈值兜底摘要：被裁的截图结果写成图片；用户原话仍不摘", () => {
+    const removed = [user(1, "机密要求"), call(2, "c1", "shot"), shot(3, [png])]
+    const summary = defaultThresholdSummary(removed, ctxOf(removed))
+    expect(summary).toContain("- seq 3 shot({}) — 1 image (image/png)")
+    expect(summary).not.toContain("0 chars")
+    expect(summary).not.toContain("机密要求")
   })
 })
 
