@@ -329,7 +329,7 @@ pnpm changeset    # 改公开行为就加一条；发布前 pnpm changeset versi
 - **`tool_call.args` 是字符串 ⟺ 它就是线上原文**，二次编码读侧多解一层，规则在 core `decodeToolArgumentsText`。
 - **Chat 线只有思考的一轮整条不发**（踩坑 51）；工具结果图片缺省上浮到同批 tool 之后（踩坑 39）。
 - ⚠️ **视频 / 音频走图片槽是中转站方言，绝不改成 `input_audio`**（踩坑 45）；图片 mime 白名单只走 core `isSupportedImageMime`。
-- ⚠️ **thinking / 加密推理项 / `fc_` 项 id 的回放判据是 provider + api + model 三者一致**，判签名不判正文（踩坑 37）。
+- ⚠️ **thinking / 加密推理项 / `fc_` 项 id 的回放判据是 provider + api + model 三者一致**，判签名不判正文（踩坑 37）；前文变过的由前文指纹去掉，只走 core `checkThinkingHistory`（踩坑 70）。
 - **Anthropic 线缓存断点由本包打、块级 + 顶层封顶 4**；延迟加载的厂商规矩都在 encoder 里（踩坑 31）。
 - **Responses 线 `store: false` 强制**；`HttpError` 文案是 `"<status> <body>"`，`timeoutMs` 管空档不限总时长。
 

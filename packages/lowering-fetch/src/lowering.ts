@@ -64,6 +64,8 @@ export interface FetchLoweringOptions {
 export interface FetchLoweredPayload {
   api: FetchApi
   body: Record<string, unknown>
+  /** 前文指纹（只有会核对前文的 Claude 有）：不发给厂商，stream 时记进这轮思考，供以后判断还能不能回放 */
+  historyDigest?: string
 }
 
 export class FetchLowering implements Lowering<FetchLoweredPayload> {
@@ -104,8 +106,9 @@ export class FetchLowering implements Lowering<FetchLoweredPayload> {
         return { model: input.model, capabilities, landings, payload: { api: model.api, body } }
       }
       case "anthropic-messages": {
-        const { body, landings } = encodeAnthropicRequest(encodeInput)
-        return { model: input.model, capabilities, landings, payload: { api: model.api, body } }
+        const { body, landings, historyDigest } = encodeAnthropicRequest(encodeInput)
+        const payload = { api: model.api, body, ...(historyDigest !== undefined ? { historyDigest } : {}) }
+        return { model: input.model, capabilities, landings, payload }
       }
       case "openai-responses": {
         const { body, landings } = encodeResponsesRequest(encodeInput)
@@ -160,6 +163,7 @@ export class FetchLowering implements Lowering<FetchLoweredPayload> {
       ...(req.payload.api === "anthropic-messages" && uniformCacheTtl(req.payload.body) === "1h"
         ? { cacheTtl: "1h" as const }
         : {}),
+      ...(req.payload.historyDigest !== undefined ? { historyDigest: req.payload.historyDigest } : {}),
     }
     switch (req.payload.api) {
       case "openai-chat":

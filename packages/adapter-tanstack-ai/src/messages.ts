@@ -9,7 +9,7 @@
  * - 用户消息与工具结果的长相只经 core `presentUserMessage` / `presentParts` 按片段信任定（各包不再自己判 trust），用户消息另带框外的送达时刻
  * - 同一响应里多段 model_text 合成一个字符串（lossy，只在多段时）
  * - thinking 只在签名来自同一 provider/model 时回放；无签名或来源不同一律不下发（dropped），
- *   因为多数厂商会拒收无签名的 thinking 块，让适配器崩掉比丢一段思考更糟
+ *   因为多数厂商会拒收无签名的 thinking 块，让适配器崩掉比丢一段思考更糟；前文变过的旧思考同样不下发（core `checkThinkingHistory`）
  * - 运维事件（审批、预算、暂停等）不下发（投影默认已过滤，这里兜底记 dropped）
  *
  * 入口 `importModelMessages`：客户端发来的 ModelMessage → 事件草稿，首次接入或续接新用户消息时用。
@@ -17,10 +17,14 @@
  * `dedupeImportedUserMessages` 据此把网络重试重发的用户消息挡在日志外（R5）。
  */
 import {
+  bindsThinkingToHistory,
   type CoreEvent,
+  checkThinkingHistory,
   type Event,
   type EventDraft,
   FRAME_ESCAPED_NOTE,
+  HISTORY_DIGEST_KEY,
+  type HistoryItem,
   type LandingRecord,
   type ModelRef,
   NOT_SYSTEM_TRUSTED_NOTE,
@@ -29,8 +33,10 @@ import {
   presentParts,
   presentUserMessage,
   type ContentPart as ReinsPart,
+  STALE_THINKING_NOTE,
   systemNoteFrame,
   type ToolCallPayload,
+  type ToolSpec,
 } from "@reinsjs/core"
 import type { ModelMessage, ToolCall as TanstackToolCall } from "@tanstack/ai"
 import { fromTanstackContent, partAsText, placeholderNoteOf, toTanstackContent } from "./content.js"
@@ -45,11 +51,18 @@ export interface ToModelMessagesOptions {
   trustMarkers?: boolean
   /** 用户消息最前面加送达时刻 `[YYYY-MM-DD HH:MM UTC] `（取事件 `at`，不进信任框，与 `trustMarkers` 无关）。缺省 true；关掉后模型分不出隔了 5 分钟还是 3 天 */
   messageTimes?: boolean
+  /**
+   * 随消息一起发出的系统提示与工具表。给了、且型号会拿前文核对思考块时（core `bindsThinkingToHistory`），前文变过的旧思考不回放，
+   * 并回 `historyDigest`；不给则不查——消息之外的部分变没变，这里看不出来
+   */
+  history?: { systemPrompts: readonly unknown[]; tools: readonly ToolSpec[] }
 }
 
 export interface LoweredMessages {
   messages: ModelMessage[]
   landings: LandingRecord[]
+  /** 本次请求的前文指纹，记给接下来这轮的思考 */
+  historyDigest?: string
 }
 
 /** `<system_note kind="…">` 外框：core `systemNoteFrame` 的再导出（全库只此一种写法，本包不另写） */
@@ -86,6 +99,47 @@ interface DeferredNote {
 
 /** 事件 → TanStack ModelMessage[]（纯函数） */
 export function toModelMessages(events: readonly Event[], opts: ToModelMessagesOptions): LoweredMessages {
+  const first = messagesOnce(events, opts, new Set())
+  if (!opts.history || !bindsThinkingToHistory(opts.model.id))
+    return { messages: first.messages, landings: first.landings }
+  const { digest, stale } = checkThinkingHistory(historyOf(first.messages, first.thinking, opts.history))
+  const { messages, landings } = stale.length > 0 ? messagesOnce(events, opts, new Set(stale)) : first
+  return { messages, landings, historyDigest: digest }
+}
+
+/** 系统提示 + 工具表 + 消息 → 前文片段（core `checkThinkingHistory`）。各家适配器把 ModelMessage 拼成请求体，这里只认它的上一步 */
+function* historyOf(
+  messages: readonly ModelMessage[],
+  thinking: ReadonlyMap<unknown, Event>,
+  history: NonNullable<ToModelMessagesOptions["history"]>,
+): Generator<HistoryItem<string>> {
+  yield { kind: "content", value: history.systemPrompts }
+  yield {
+    kind: "content",
+    value: [...history.tools]
+      .sort((a, b) => (a.name < b.name ? -1 : 1))
+      .map((t) => [t.name, t.description, t.inputSchema]),
+  }
+  let previous: string | undefined
+  for (const m of messages) {
+    if (m.role === "assistant" && previous !== "assistant") yield { kind: "reply" }
+    previous = m.role
+    for (const t of m.thinking ?? []) {
+      const e = thinking.get(t)
+      const bound = e?.replay?.[HISTORY_DIGEST_KEY]
+      yield { kind: "thinking", key: e?.id ?? "", boundTo: typeof bound === "string" ? bound : undefined }
+    }
+    yield { kind: "content", value: { ...m, thinking: undefined } }
+  }
+}
+
+/** `stale`：前文已变、不再回放的思考事件 id */
+function messagesOnce(
+  events: readonly Event[],
+  opts: ToModelMessagesOptions,
+  stale: ReadonlySet<string>,
+): { messages: ModelMessage[]; landings: LandingRecord[]; thinking: Map<unknown, Event> } {
+  const thinking = new Map<unknown, Event>()
   const messages: ModelMessage[] = []
   const landings: LandingRecord[] = []
   let group: AssistantGroup | undefined
@@ -190,8 +244,12 @@ export function toModelMessages(events: readonly Event[], opts: ToModelMessagesO
       case "core.model_thinking": {
         const r = (e.replay ?? {}) as { provider?: unknown; model?: unknown; thinkingSignature?: unknown }
         const sameOrigin = r.provider === opts.model.provider && r.model === opts.model.id
-        if (typeof r.thinkingSignature === "string" && sameOrigin) {
-          assistant().thinking.push({ content: e.payload.text, signature: r.thinkingSignature })
+        if (stale.has(e.id)) {
+          land(e, "dropped", "none", STALE_THINKING_NOTE)
+        } else if (typeof r.thinkingSignature === "string" && sameOrigin) {
+          const block = { content: e.payload.text, signature: r.thinkingSignature }
+          assistant().thinking.push(block)
+          thinking.set(block, e)
           land(e, "exact", "thinking")
         } else if (typeof r.thinkingSignature === "string") {
           land(
@@ -300,7 +358,7 @@ export function toModelMessages(events: readonly Event[], opts: ToModelMessagesO
   }
   flush()
   releaseDeferred()
-  return { messages, landings }
+  return { messages, landings, thinking }
 }
 
 function textOf(parts: readonly ReinsPart[]): string {

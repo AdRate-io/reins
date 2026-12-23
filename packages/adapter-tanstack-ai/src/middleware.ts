@@ -844,19 +844,20 @@ export function reinsMiddleware(options: ReinsMiddlewareOptions): ReinsChatMiddl
       omissionAwareEstimate(omitted, options.projection?.estimate ?? roughTokenEstimate),
     )
     s.turn = turn
-    s.assembler.reset()
-
-    const { messages, landings } = toModelMessages(omitMedia(visible, omitted), {
+    s.lastTools = tanstackToolsOf(s, tools)
+    const systemPrompts = systemPrompt !== undefined ? [systemPrompt] : s.systemPrompts
+    const { messages, landings, historyDigest } = toModelMessages(omitMedia(visible, omitted), {
       model: s.model,
+      history: { systemPrompts, tools },
       ...(options.trustMarkers !== undefined ? { trustMarkers: options.trustMarkers } : {}),
       ...(options.messageTimes !== undefined ? { messageTimes: options.messageTimes } : {}),
     })
+    s.assembler.reset(historyDigest)
     options.onLandings?.(landings.filter((l) => l.kind !== "exact"))
-    s.lastTools = tanstackToolsOf(s, tools)
     return {
       providerMessages: messages,
       tools: s.lastTools,
-      systemPrompts: systemPrompt !== undefined ? [systemPrompt] : s.systemPrompts,
+      systemPrompts,
     }
   }
 

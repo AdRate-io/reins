@@ -4,7 +4,13 @@
  * 这是"合同"：toRequest 对每条事件实际记录的落点必须是这里声明过的一种（T8 测试逐项断言）。
  * 新增事件类型或新 API 而不补这张表，测试就红 —— 宁可编译期/测试期吵，不要线上静默丢。
  */
-import { FRAME_ESCAPED_NOTE, type LandingSpec, type LossMatrix, NOT_SYSTEM_TRUSTED_NOTE } from "@reinsjs/core"
+import {
+  FRAME_ESCAPED_NOTE,
+  type LandingSpec,
+  type LossMatrix,
+  NOT_SYSTEM_TRUSTED_NOTE,
+  STALE_THINKING_NOTE,
+} from "@reinsjs/core"
 
 const exact = (landing: string, note?: string, when?: string): LandingSpec => {
   const spec: LandingSpec = { kind: "exact", landing }
@@ -150,6 +156,7 @@ export const LOSS_MATRIX: LossMatrix = {
       THINKING_COMMON.noSignature,
       THINKING_COMMON.foreign,
       THINKING_COMMON.foreignDropped,
+      dropped("none", `${STALE_THINKING_NOTE} (only for models that check it: Claude 5.5 and later)`),
     ],
     "core.tool_call": [exact("tool_use"), TOOL_CALL_ARGS],
     "core.tool_result": [

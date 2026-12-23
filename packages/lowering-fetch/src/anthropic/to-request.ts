@@ -9,6 +9,7 @@
  *   框住的 user 文本，记 lossy(user-role)。放出位置比时间线晚了一条 user 的，仍算 exact（说明只换位置，见 AGENTS.md）；
  * - **thinking 回放**：带 signature 原样回放（F0 A7b 接受、伪造签名 400）；无签名（流中断）与来自别家的一律 dropped 声明——
  *   不像 pi-ai 那样降成正文，模型的私下推理不该以它"说过的话"出现在历史里；`redacted_thinking` 用 data 原样回放；
+ *   前文变过（折叠、换系统提示、增删工具……）的旧思考 Claude 5.5 起会 400，按前文指纹去掉（core `checkThinkingHistory`，踩坑 70）；
  * - **缓存断点**：最多 4 个。我们打三处——system 末块、tools 末项、最后一条 user 末块（厂商按前缀向前找命中，20 块回看窗口）；
  *   说明殿后（末条是 system）时按 `midSystemCacheBreakpoint` 处置，缺省顶层 `cache_control`（B1 实测与不注入持平）；
  *   还有余位时第 4 个打在上一请求的断点位置（上一轮 assistant 之前那条 user 的末块）——一轮大批并行调用新增超过 20 块时，
@@ -22,14 +23,19 @@
  *   能力位关着（第三方上游）时 deferLoading 的工具不发、引用段展开成文本。
  */
 import {
+  bindsThinkingToHistory,
   type ContentPart,
+  checkThinkingHistory,
   type Event,
   FRAME_ESCAPED_NOTE,
+  HISTORY_DIGEST_KEY,
+  type HistoryItem,
   isImageRef,
   type LandingRecord,
   type LoweringCapabilities,
   presentParts,
   renderToolReference,
+  STALE_THINKING_NOTE,
   systemNoteFrame,
   type ToolSpec,
 } from "@reinsjs/core"
@@ -228,8 +234,62 @@ interface PendingNote {
 export function encodeAnthropicRequest(input: AnthropicEncodeInput): {
   body: AnthropicRequestBody
   landings: LandingRecord[]
+  /** 本次请求的前文指纹，记给接下来这轮的思考；型号不核对前文时没有 */
+  historyDigest?: string
+} {
+  const first = encodeOnce(input, new Set())
+  const binds = input.model.anthropic?.bindsThinkingToHistory ?? bindsThinkingToHistory(input.model.id)
+  if (!binds) return { body: first.body, landings: first.landings }
+  const { digest, stale } = checkThinkingHistory(historyOf(first.body, first.thinking))
+  // 去掉过期思考要重编一遍：只有思考的那轮会整条消失，说明的归位跟着变，不能在成品上直接删块
+  const { body, landings } = stale.length > 0 ? encodeOnce(input, new Set(stale)) : first
+  return { body, landings, historyDigest: digest }
+}
+
+/**
+ * 请求体 → 前文片段（core `checkThinkingHistory`）。口径跟厂商走：工具按名字排、与顺序无关；延迟加载的工具在被引用之前不算，
+ * 引用时连定义一起算在引用的位置；缓存断点不算。
+ */
+function* historyOf(
+  body: AnthropicRequestBody,
+  thinking: ReadonlyMap<AnthropicAssistantBlock, Event>,
+): Generator<HistoryItem<string>> {
+  yield { kind: "content", value: (body.system ?? []).map((b) => b.text) }
+  const defined = (t: AnthropicTool) => ({ ...t, cache_control: undefined, defer_loading: undefined })
+  const tools = [...(body.tools ?? [])].sort((a, b) => (a.name < b.name ? -1 : 1))
+  const deferred = new Map(tools.filter((t) => t.defer_loading === true).map((t) => [t.name, defined(t)]))
+  yield { kind: "content", value: tools.filter((t) => t.defer_loading !== true).map(defined) }
+  let previous: string | undefined
+  for (const m of body.messages) {
+    if (m.role === "assistant" && previous !== "assistant") yield { kind: "reply" }
+    previous = m.role
+    for (const b of m.content) {
+      if (b.type === "thinking" || b.type === "redacted_thinking") {
+        const e = thinking.get(b as AnthropicAssistantBlock)
+        const bound = e?.replay?.[HISTORY_DIGEST_KEY]
+        yield { kind: "thinking", key: e?.id ?? "", boundTo: typeof bound === "string" ? bound : undefined }
+        continue
+      }
+      yield { kind: "content", value: [m.role, { ...b, cache_control: undefined }] }
+      if (b.type !== "tool_result" || !Array.isArray(b.content)) continue
+      for (const c of b.content)
+        if (c.type === "tool_reference") yield { kind: "content", value: deferred.get(c.tool_name) ?? null }
+    }
+  }
+}
+
+/** `stale`：前文已变、不再回放的思考事件 id */
+function encodeOnce(
+  input: AnthropicEncodeInput,
+  stale: ReadonlySet<string>,
+): {
+  body: AnthropicRequestBody
+  landings: LandingRecord[]
+  /** 送出的思考块 → 它的事件 */
+  thinking: Map<AnthropicAssistantBlock, Event>
 } {
   const { model, capabilities } = input
+  const thinking = new Map<AnthropicAssistantBlock, Event>()
   const target: ModelOrigin = { provider: model.provider, api: model.api, model: model.id }
   const dialect = model.anthropic ?? {}
   /** 本次请求工具表里的名字（含 deferLoading 的）：tool_reference 只能指向它们，否则厂商 400 */
@@ -432,7 +492,7 @@ export function encodeAnthropicRequest(input: AnthropicEncodeInput): {
         break
       }
       case "assistant": {
-        const content = assistantBlocks(item.blocks, item.origin, target, landings)
+        const content = assistantBlocks(item.blocks, item.origin, target, landings, stale, thinking)
         // 全部块都没法下发（如只有无签名 thinking）时整条不发（空 content 的 assistant 厂商 400），user 侧内容继续并进同一条
         if (content.length === 0) break
         flushNotes()
@@ -462,7 +522,7 @@ export function encodeAnthropicRequest(input: AnthropicEncodeInput): {
     if (tools.length > 0) body.tools = tools
   }
   if (dialect.cacheBreakpoints !== false) placeCacheBreakpoints(body, dialect)
-  return { body, landings: orderLandings(input.events, landings) }
+  return { body, landings: orderLandings(input.events, landings), thinking }
 }
 
 /**
@@ -470,7 +530,7 @@ export function encodeAnthropicRequest(input: AnthropicEncodeInput): {
  * - 正文：Anthropic 接受多个 text 块，逐段原样（空段跳过并声明）；
  * - thinking：signature 在且 provider + api + model 三者一致 → thinking 块；redacted → redacted_thinking(data)；
  *   无签名、别家、同家不同型号（换代、日期后缀、网关改名）一律 dropped——签名绑定产出它的型号，2026-09-15 实测照发别的
- *   型号的签名厂商 400（踩坑 37），别"修"成照发；
+ *   型号的签名厂商 400（踩坑 37），别"修"成照发；前文变过的（`stale`）同样 dropped（踩坑 70）；
  * - tool_call：input 必须是对象，不是对象的包成 { value }（lossy wrapped-args）。
  */
 function assistantBlocks(
@@ -478,6 +538,8 @@ function assistantBlocks(
   origin: ModelOrigin,
   target: ModelOrigin,
   landings: LandingRecord[],
+  stale: ReadonlySet<string>,
+  thinking: Map<AnthropicAssistantBlock, Event>,
 ): AnthropicAssistantBlock[] {
   const out: AnthropicAssistantBlock[] = []
   const foreign = foreignOrigin(origin, target)
@@ -524,8 +586,17 @@ function assistantBlocks(
           )
           break
         }
-        if (b.replay.redacted === true) {
-          out.push({ type: "redacted_thinking", data: signature })
+        if (stale.has(b.event.id)) {
+          land(landings, b.event, "dropped", "none", STALE_THINKING_NOTE)
+          break
+        }
+        const block: AnthropicAssistantBlock =
+          b.replay.redacted === true
+            ? { type: "redacted_thinking", data: signature }
+            : { type: "thinking", thinking: b.text, signature }
+        out.push(block)
+        thinking.set(block, b.event)
+        if (b.replay.redacted === true)
           land(
             landings,
             b.event,
@@ -533,10 +604,7 @@ function assistantBlocks(
             "redacted-thinking",
             "redacted_thinking is replayed verbatim through its data",
           )
-        } else {
-          out.push({ type: "thinking", thinking: b.text, signature })
-          land(landings, b.event, "exact", "thinking-block")
-        }
+        else land(landings, b.event, "exact", "thinking-block")
         break
       }
       case "tool_call": {

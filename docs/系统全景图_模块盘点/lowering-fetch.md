@@ -79,6 +79,7 @@
 | `src/responses/loss-matrix.ts` | `RESPONSES_LOSS_MATRIX`：Responses 线的有损合同，与 pi 版同名表逐格对照（system_note 同 Anthropic：exact developer / system 只给 system 信任的说明，另有 `NOT_SYSTEM_TRUSTED_NOTE` 一格） |
 | `src/trust-channel.test.ts` | 可信通道跨线用例（2026-12-15）：同一组事件（分支回复三段、分支任务两段、模型 pin、untrusted 索引、循环停止结果、两种 compaction）三条线文本长相与按长相表手推的期望逐字一致、摊平后三线相同；Chat 跨档多段拼一个字符串；Anthropic 停止结果正文不加框、分支回复按档拆块；trust model 的 compaction 逐字节不变；缓存前缀稳定（同一视图两次、fork 后、新增一轮后）；说明角色只给 system 信任（model 信任落 user + `NOT_SYSTEM_TRUSTED_NOTE`）；`trustMarkers: false`；Chat 上浮附件按用户位置进同一后缀的框；Responses 图文重排记 lossy |
 | `src/actor-invariance.test.ts` | 三条线：同为 principal 时 actor user 与 actor host 的请求体逐字相同（长相只由信任决定）；trust model 的任务进带来源的 relayed 框；`payload.meta` 不进模型上下文 |
+| `src/anthropic/thinking-history.test.ts` | 经真实 toRequest → stream 记指纹后逐种改前文：换系统提示、增改工具、折掉开头都不送且记 dropped、之后的新思考照常；换工具顺序、未引用的延迟工具不算；旧日志、旧型号、宿主声明 |
 | 测试（2026-11-25 时 16 个 `*.test.ts`、707 例；含上面单列的几份） | `sse` / `http` / `ir` / `chat/*`（四个目标 × 28 变体 + 死条目；只有图片的上浮快照取自改动前实现；读写往返七种入参原文：写侧送回的与工具拿到的同一份）/ `anthropic/to-request`（S1 五种摆放、断点三档、签名四种来源）/ `anthropic/from-stream` / `anthropic/loss-matrix`（三个目标 × 30 变体 + 死条目）/ `responses/to-request`（骨架、角色、requestOptions 剥盖、reasoning 五种来源、正文 id 四种来源、两个 id、输出三形态、说明任意位置、后移）/ `responses/from-stream` / `responses/loss-matrix`（三个目标 × 34 变体 + 死条目 + 与 pi 版对照）/ `factories` / `lowering`（假 fetch 全链、三条线各一条真跑 core `runLoop` 的多轮集成） |
 
 ## 3 核心流程
@@ -179,6 +180,7 @@
 ### 降级层 fetch 版
 
 - **`payload.body` 就是发出去的请求体，没有第二跳** — 鉴权头与 URL 在 `stream` 时才拼，不进 payload。
+- **前文变过的旧思考不送，指纹在 `toRequest` 就算好、随 `payload.historyDigest` 带到 `stream`**（2026-12-23，BUG-261223-1，踩坑 70）— `encodeAnthropicRequest` 先编一遍、按 core `checkThinkingHistory` 找出过期思考，有就带着名单重编一遍（只有思考的那轮会整条消失，说明归位跟着变，不能在成品上删块）。口径跟厂商走：工具与顺序无关；`defer_loading` 的工具未被引用不算，被引用时连定义算在引用处；`cache_control` 不算。宿主包一层改 `payload.body` 时，只要每次改法相同就不影响；每次改法不同会 400，库看不见。中转站把型号改名、id 认不出 Claude 版本时用 `anthropic: { bindsThinkingToHistory: true }` 声明。
 - ⚠️ **DeepSeek 带 `tools` 时每条历史 assistant 都必须带 `reasoning_content`，缺了 400、空串可过** — DeepSeek 缺省就是 thinking 模式，宿主不配 `thinking` 也会撞（踩坑 29）。
 - **共用层 `eventsToIr` 只记事实（分组 / deferred / escaped / `systemTrusted` / 来源），exact 还是 lossy 由协议 encoder 判；落点记完要 `orderLandings` 排回输入顺序** — 矩阵测试断言 `landings[i].eventId === events[i].id`。运维事件 dropped 不打断 assistant 分组。tool_result 在 IR 里**保留原始片段**（含片段 trust）、由 encoder 按最终落点调 `presentParts`：在 IR 提前呈现再交 encoder，挪到 user 位置的文字会被包两层框。
 - **长相只经 core 呈现函数定（`presentParts` / `presentNote` / `presentCompaction` / `systemNoteFrame`），本包任何地方都不判 trust、不拼框** — 长相表、带后缀的框、转义规则、`newId` 安全契约全文在 core 盘点「信任与呈现」。按最终落点算位置：Anthropic 原生 `tool_reference` 落点时挪到同条 user 旁注的文本段、Chat 上浮附件的媒体段都按**用户位置**呈现（system 信任进 `<system_note>`，untrusted / model 进带来源事件后缀的框；附件说明行是本包的话，在框外）；其余 tool_result 按工具结果位置。原生落点闸只看事件 trust（落盘下限）：有一段不是 system 就不走原生。

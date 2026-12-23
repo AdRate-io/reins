@@ -5,7 +5,7 @@
  * tool_result 图片按模型能力处置。
  */
 
-import { type LandingSpec, NOT_SYSTEM_TRUSTED_NOTE } from "@reinsjs/core"
+import { type LandingSpec, NOT_SYSTEM_TRUSTED_NOTE, STALE_THINKING_NOTE } from "@reinsjs/core"
 import { NOT_SENT } from "../chat/loss-matrix.js"
 import { RELAY_DIALECT_NOTE } from "../media.js"
 
@@ -62,6 +62,11 @@ export const ANTHROPIC_LOSS_MATRIX: Readonly<Record<string, readonly LandingSpec
     dropped(
       "none",
       "thinking with no signature (a broken stream), from another family, or from another model of the same family (a signature is only valid for the model that produced it) is rejected by the provider, so it is not replayed, and not downgraded to text either",
+    ),
+    dropped(
+      "none",
+      STALE_THINKING_NOTE,
+      "the model checks thinking against its history (Claude 5.5 and later) and the recorded historyDigest no longer matches, or a later block's does not",
     ),
   ],
   "core.tool_call": [

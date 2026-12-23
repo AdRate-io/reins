@@ -126,6 +126,7 @@ options: { sessionId, log, blobs?, memory?, sockets?, principal?,
 
 ### TanStack 适配器
 
+- **前文指纹算在 ModelMessage 上**（2026-12-23，BUG-261223-1）— `toModelMessages` 给了 `history`（系统提示与工具表）才查，中间件总会给；指纹经 `assembler.reset(historyDigest)` 记进这轮思考。适配器包（`@tanstack/ai-anthropic` 等）怎么拼请求体在这之后，升级它若改了拼法，指纹看不出来、可能 400 一次。只有单测，没上真接口。
 - **导入客户端消息的幂等键是"客户端消息 id，没有就用它在客户端数组里的位置"，还要内容逐字相同才算重发** — 客户端自行裁剪历史让位置漂移时退化成不去重而不是误删。
 - **宿主漏登记 `reinsApprovalInterrupt` 时，运行时 init 查引擎登记表，没登记则需审批的调用降级为拒绝并留 `approval_decision(by: "reins")`** — 判据是引用同一性，装了两份 `@tanstack/ai` 也会判成没登记。
 - **一个调用只一张审批卡；改参批准（`editedArgs` 与日志入参不同）一律不执行** — reins 工具不透传 `needsApproval`（两张卡只答一张引擎拒续跑），宿主原生工具被 Socket defer 时并到原生卡上；答复在 Socket 管线之前从 init 读到的 `config.resume` 原件落日志（approval ttl 才看得见），UIMessage `approval-responded` 通道靠 `onBeforeToolCall` 补记、重跑管线只认 block。改参靠 init 把调用并进引擎的 `cancelledToolCallIds` 拦；`onBeforeToolCall` 的纵深核对比引擎执行的原文（`toolCall.function.arguments`），别改成比 schema 输出（缺省值如 randomUUID 每次不同会误拦）；原生卡上被 Socket rewrite 的一律拦下。来由见全景图核心设计决策「TanStack 路径的审批」，改参执行见 OPT-261125-8。

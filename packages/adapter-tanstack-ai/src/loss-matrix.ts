@@ -37,7 +37,9 @@ export const TANSTACK_LOSS_MATRIX: Readonly<Record<string, readonly LossEntry[]>
   ],
   "core.model_thinking": [
     exact("thinking"),
-    dropped("thinking with no signature or from another source is not sent (the provider would reject it)"),
+    dropped(
+      "thinking with no signature or from another source, or whose history changed since it was produced on a model that checks it (Claude 5.5 and later), is not sent (the provider would reject it)",
+    ),
   ],
   "core.tool_call": [exact("tool-call")],
   "core.tool_result": [

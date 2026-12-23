@@ -27,6 +27,8 @@ export interface BoundModelOptions {
   images?: boolean
   /** 仅 baseUrl 模式：上游是否接受中途 `role:"system"`（system_note 的 exact 落点）。第三方 Anthropic 兼容端口（如 DeepSeek）实测接受时置 true；缺省按不支持、以标签走 user */
   midConversationSystem?: boolean
+  /** 仅 baseUrl 模式：这个模型会不会拿前文核对思考块。缺省按型号 id 判，见 `ModelDefinition.bindsThinkingToHistory` */
+  bindsThinkingToHistory?: boolean
   fetch?: typeof globalThis.fetch
   headers?: Record<string, string | null>
   /** 信任框（untrusted / relayed / 用户位置的 system_note），见 `PiAiLoweringOptions.trustMarkers`。缺省开；关掉是宿主自担风险 */
@@ -36,7 +38,13 @@ export interface BoundModelOptions {
 }
 
 /** 只在 baseUrl 模式下登记进 ModelDefinition 的能力字段（contextWindow 两种模式都可用，不在此列） */
-const BASE_URL_ONLY = ["maxOutputTokens", "reasoning", "images", "midConversationSystem"] as const
+const BASE_URL_ONLY = [
+  "maxOutputTokens",
+  "reasoning",
+  "images",
+  "midConversationSystem",
+  "bindsThinkingToHistory",
+] as const
 
 function bound(
   provider: "anthropic" | "openai",
@@ -72,6 +80,9 @@ function bound(
           images: opts.images ?? true,
           ...(opts.midConversationSystem !== undefined
             ? { midConversationSystem: opts.midConversationSystem }
+            : {}),
+          ...(opts.bindsThinkingToHistory !== undefined
+            ? { bindsThinkingToHistory: opts.bindsThinkingToHistory }
             : {}),
         },
       ]

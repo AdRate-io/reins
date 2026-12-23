@@ -102,6 +102,11 @@ export interface AnthropicDialect {
    * 拒答率）。模型级 `headers["anthropic-beta"]` 若也给了，以 headers 为准。
    */
   betas?: readonly string[]
+  /**
+   * 这个模型会不会拿前文核对思考块（对不上回 400）。缺省按型号 id 判（core `bindsThinkingToHistory`：Claude 5.5 起会查）；
+   * 中转站把型号改了名、id 里认不出 Claude 版本时由宿主声明
+   */
+  bindsThinkingToHistory?: boolean
   /** 是否打缓存断点（system 末块、tools 末项、最后一条 user 末块）。缺省 true；上游不认断点时可关 */
   cacheBreakpoints?: boolean
   /** 断点存活期，缺省 5 分钟（不发 ttl 字段）；"1h" 走 `{ type: "ephemeral", ttl: "1h" }` */

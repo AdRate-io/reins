@@ -8,6 +8,7 @@
 import type { AssistantMessage, AssistantMessageEvent } from "@earendil-works/pi-ai"
 import {
   type CoreEventDraft,
+  HISTORY_DIGEST_KEY,
   type LoweringOutcome,
   type LoweringStreamContext,
   toolCallArgumentsMeta,
@@ -15,7 +16,8 @@ import {
 } from "@reinsjs/core"
 import type { ModelOrigin } from "./to-request.js"
 
-export function draftsOf(msg: AssistantMessage): CoreEventDraft[] {
+/** `historyDigest`：产出这条回答的请求的前文指纹，记进思考的 replay（core `checkThinkingHistory`） */
+export function draftsOf(msg: AssistantMessage, historyDigest?: string): CoreEventDraft[] {
   const origin: ModelOrigin = { provider: msg.provider, api: msg.api, model: msg.model }
   const drafts: CoreEventDraft[] = []
   for (const block of msg.content) {
@@ -23,6 +25,7 @@ export function draftsOf(msg: AssistantMessage): CoreEventDraft[] {
       const replay: Record<string, unknown> = { ...origin }
       if (block.thinkingSignature) replay.thinkingSignature = block.thinkingSignature
       if (block.redacted) replay.redacted = true
+      if (historyDigest !== undefined) replay[HISTORY_DIGEST_KEY] = historyDigest
       drafts.push({ type: "core.model_thinking", actor: "model", payload: { text: block.thinking }, replay })
     } else if (block.type === "text") {
       if (block.text.length === 0) continue
@@ -79,6 +82,7 @@ function isPiStreamCutShort(message: string | undefined): boolean {
 export async function* consumeStream(
   events: AsyncIterable<AssistantMessageEvent>,
   ctx: LoweringStreamContext = {},
+  historyDigest?: string,
 ): AsyncGenerator<CoreEventDraft, LoweringOutcome> {
   for await (const ev of events) {
     switch (ev.type) {
@@ -92,13 +96,13 @@ export async function* consumeStream(
         ctx.onDelta?.({ kind: "tool_args", index: ev.contentIndex, delta: ev.delta })
         break
       case "done": {
-        yield* draftsOf(ev.message)
+        yield* draftsOf(ev.message, historyDigest)
         // pi-ai 的 "deferred" 是异步批处理句柄，第一版不支持，按 stop 收尾并保留 rawStopReason 给排查
         const reason = ev.reason === "deferred" ? "stop" : ev.reason
         return outcomeOf(ev.message, reason)
       }
       case "error": {
-        yield* draftsOf(ev.error)
+        yield* draftsOf(ev.error, historyDigest)
         const out = outcomeOf(ev.error, ev.reason)
         if (out.stopReason === "error" && isPiStreamCutShort(out.errorMessage)) out.retryable = true
         return out

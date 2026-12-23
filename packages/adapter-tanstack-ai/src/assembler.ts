@@ -8,7 +8,7 @@
  *      REASONING_ENCRYPTED_VALUE(subtype=tool-call) 是 Gemini 类的 thoughtSignature，写进 replay。
  * replay 记 { provider, api, model }（与 lowering-pi 同字段），回放时据此判断签名能否复用。
  */
-import type { EventDraft } from "@reinsjs/core"
+import { type EventDraft, HISTORY_DIGEST_KEY } from "@reinsjs/core"
 import type { StreamChunk } from "@tanstack/ai"
 import { parseArgs } from "./messages.js"
 
@@ -39,10 +39,14 @@ export class BlockAssembler {
   /** 工具调用结束前先到的 thoughtSignature */
   private readonly callSignatures = new Map<string, string>()
 
+  /** 产出这轮回答的请求的前文指纹，记进思考的 replay（core `checkThinkingHistory`） */
+  private historyDigest: string | undefined
+
   constructor(private readonly origin: AssemblerOrigin) {}
 
   /** 新一次模型响应开始前清空半成品（上一轮如有未收尾的块已由 finish 产出） */
-  reset(): void {
+  reset(historyDigest?: string): void {
+    this.historyDigest = historyDigest
     this.text = undefined
     this.thinking = undefined
     this.calls.clear()
@@ -186,6 +190,7 @@ export class BlockAssembler {
     if (text.length === 0 && signature === undefined) return
     const replay: Record<string, unknown> = { ...this.origin }
     if (signature !== undefined) replay.thinkingSignature = signature
+    if (this.historyDigest !== undefined) replay[HISTORY_DIGEST_KEY] = this.historyDigest
     out.push({ type: "core.model_thinking", actor: "model", payload: { text }, replay })
   }
 }

@@ -74,6 +74,8 @@ export interface PiLoweredPayload {
    * 在发出前改写成 system / developer。缺省视为静态 `SYSTEM_NOTE_MARK`（手拼的 payload）
    */
   systemNoteMark?: string
+  /** 前文指纹（只有会核对前文的 Claude 有）：不发给厂商，stream 时记进这轮思考，供以后判断还能不能回放 */
+  historyDigest?: string
   context: {
     systemPrompt?: string
     messages: readonly unknown[]
@@ -85,10 +87,14 @@ export class PiAiLowering implements Lowering<PiLoweredPayload> {
   private readonly extraModels: PiModel[]
   /** 宿主自定义模型声明的能力覆盖，键 provider/id；pi-ai 的 Model 上放不下这些字段 */
   private readonly overrides = new Map<string, CapabilityOverrides>()
+  /** 宿主声明的"会不会核对前文"，键同上；没声明的按型号 id 判 */
+  private readonly bindsThinking = new Map<string, boolean>()
 
   constructor(private readonly opts: PiAiLoweringOptions) {
     this.extraModels = (opts.models ?? []).map(definitionToModel)
     for (const def of opts.models ?? []) {
+      if (def.bindsThinkingToHistory !== undefined)
+        this.bindsThinking.set(`${def.provider}/${def.id}`, def.bindsThinkingToHistory)
       if (def.midConversationSystem !== undefined) {
         this.overrides.set(`${def.provider}/${def.id}`, { midConversationSystem: def.midConversationSystem })
       }
@@ -119,11 +125,13 @@ export class PiAiLowering implements Lowering<PiLoweredPayload> {
     const capabilities = this.capabilitiesFor(input.model, model)
     // 每个请求一枚用户无从预知的标记：用户原话以静态前缀开头也不会被当成说明抬成 system（#3）
     const systemNoteMark = newSystemNoteMark()
-    const { context, landings } = eventsToContext({
+    const binds = this.bindsThinking.get(`${input.model.provider}/${input.model.id}`)
+    const { context, landings, historyDigest } = eventsToContext({
       events: input.events,
       model,
       capabilities,
       systemNoteMark,
+      ...(binds !== undefined ? { bindsThinkingToHistory: binds } : {}),
       ...(input.tools ? { tools: input.tools } : {}),
       ...(input.systemPrompt !== undefined ? { systemPrompt: input.systemPrompt } : {}),
       ...(this.opts.trustMarkers !== undefined ? { trustMarkers: this.opts.trustMarkers } : {}),
@@ -133,7 +141,12 @@ export class PiAiLowering implements Lowering<PiLoweredPayload> {
       model: input.model,
       capabilities,
       landings,
-      payload: { api: model.api, systemNoteMark, context },
+      payload: {
+        api: model.api,
+        systemNoteMark,
+        ...(historyDigest !== undefined ? { historyDigest } : {}),
+        context,
+      },
     }
   }
 
@@ -165,7 +178,7 @@ export class PiAiLowering implements Lowering<PiLoweredPayload> {
         }),
     }
     const fn = streamFunctionFor(model.api)
-    return yield* consumeStream(fn(model, context, options), ctx)
+    return yield* consumeStream(fn(model, context, options), ctx, req.payload.historyDigest)
   }
 }
 

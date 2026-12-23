@@ -45,6 +45,11 @@ export interface ModelDefinition {
    * 第三方 Anthropic 协议上游（如 DeepSeek 的兼容端口，2026-09-08 实测接受）由宿主在此声明，缺省按不支持处理。
    */
   midConversationSystem?: boolean
+  /**
+   * 这个模型会不会拿前文核对思考块（对不上回 400）。缺省按型号 id 判（core `bindsThinkingToHistory`：Claude 5.5 起会查）；
+   * 中转站把型号改了名、id 里认不出 Claude 版本时由宿主声明
+   */
+  bindsThinkingToHistory?: boolean
 }
 
 const BUILTIN: Readonly<Record<string, Readonly<Record<string, PiModel>>>> = {

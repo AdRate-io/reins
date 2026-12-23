@@ -138,6 +138,7 @@
 
 ### 降级层
 
+- **前文指纹算在 pi-ai 的 Context 上，不在真正的请求体上**（2026-12-23，BUG-261223-1）— 落点要在 `toRequest` 就定，而请求体由 pi-ai 发出时才拼。同一版 pi-ai 下两者一一对应，所以指纹里带 `PI_AI_VERSION`：升级 pi-ai 要一起改（用例锁住），代价是在途会话丢一次旧思考。每请求随机的说明标记换成固定值再算。`thinking-history.test.ts` 覆盖。真接口（Sonnet 5.6，自定义型号）改前文的格子里只有 1 次确有旧思考被去掉，其余那几次模型没思考。
 - **`LoweredRequest.payload` 里的 system_note 是 user 角色，真发出去的才是 system** — 改写在 pi-ai 的 `onPayload` 里；照 payload 排查线上 400 会查错方向。
 - **说明的内部标记每请求随机一枚（`newSystemNoteMark()`，经 `PiLoweredPayload.systemNoteMark` 带到 `stream`），用户文本伪造不了；Anthropic 中途 system 落不到 user 之后时在 `eventsToContext` 就退回带标签的 user（与 fetch 版同一取向）** — 预判与改写调同一个 `midSystemSlotOf`，预判的 body 必须与线上一致：pi-ai 会整条丢掉纯空白 user，漏排除就判出不存在的前一条 user。独立调用进阶导出不传 `mark` 时退回静态标记，仍可伪造。
 - **给 `anthropic()` / `openai()` 传 `requestOptions` 是整体覆盖不是合并** — OpenAI 丢掉 `reasoningEffort` 后不开 reasoning，thinking 无签名不可回放。

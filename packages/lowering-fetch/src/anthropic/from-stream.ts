@@ -17,6 +17,7 @@ import {
   type CoreEventDraft,
   type DecodedToolArguments,
   decodeToolArgumentsText,
+  HISTORY_DIGEST_KEY,
   type LoweringOutcome,
   type LoweringStreamContext,
   type TokenUsage,
@@ -82,6 +83,8 @@ export interface AnthropicStreamInput {
   timeoutMs?: number
   /** 请求里全部断点共同的存活期（`uniformCacheTtl` 判出，混用时不给）；上游没给缓存写分档时据此决定按哪档价算（全库审查 #74） */
   cacheTtl?: "5m" | "1h"
+  /** 产出这轮思考的前文指纹，存进思考事件的 replay，回放时比对（core `checkThinkingHistory`） */
+  historyDigest?: string
 }
 
 /** pi-ai 对 redacted_thinking 的正文约定，两条降级路线的事件互换 */
@@ -114,7 +117,8 @@ class AnthropicAssembly {
   error: { type: string; message: string } | undefined
   sawStop = false
 
-  drafts(origin: ModelOrigin): CoreEventDraft[] {
+  drafts(origin: ModelOrigin, historyDigest?: string): CoreEventDraft[] {
+    const bound = historyDigest !== undefined ? { [HISTORY_DIGEST_KEY]: historyDigest } : {}
     const out: CoreEventDraft[] = []
     for (const [, b] of [...this.blocks.entries()].sort((x, y) => x[0] - y[0])) {
       const replay: Record<string, unknown> = { ...origin }
@@ -123,7 +127,12 @@ class AnthropicAssembly {
           // 签名在、正文为空（display omitted）也要留草稿：下一轮必须原样回放
           if (b.thinking.length === 0 && b.signature.length === 0) break
           if (b.signature.length > 0) replay.thinkingSignature = b.signature
-          out.push({ type: "core.model_thinking", actor: "model", payload: { text: b.thinking }, replay })
+          out.push({
+            type: "core.model_thinking",
+            actor: "model",
+            payload: { text: b.thinking },
+            replay: { ...replay, ...bound },
+          })
           break
         case "redacted_thinking":
           replay.thinkingSignature = b.data
@@ -132,7 +141,7 @@ class AnthropicAssembly {
             type: "core.model_thinking",
             actor: "model",
             payload: { text: REDACTED_THINKING_TEXT },
-            replay,
+            replay: { ...replay, ...bound },
           })
           break
         case "text":
@@ -364,7 +373,7 @@ export async function* consumeAnthropicStream(
       if (a.error) break
     }
   } catch (err) {
-    yield* a.drafts(input.origin)
+    yield* a.drafts(input.origin, input.historyDigest)
     const base = outcomeOf(a, input)
     if (input.signal?.aborted) return failedOutcome(base, "aborted", "aborted by host")
     if (input.timedOut?.())
@@ -376,7 +385,7 @@ export async function* consumeAnthropicStream(
       )
     return failedOutcome(base, "error", errorText(err))
   }
-  yield* a.drafts(input.origin)
+  yield* a.drafts(input.origin, input.historyDigest)
   return outcomeOf(a, input)
 }
 

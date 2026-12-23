@@ -15,10 +15,14 @@ import type {
   ToolCall,
 } from "@earendil-works/pi-ai"
 import {
+  bindsThinkingToHistory,
   type ContentPart,
   type CoreEvent,
+  checkThinkingHistory,
   type Event,
   FRAME_ESCAPED_NOTE,
+  HISTORY_DIGEST_KEY,
+  type HistoryItem,
   isImageRef,
   isSupportedImageMime,
   type LandingRecord,
@@ -30,6 +34,7 @@ import {
   presentParts,
   presentUserMessage,
   renderToolReference,
+  STALE_THINKING_NOTE,
   type SystemNotePayload,
   systemNoteFrame,
   type ToolSpec,
@@ -43,7 +48,7 @@ import {
   MEDIA_PLACEHOLDER_NOTE,
 } from "./loss-matrix.js"
 import type { PiModel } from "./models.js"
-import { markSystemNote, midSystemSlotFollowsUser, midSystemSlotOf } from "./system-note.js"
+import { markSystemNote, midSystemSlotFollowsUser, midSystemSlotOf, SYSTEM_NOTE_MARK } from "./system-note.js"
 
 /** 模型事件 replay 里记录的来源，产出与回放两头共用 */
 export interface ModelOrigin {
@@ -194,6 +199,8 @@ export interface ToContextInput {
    * 缺省静态 `SYSTEM_NOTE_MARK`，只供独立调用——此时用户文本以它开头会被当成说明（全库审查 2026-11-25 #3）
    */
   systemNoteMark?: string
+  /** 这个模型会不会拿前文核对思考块；缺省按型号 id 判（core `bindsThinkingToHistory`） */
+  bindsThinkingToHistory?: boolean
 }
 
 interface MidSystemNote {
@@ -255,8 +262,75 @@ function fallBackMisplacedNotes(
   }
 }
 
-export function eventsToContext(input: ToContextInput): { context: Context; landings: LandingRecord[] } {
+export function eventsToContext(input: ToContextInput): {
+  context: Context
+  landings: LandingRecord[]
+  /** 本次请求的前文指纹，记给接下来这轮的思考；型号不核对前文时没有 */
+  historyDigest?: string
+} {
+  const first = contextOnce(input, new Set())
+  const { id, api } = input.model
+  const binds = api === "anthropic-messages" && (input.bindsThinkingToHistory ?? bindsThinkingToHistory(id))
+  if (!binds) return { context: first.context, landings: first.landings }
+  const { digest, stale } = checkThinkingHistory(
+    historyOf(first.context, first.thinking, input.systemNoteMark ?? SYSTEM_NOTE_MARK),
+  )
+  // 去掉过期思考要重组一遍：只有思考的那轮会整条消失，说明的归位跟着变
+  const { context, landings } = stale.length > 0 ? contextOnce(input, new Set(stale)) : first
+  return { context, landings, historyDigest: digest }
+}
+
+/** 依赖的 pi-ai 版本，算进指纹：换版本可能换请求体的写法，而那一步在指纹之后、看不见。与 package.json 一致由用例锁住 */
+export const PI_AI_VERSION = "0.85.1"
+
+/**
+ * pi-ai Context → 前文片段（core `checkThinkingHistory`）。在 Context 上算而不在真正的请求体上算：落点要在 toRequest 就定下，
+ * 而请求体由 pi-ai 在发出时才拼——同一版本下两者一一对应。每请求随机的说明标记换成固定值，时间戳与用量不进请求体、不算。
+ */
+function* historyOf(
+  context: Context,
+  thinking: ReadonlyMap<unknown, Event>,
+  mark: string,
+): Generator<HistoryItem<string>> {
+  yield { kind: "content", value: [PI_AI_VERSION, context.systemPrompt ?? ""] }
+  yield {
+    kind: "content",
+    value: [...(context.tools ?? [])].sort((a, b) => (a.name < b.name ? -1 : 1)),
+  }
+  let previous: string | undefined
+  for (const m of context.messages) {
+    if (m.role === "assistant" && previous !== "assistant") yield { kind: "reply" }
+    previous = m.role
+    if (typeof m.content === "string") {
+      const isNote = m.content.startsWith(mark)
+      yield { kind: "content", value: [m.role, isNote, isNote ? m.content.slice(mark.length) : m.content] }
+      continue
+    }
+    if (m.role === "toolResult") yield { kind: "content", value: [m.role, m.toolCallId, m.isError] }
+    for (const b of m.content) {
+      const e = thinking.get(b)
+      if (!e) {
+        yield { kind: "content", value: [m.role, b] }
+        continue
+      }
+      const bound = e.replay?.[HISTORY_DIGEST_KEY]
+      yield { kind: "thinking", key: e.id, boundTo: typeof bound === "string" ? bound : undefined }
+    }
+  }
+}
+
+/** `stale`：前文已变、不再回放的思考事件 id */
+function contextOnce(
+  input: ToContextInput,
+  stale: ReadonlySet<string>,
+): {
+  context: Context
+  landings: LandingRecord[]
+  /** 带签名原样回放的思考块 → 它的事件（会被 pi-ai 降成正文的不在内，按普通内容算） */
+  thinking: Map<unknown, Event>
+} {
   const { model, capabilities } = input
+  const thinking = new Map<unknown, Event>()
   const target: ModelOrigin = { provider: model.provider, api: model.api, model: model.id }
   const isAnthropic = model.api === "anthropic-messages"
   const present: PresentOptions = { markers: input.trustMarkers !== false }
@@ -386,7 +460,12 @@ export function eventsToContext(input: ToContextInput): { context: Context; land
         const block: ThinkingContent = { type: "thinking", thinking: e.payload.text }
         if (typeof r.thinkingSignature === "string") block.thinkingSignature = r.thinkingSignature
         if (r.redacted === true) block.redacted = true
+        if (stale.has(e.id)) {
+          land(e, "dropped", "none", STALE_THINKING_NOTE)
+          break
+        }
         assistant(e, origin).content.push(block)
+        if (block.thinkingSignature && sameOrigin(origin, target)) thinking.set(block, e)
         if (!block.thinkingSignature)
           land(e, "lossy", "text-or-drop", "pi-ai downgrades unsigned thinking to text or drops it")
         // 判据与 pi-ai 回放时的 isSameModel 逐字同口径（transform-messages：provider + api + model 三者相等）：
@@ -569,5 +648,5 @@ export function eventsToContext(input: ToContextInput): { context: Context; land
       }),
     )
   }
-  return { context, landings }
+  return { context, landings, thinking }
 }
