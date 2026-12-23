@@ -12,16 +12,16 @@ export const COMPACT_TOOL_NAME = "compact"
 
 /**
  * 取回工具（E3c）。整理会丢细节是机制本身的代价（两个模型族都把"复核过的字段值"整理成了"状态正常"这一句结论）；
- * 与其教模型该留什么，不如让它知道**什么还能拿回来**：摘要下面列出被折叠的每条工具结果（`userText` 开时还有每条用户消息），`recall({ seq })` 逐字取回。
+ * 与其教模型该留什么，不如让它知道**什么还能拿回来**：摘要下面列出被折叠的每条工具结果与用户消息（`userText: false` 时用户消息只列带媒体的），`recall({ seq })` 逐字取回。
  * 原件本来就在日志里（宪法二），这只是给模型一条读回去的路，与 spill 的 fetch_blob 同理。
  */
 export const RECALL_TOOL_NAME = "recall"
 
 /**
- * 摘要清单列不列被折叠的纯文字用户消息（`manifest.userText`）的缺省值。工具说明、规则、清单、回执都从这一处取缺省，
+ * 摘要清单列不列被折叠的纯文字用户消息（`manifest.userText`）的缺省值：列（2026-12-23 两族真模型对照后定）。工具说明、规则、清单、回执都从这一处取缺省，
  * 说法与实际列出的东西才不会分叉
  */
-export const DEFAULT_MANIFEST_USER_TEXT = false
+export const DEFAULT_MANIFEST_USER_TEXT = true
 
 /**
  * compact 工具说明。`recall` 为 false（compact({ recall: false })，模型没有取回工具）时最后一句不提取回——

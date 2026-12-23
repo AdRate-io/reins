@@ -868,7 +868,8 @@ describe("compact × recall：被折叠的工具结果有路可回（E3c）", ()
 })
 
 describe("compact × recall：被折叠用户消息里的媒体有路可回（2026-11-24，AdRate 建议 17 第一步）", () => {
-  it("贴过图的旧用户消息被折叠后列进摘要第二节、回执点名；recall 逐字取回含图片，下一轮视图里看得到", async () => {
+  const mediaOnly = () => compact({ manifest: { userText: false } })
+  it("userText: false：贴过图的旧用户消息被折叠后列进摘要第二节、回执点名；recall 逐字取回含图片，下一轮视图里看得到", async () => {
     const log = new InMemoryEventLog()
     const image = { type: "image" as const, mime: "image/png", data: "iVBORw0KGgo=" }
     // 两个 run 共用一个 id 生成器：各自重来会撞 id，第一条消息会被误认成"最近一条用户消息"而幸存
@@ -889,7 +890,9 @@ describe("compact × recall：被折叠用户消息里的媒体有路可回（20
       { drafts: [callTool("r1", "recall", { seq: imageSeq })] },
       { drafts: [say("Same error as before.")] },
     ])
-    await drain(runLoop(config(lowering, log, { input: "Look at it again", ...clock })))
+    await drain(
+      runLoop(config(lowering, log, { input: "Look at it again", sockets: [mediaOnly()], ...clock })),
+    )
     const logged = await all(log)
     const [summary] = compactionsOf(logged) as [Compaction]
     expect(summary.payload.summary).toBe(
@@ -959,7 +962,7 @@ describe("compact × recall：被折叠用户消息里的媒体有路可回（20
     })
   })
 
-  it("没有媒体的折叠摘要逐字不变；纯文本用户消息也能按 seq 取回", async () => {
+  it("userText: false：没有媒体的折叠摘要逐字不变；纯文本用户消息也能按 seq 取回", async () => {
     const log = new InMemoryEventLog()
     const clock = deterministic()
     await drain(
@@ -971,7 +974,7 @@ describe("compact × recall：被折叠用户消息里的媒体有路可回（20
       { drafts: [callTool("r1", "recall", { seq: firstSeq })] },
       { drafts: [say("done")] },
     ])
-    await drain(runLoop(config(lowering, log, { input: "second ask", ...clock })))
+    await drain(runLoop(config(lowering, log, { input: "second ask", sockets: [mediaOnly()], ...clock })))
     const logged = await all(log)
     expect((compactionsOf(logged)[0] as Compaction).payload.summary).toBe("Plain.")
     expect(resultOf(logged, "c1").payload.content[0]).toMatchObject({
@@ -1147,6 +1150,28 @@ describe("compact({ manifest: { userText } })：被折叠的用户原话进清�
       req?.tools?.find((x) => x.name === "compact")?.description ?? "",
     ])
       expect(t).not.toContain("recall")
+  })
+
+  it("缺省就是开：不给 manifest、或只给别的选项，被折叠的用户原话都进清单", async () => {
+    for (const socket of [compact(), compact({ manifest: { maxItems: 5 } })]) {
+      const log = new InMemoryEventLog()
+      const clock = deterministic()
+      await drain(
+        runLoop(
+          config(new ScriptedLowering([{ drafts: [say("ok")] }]), log, { input: "first ask", ...clock }),
+        ),
+      )
+      const lowering = new ScriptedLowering([
+        { drafts: [doCompact("c1", { summary: "Plain.", keep: [] })] },
+        { drafts: [say("done")] },
+      ])
+      await drain(runLoop(config(lowering, log, { input: "second ask", sockets: [socket], ...clock })))
+      const logged = await all(log)
+      const seq = logged.find((e) => e.type === "core.user_message")?.seq
+      expect((compactionsOf(logged)[0] as Compaction).payload.summary).toBe(
+        `Plain.\n\n${USER_MANIFEST_HEADING}\n- seq ${seq} user message — "first ask"`,
+      )
+    }
   })
 
   it("模型可见文案跟着 userText 走：开时说列出每条，关时与 manifest: false 逐字等于旧说法；规则与 Socket 实际贡献一致", async () => {
@@ -1761,12 +1786,12 @@ describe("perception + compact × runLoop：机械裁剪的说法跟着投影链
 })
 
 describe("缺省规则四种组合逐字快照（进系统提示与 configHash）", () => {
-  // 2026-12-15 重构前取的快照：force × recall 四种组合的长度与 SHA-256。改措辞是有意变化，须同时更新这里
+  // 2026-12-23 取的快照（清单缺省列出用户原话）：force × recall 四种组合的长度与 SHA-256。改措辞是有意变化，须同时更新这里
   const SNAPSHOT: Record<string, [number, string]> = {
-    "true/true": [2033, "93894f6e37c123cb12a591790c1a14f920e9a1b1fcaabc93cd5898902f95aee3"],
-    "true/false": [1677, "7db8dafccf5ea720bef8dc366d87d713878d1ef8e602851a310d839c67990383"],
-    "false/true": [1834, "7a1326baa5d161709110d304b04e2ecc8526659e7bb48cc0dc4eaadded55960c"],
-    "false/false": [1478, "601132010404f1f82e89a4406bb2f3abec56c828d4a0a08868fa45315ed8a822"],
+    "true/true": [2037, "f5123930e3599e48deea3d6b63c0131d2c6569aaef214721fe4847cdc73d85cc"],
+    "true/false": [1670, "26fa0062f482d9e8ee8f3254b9b05d66dec5b8469163f5603163ee1101f60406"],
+    "false/true": [1838, "859368ff0a7714b2ed2d1d26a12ef947000b704fcfd34422f18567a804dc2642"],
+    "false/false": [1471, "6b80f2cd3b0bdbbaadc50f15f7e99308d1877a46a9a5f851fe3ea530c330b238"],
   }
   const sha256 = async (text: string) =>
     Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text))))

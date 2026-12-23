@@ -13,7 +13,7 @@
  *    说明卡死了（折叠后仍放不下、或模型在反复整理）→ onTurnEnd 返回 pause(budget) 交宿主处理。
  * 6. **到线请整理**（OPT-261030-3 / OPT-261031-1）：过软线（缺省 75%、80% 两级，每段每级一次）→ beforeModel 末尾追加一条
  *    指令类说明（directive，降级层以带标签的 user 文本送达）请模型先整理，照做记 decidedBy=forced；两级都不理就留给第 3 条的机械兜底。见 request.ts。
- * 5. **取回**（E3c）：摘要下面列出被折叠的每条工具结果（seq + 工具 + 入参；`manifest.userText` 开时还有每条用户消息），
+ * 5. **取回**（E3c）：摘要下面列出被折叠的每条工具结果（seq + 工具 + 入参）与每条用户消息（`manifest.userText: false` 时只列带媒体的），
  *    `recall({ seq })` 工具逐字取回一条。
  *    整理丢细节是机制的代价（模型按自己的重要性判断留东西），清单与取回让丢掉的东西有路可回，见 recall.ts。
  *
@@ -77,7 +77,7 @@ export interface CompactOptions {
   rules?: string | false
   /**
    * 被折叠工具结果清单（E3c）：缺省列在摘要之后、最多 80 条；传 false 不列；传对象调条数、排除名单，
-   * 以及要不要列出每条被折叠的用户消息（`userText`）。
+   * 以及要不要列出每条被折叠的用户消息（`userText`，缺省列）。
    * 关掉清单时缺省文案里关于清单的说法就不成立了，宿主应一并换 rules。
    */
   manifest?: false | ManifestOptions

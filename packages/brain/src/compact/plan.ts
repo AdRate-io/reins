@@ -16,7 +16,7 @@
  *    摘要是模型的取舍，清单是"事实上还在的东西"；两个模型族的实测都把复核过的字段值整理成了一句结论，
  *    清单让它至少知道去哪拿。脑子自己的工具（compact / pin / recall / fetch_blob 的回执）不列，只是噪音。
  *    （2026-11-24）被折叠用户消息里的图片 / 视频 / 音频另列一节，同样按 seq 用 recall 取回——否则贴过的截图一折就再也看不到。
- *    （2026-12-23）`manifest.userText` 为真时这一节换成被折叠的**每条**用户消息（user-messages.ts）：摘要漏掉的原话也有路可回。
+ *    （2026-12-23）`manifest.userText` 为真时（缺省）这一节换成被折叠的**每条**用户消息（user-messages.ts）：摘要漏掉的原话也有路可回。
  */
 import {
   type CompactionPayload,
@@ -79,7 +79,7 @@ export const MANIFEST_HEADING_NO_RECALL = "Folded tool results (still in the ses
 export const MEDIA_MANIFEST_HEADING_NO_RECALL =
   "Images, video or audio in folded user messages (still in the session log, by seq):"
 
-/** `userText` 开时的用户消息清单标题。写明"从早到晚"：早先的要求后来改过时，模型要看得出哪条在后 */
+/** `userText` 开时（缺省）的用户消息清单标题。写明"从早到晚"：早先的要求后来改过时，模型要看得出哪条在后 */
 export const USER_MANIFEST_HEADING = `Folded user messages, oldest first (bring one back verbatim with ${RECALL_TOOL_NAME}({ seq })):`
 export const USER_MANIFEST_HEADING_NO_RECALL =
   "Folded user messages, oldest first (still in the session log, by seq):"
@@ -90,8 +90,8 @@ export interface ManifestOptions {
   /** 不列的工具名；缺省 MANIFEST_DEFAULT_EXCLUDE */
   exclude?: ReadonlySet<string>
   /**
-   * 列出被折叠的**每条**用户消息（seq、用户本人的话的开头、带的媒体），取代只列带媒体的那一节。
-   * 缺省 false；开关同时决定工具说明、规则、回执里关于清单的说法
+   * 列出被折叠的**每条**用户消息（seq、用户本人的话的开头、带的媒体）。false 时只列带媒体的那几条。
+   * 缺省 true（2026-12-23，两族真模型对照见 brain 盘点「维护警示」）；开关同时决定工具说明、规则、回执里关于清单的说法
    */
   userText?: boolean
 }
