@@ -1,0 +1,186 @@
+{
+  "claude/cut": {
+    "status": 400,
+    "body": "{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"Could not process image\",\"details\":{\"error_code\":\"media_processing_failed\",\"paths\":[\"messages.2.content.2\"]}},\"request_id\":\"req_<redacted>\"}"
+  },
+  "claude/cutTail": {
+    "status": 400,
+    "body": "{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"Could not process image\",\"details\":{\"error_code\":\"media_processing_failed\",\"paths\":[\"messages.2.content.2\"]}},\"request_id\":\"req_<redacted>\"}"
+  },
+  "claude/empty": {
+    "status": 400,
+    "body": "{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"messages.2.content.2.image.source.base64: image cannot be empty\"},\"request_id\":\"req_<redacted>\"}"
+  },
+  "claude/mime": {
+    "status": 400,
+    "body": "{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"messages.2.content.2.image.source.base64: The image was specified using the image/jpeg media type, but the image appears to be a image/png image\"},\"request_id\":\"req_<redacted>\"}"
+  },
+  "claude/notB64": {
+    "status": 400,
+    "body": "{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"messages.2.content.2.image.source.base64: invalid base64 data\"},\"request_id\":\"req_<redacted>\"}"
+  },
+  "claude/ok": {
+    "status": 200,
+    "body": "(accepted)"
+  },
+  "claude/okTool": {
+    "status": 200,
+    "body": "(accepted)"
+  },
+  "claude/text": {
+    "status": 400,
+    "body": "{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"Could not process image\",\"details\":{\"error_code\":\"media_processing_failed\",\"paths\":[\"messages.2.content.2\"]}},\"request_id\":\"req_<redacted>\"}"
+  },
+  "claude/textSys": {
+    "status": 400,
+    "body": "{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"Could not process image\",\"details\":{\"error_code\":\"media_processing_failed\",\"paths\":[\"messages.2.content.2\"]}},\"request_id\":\"req_<redacted>\"}"
+  },
+  "claude/textTool": {
+    "status": 400,
+    "body": "{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"Could not process image\",\"details\":{\"error_code\":\"media_processing_failed\",\"paths\":[\"messages.2.content.0.content.1\"]}},\"request_id\":\"req_<redacted>\"}"
+  },
+  "claude/textTwice": {
+    "status": 400,
+    "body": "{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"Could not process image\",\"details\":{\"error_code\":\"media_processing_failed\",\"paths\":[\"messages.2.content.2\",\"messages.2.content.4\"]}},\"request_id\":\"req_<redacted>\"}"
+  },
+  "claude/tiny": {
+    "status": 200,
+    "body": "(accepted)"
+  },
+  "dsAnt/cut": {
+    "status": 400,
+    "body": "{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"messages.2.content.2: You have uploaded an invalid image. The image data is corrupted or truncated and could not be decoded. (request_id: <uuid>)\"}}"
+  },
+  "dsAnt/cutTail": {
+    "status": 400,
+    "body": "{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"messages.2.content.2: You have uploaded an invalid image. The image data is corrupted or truncated and could not be decoded. (request_id: <uuid>)\"}}"
+  },
+  "dsAnt/empty": {
+    "status": 400,
+    "body": "{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"messages.2.content.2: You have uploaded an unsupported image. Please make sure your image is valid and in a supported image format. (request_id: <uuid>)\"}}"
+  },
+  "dsAnt/mime": {
+    "status": 200,
+    "body": "(accepted)"
+  },
+  "dsAnt/notB64": {
+    "status": 400,
+    "body": "{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"messages.2.content.2: base64 decode error (request_id: <uuid>)\"}}"
+  },
+  "dsAnt/ok": {
+    "status": 200,
+    "body": "(accepted)"
+  },
+  "dsAnt/okTool": {
+    "status": 200,
+    "body": "(accepted)"
+  },
+  "dsAnt/text": {
+    "status": 400,
+    "body": "{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"messages.2.content.2: You have uploaded an unsupported image. Please make sure your image is valid and in a supported image format. (request_id: <uuid>)\"}}"
+  },
+  "dsAnt/textSys": {
+    "status": 400,
+    "body": "{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"messages.2.content.2: You have uploaded an unsupported image. Please make sure your image is valid and in a supported image format. (request_id: <uuid>)\"}}"
+  },
+  "dsAnt/textTool": {
+    "status": 400,
+    "body": "{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"messages.2.content.0.content.1: You have uploaded an unsupported image. Please make sure your image is valid and in a supported image format. (request_id: <uuid>)\"}}"
+  },
+  "dsAnt/textTwice": {
+    "status": 400,
+    "body": "{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"messages.2.content.2: You have uploaded an unsupported image. Please make sure your image is valid and in a supported image format. (request_id: <uuid>)\"}}"
+  },
+  "dsAnt/tiny": {
+    "status": 200,
+    "body": "(accepted)"
+  },
+  "dsChat/cut": {
+    "status": 400,
+    "body": "{\"error\":{\"message\":\".messages[2].content[2]: You have uploaded an invalid image. The image data is corrupted or truncated and could not be decoded. (request_id: <uuid>)\",\"type\":\"invalid_request_error\",\"param\":null,\"code\":\"invalid_request_error\"}}"
+  },
+  "dsChat/cutTail": {
+    "status": 400,
+    "body": "{\"error\":{\"message\":\".messages[2].content[2]: You have uploaded an invalid image. The image data is corrupted or truncated and could not be decoded. (request_id: <uuid>)\",\"type\":\"invalid_request_error\",\"param\":null,\"code\":\"invalid_request_error\"}}"
+  },
+  "dsChat/empty": {
+    "status": 400,
+    "body": "{\"error\":{\"message\":\".messages[2].content[2]: You have uploaded an unsupported image. Please make sure your image is valid and in a supported image format. (request_id: <uuid>)\",\"type\":\"invalid_request_error\",\"param\":null,\"code\":\"invalid_request_error\"}}"
+  },
+  "dsChat/mime": {
+    "status": 200,
+    "body": "(accepted)"
+  },
+  "dsChat/notB64": {
+    "status": 400,
+    "body": "{\"error\":{\"message\":\".messages[2].content[2]: Invalid base64 data (request_id: <uuid>)\",\"type\":\"invalid_request_error\",\"param\":null,\"code\":\"invalid_request_error\"}}"
+  },
+  "dsChat/ok": {
+    "status": 200,
+    "body": "(accepted)"
+  },
+  "dsChat/text": {
+    "status": 400,
+    "body": "{\"error\":{\"message\":\".messages[2].content[2]: You have uploaded an unsupported image. Please make sure your image is valid and in a supported image format. (request_id: <uuid>)\",\"type\":\"invalid_request_error\",\"param\":null,\"code\":\"invalid_request_error\"}}"
+  },
+  "dsChat/textLift": {
+    "status": 400,
+    "body": "{\"error\":{\"message\":\".messages[4].content[3]: You have uploaded an unsupported image. Please make sure your image is valid and in a supported image format. (request_id: <uuid>)\",\"type\":\"invalid_request_error\",\"param\":null,\"code\":\"invalid_request_error\"}}"
+  },
+  "dsChat/textSys": {
+    "status": 400,
+    "body": "{\"error\":{\"message\":\".messages[3].content[2]: You have uploaded an unsupported image. Please make sure your image is valid and in a supported image format. (request_id: <uuid>)\",\"type\":\"invalid_request_error\",\"param\":null,\"code\":\"invalid_request_error\"}}"
+  },
+  "dsChat/textTwice": {
+    "status": 400,
+    "body": "{\"error\":{\"message\":\".messages[2].content[2]: You have uploaded an unsupported image. Please make sure your image is valid and in a supported image format. (request_id: <uuid>)\",\"type\":\"invalid_request_error\",\"param\":null,\"code\":\"invalid_request_error\"}}"
+  },
+  "dsChat/tiny": {
+    "status": 200,
+    "body": "(accepted)"
+  },
+  "openai/cut": {
+    "status": 400,
+    "body": "{\n  \"error\": {\n    \"code\": null,\n    \"message\": \"input_image image_url could not parse image: unexpected end of file\",\n    \"param\": null,\n    \"type\": \"invalid_request_error\"\n  }\n}"
+  },
+  "openai/cutTail": {
+    "status": 400,
+    "body": "{\n  \"error\": {\n    \"code\": null,\n    \"message\": \"input_image image_url could not parse image: unexpected end of file\",\n    \"param\": null,\n    \"type\": \"invalid_request_error\"\n  }\n}"
+  },
+  "openai/empty": {
+    "status": 400,
+    "body": "{\n  \"error\": {\n    \"code\": null,\n    \"message\": \"input_image image_url unsupported image format: unknown\",\n    \"param\": null,\n    \"type\": \"invalid_request_error\"\n  }\n}"
+  },
+  "openai/mime": {
+    "status": 200,
+    "body": "(accepted)"
+  },
+  "openai/notB64": {
+    "status": 400,
+    "body": "{\n  \"error\": {\n    \"code\": null,\n    \"message\": \"input_image image_url must be valid base64\",\n    \"param\": null,\n    \"type\": \"invalid_request_error\"\n  }\n}"
+  },
+  "openai/ok": {
+    "status": 200,
+    "body": "(accepted)"
+  },
+  "openai/okTool": {
+    "status": 200,
+    "body": "(accepted)"
+  },
+  "openai/text": {
+    "status": 400,
+    "body": "{\n  \"error\": {\n    \"code\": null,\n    \"message\": \"input_image image_url unsupported image format: unknown\",\n    \"param\": null,\n    \"type\": \"invalid_request_error\"\n  }\n}"
+  },
+  "openai/textTool": {
+    "status": 400,
+    "body": "{\n  \"error\": {\n    \"code\": null,\n    \"message\": \"input_image image_url unsupported image format: unknown\",\n    \"param\": null,\n    \"type\": \"invalid_request_error\"\n  }\n}"
+  },
+  "openai/textTwice": {
+    "status": 400,
+    "body": "{\n  \"error\": {\n    \"code\": null,\n    \"message\": \"input_image image_url unsupported image format: unknown\",\n    \"param\": null,\n    \"type\": \"invalid_request_error\"\n  }\n}"
+  },
+  "openai/tiny": {
+    "status": 200,
+    "body": "(accepted)"
+  }
+}
