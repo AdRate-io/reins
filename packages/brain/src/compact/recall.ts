@@ -13,8 +13,8 @@
  * 取回的内容再次进入上下文，是模型有意识的花费；结果超过外溢上限时由 spill 模块照常处理（recall 不在它的排除名单里）。
  * 已外溢的原件事件里只剩预览，这里不复述预览，而是指向 blob 让模型用 fetch_blob 读全文。
  *
- * 用户消息（2026-11-24，AdRate 建议 17 第一步）：用户贴的截图随旧轮被折叠后原本取不回。清单只列带媒体的用户消息，
- * 但这里接受任何 user_message 的 seq——取回的是原话，拒绝纯文本消息没有意义。取回内容以 tool_result 进上下文，
+ * 用户消息（2026-11-24，AdRate 建议 17 第一步）：用户贴的截图随旧轮被折叠后原本取不回。清单列全部用户消息
+ * 还是只列带媒体的由 `manifest.userText` 定，这里一律接受任何 user_message 的 seq——取回的是原话，拒绝纯文本消息没有意义。取回内容以 tool_result 进上下文，
  * 缺省 untrusted：旧消息重读一遍是"看资料"，不该被当成新指令再执行一次，这正是想要的。
  */
 import {
@@ -28,7 +28,7 @@ import {
 } from "@reinsjs/core"
 import { authorOf } from "../sessions/text.js"
 import { FETCH_BLOB_TOOL_NAME } from "../spill/rules.js"
-import { RECALL_TOOL_DESCRIPTION, RECALL_TOOL_NAME } from "./rules.js"
+import { DEFAULT_MANIFEST_USER_TEXT, RECALL_TOOL_NAME, recallToolDescription } from "./rules.js"
 
 export const RECALL_INPUT_SCHEMA = {
   type: "object",
@@ -139,10 +139,11 @@ export async function recallResult(
   return { content: [{ type: "text", text: header }, ...content], isError: false }
 }
 
-export function recallTool(): Tool {
+/** `userText` 与 `manifest.userText` 同一个值：只影响工具说明里"清单列了什么"，取回的行为不变 */
+export function recallTool(userText = DEFAULT_MANIFEST_USER_TEXT): Tool {
   return {
     name: RECALL_TOOL_NAME,
-    description: RECALL_TOOL_DESCRIPTION,
+    description: recallToolDescription(userText),
     inputSchema: RECALL_INPUT_SCHEMA as unknown as Record<string, unknown>,
     validate: parseRecallArgs,
     risk: "low",

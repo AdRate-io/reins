@@ -13,7 +13,8 @@
  *    说明卡死了（折叠后仍放不下、或模型在反复整理）→ onTurnEnd 返回 pause(budget) 交宿主处理。
  * 6. **到线请整理**（OPT-261030-3 / OPT-261031-1）：过软线（缺省 75%、80% 两级，每段每级一次）→ beforeModel 末尾追加一条
  *    指令类说明（directive，降级层以带标签的 user 文本送达）请模型先整理，照做记 decidedBy=forced；两级都不理就留给第 3 条的机械兜底。见 request.ts。
- * 5. **取回**（E3c）：摘要下面列出被折叠的每条工具结果（seq + 工具 + 入参），`recall({ seq })` 工具逐字取回一条。
+ * 5. **取回**（E3c）：摘要下面列出被折叠的每条工具结果（seq + 工具 + 入参；`manifest.userText` 开时还有每条用户消息），
+ *    `recall({ seq })` 工具逐字取回一条。
  *    整理丢细节是机制的代价（模型按自己的重要性判断留东西），清单与取回让丢掉的东西有路可回，见 recall.ts。
  *
  * 为什么真正的工作在 afterTool 而不在工具的 execute 里：算覆盖范围需要"模型本轮看到的视图"（ctx.events）与
@@ -56,7 +57,13 @@ import {
   renderCompactRequest,
   timelineSoFar,
 } from "./request.js"
-import { COMPACT_TOOL_NAME, compactRules, compactToolDescription, RECALL_TOOL_NAME } from "./rules.js"
+import {
+  COMPACT_TOOL_NAME,
+  compactRules,
+  compactToolDescription,
+  DEFAULT_MANIFEST_USER_TEXT,
+  RECALL_TOOL_NAME,
+} from "./rules.js"
 
 export interface CompactOptions {
   /**
@@ -65,11 +72,12 @@ export interface CompactOptions {
    */
   maxConsecutive?: number
   /**
-   * 规则提示：缺省用内置英文文案；传字符串替换；传 false 则本模块不碰系统提示（宿主自己放，`compactRules({ force, recall, autoTruncates })` 给出与开关一致的缺省文案；自定义的规则不随投影链有没有阈值兜底改写，一致性由宿主保证）。
+   * 规则提示：缺省用内置英文文案；传字符串替换；传 false 则本模块不碰系统提示（宿主自己放，`compactRules({ force, recall, autoTruncates, userText })` 给出与开关一致的缺省文案；自定义的规则不随投影链有没有阈值兜底改写，一致性由宿主保证）。
    */
   rules?: string | false
   /**
-   * 被折叠工具结果清单（E3c）：缺省列在摘要之后、最多 80 条；传 false 不列；传对象调条数与排除名单。
+   * 被折叠工具结果清单（E3c）：缺省列在摘要之后、最多 80 条；传 false 不列；传对象调条数、排除名单，
+   * 以及要不要列出每条被折叠的用户消息（`userText`）。
    * 关掉清单时缺省文案里关于清单的说法就不成立了，宿主应一并换 rules。
    */
   manifest?: false | ManifestOptions
@@ -148,6 +156,11 @@ function receipt(plan: Extract<CompactPlan, { ok: true }>, withRecall: boolean):
       `${plan.media.length} folded user message(s) with images, video or audio are listed under the summary${withRecall ? ` and can be brought back verbatim with ${RECALL_TOOL_NAME}({ seq })` : ""}.`,
     )
   }
+  if (plan.users.length > 0) {
+    parts.push(
+      `${plan.users.length} folded user message(s) are listed under the summary${withRecall ? ` and can be brought back verbatim with ${RECALL_TOOL_NAME}({ seq })` : ""}.`,
+    )
+  }
   if (plan.payload.pinsKept.length > 0)
     parts.push(
       `${plan.payload.pinsKept.length} item(s) carried over verbatim (pinned notes and the latest user message).`,
@@ -167,6 +180,8 @@ export function compact(opts: CompactOptions = {}): Socket {
     throw new RangeError(`compact.maxConsecutive must be an integer >= 1, got ${String(maxConsecutive)}`)
   }
   const withRecall = opts.recall ?? true
+  // 只解析一次：工具说明、规则、清单、recall 说明用同一个值。manifest: false 时没有清单，文案维持只列媒体的旧说法（宿主自己换 rules）
+  const userText = opts.manifest === false ? false : (opts.manifest?.userText ?? DEFAULT_MANIFEST_USER_TEXT)
   const force = opts.force === false ? undefined : (opts.force ?? {})
   const forceAt: readonly number[] =
     typeof force?.at === "number" ? [force.at] : (force?.at ?? DEFAULT_FORCE_AT)
@@ -193,14 +208,14 @@ export function compact(opts: CompactOptions = {}): Socket {
 
   const tool: Tool = {
     name: COMPACT_TOOL_NAME,
-    description: compactToolDescription(withRecall),
+    description: compactToolDescription(withRecall, userText),
     inputSchema: COMPACT_INPUT_SCHEMA as unknown as Record<string, unknown>,
     validate: parseCompactArgs,
     risk: "low",
     execute: () => PLACEHOLDER,
   }
 
-  const ownTools: Tool[] = withRecall ? [tool, recallTool()] : [tool]
+  const ownTools: Tool[] = withRecall ? [tool, recallTool(userText)] : [tool]
   // compact / recall 任一被别家同名工具顶掉，整个模块不注册、钩子停手（shared/own-tools.ts）：
   // 否则到线请求会叫模型调别人的 compact，别人的 compact 成功结果还会被 afterTool 当成整理去折叠历史
   const registers = ownToolsGuard({
@@ -259,7 +274,7 @@ export function compact(opts: CompactOptions = {}): Socket {
           // （回执里的"N 条原样保留"随之准确）。本批事件 seq 都大于视图与旧摘要的覆盖范围，清单的取件与查找不受影响。
           // 只用于这里：下面 decidedBy 仍按 timelineSoFar 判，同批前一次整理不能算进"截至此刻"（BUG-261212-6）
           timeline: mergeEvents(timelineSoFar(ctx), batchEventsOf(ctx)),
-          ...(opts.manifest !== undefined ? { manifest: opts.manifest } : {}),
+          manifest: opts.manifest === false ? false : { ...opts.manifest, userText },
           recall: withRecall,
         })
       } catch (err) {
@@ -314,6 +329,7 @@ export function compact(opts: CompactOptions = {}): Socket {
             force: force !== undefined,
             recall: withRecall,
             autoTruncates: setup.autoTruncates,
+            userText,
           }))
         : undefined
   }
