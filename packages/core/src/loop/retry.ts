@@ -11,6 +11,7 @@
  * - 每次将要重试的失败都记一条 `core.error`（retryable=true、detail.willRetry），模型看不见（运维事件），宿主与 eval 看得见。
  */
 import { LoweringError } from "../lowering/errors.js"
+import type { MediaRejection } from "../lowering/types.js"
 import { isStopReason } from "./stop.js"
 
 export interface RetryOptions {
@@ -32,7 +33,7 @@ export interface RetryOptions {
  */
 export type ModelCallFailure =
   | { kind: "thrown"; error: unknown }
-  | { kind: "outcome"; message: string; retryable?: boolean }
+  | { kind: "outcome"; message: string; retryable?: boolean; rejected?: MediaRejection }
 
 export const DEFAULT_RETRY_MAX_ATTEMPTS = 3
 export const DEFAULT_RETRY_BASE_DELAY_MS = 1000
@@ -123,6 +124,7 @@ interface ErrorShape {
   name?: unknown
   status?: unknown
   headers?: unknown
+  rejected?: unknown
   cause?: unknown
 }
 
@@ -132,6 +134,7 @@ function structuredOf(error: unknown): {
   code?: string
   name?: string
   shouldRetry?: boolean
+  rejected?: MediaRejection
   texts: string[]
 } {
   const layers: ErrorShape[] = []
@@ -149,6 +152,10 @@ function structuredOf(error: unknown): {
       const h = l.headers.get("x-should-retry")
       if (h === "true") out.shouldRetry = true
       else if (h === "false") out.shouldRetry = false
+    }
+    if (out.rejected === undefined) {
+      const rejected = asMediaRejection(l.rejected)
+      if (rejected !== undefined) out.rejected = rejected
     }
     if (typeof l.message === "string") out.texts.push(l.message)
   }
@@ -170,6 +177,30 @@ export function isTransientFailure(failure: ModelCallFailure): boolean {
   if (status !== undefined) return TRANSIENT_STATUS(status)
   if (info.code !== undefined && TRANSIENT_CODES.has(info.code)) return true
   return TRANSIENT_PATTERNS.some((re) => info.texts.some((t) => re.test(t)))
+}
+
+function asMediaRejection(v: unknown): MediaRejection | undefined {
+  return v === "media_limit" || v === "request_too_large" ? v : undefined
+}
+
+/**
+ * 这次失败是不是厂商因媒体或体积拒收（真源索引）；是就由循环移出一部分媒体再试（projection/media-omission.ts）。
+ * 1. 降级层给的 `rejected`：outcome 上，或抛出的错误及其 cause 链上；
+ * 2. 都没有时只认状态码 413 → request_too_large，给没做识别的降级层兜底。
+ * 不在这里认文案：各家措辞归降级层（lowering-fetch `rejection.ts`）。降级层配置错与宿主中止不进判定
+ */
+export function mediaRejectionOf(failure: ModelCallFailure): MediaRejection | undefined {
+  if (failure.kind === "outcome") {
+    return (
+      asMediaRejection(failure.rejected) ??
+      (statusFromMessage(failure.message) === 413 ? "request_too_large" : undefined)
+    )
+  }
+  if (isDefinitelyPermanent(failure.error)) return undefined
+  const info = structuredOf(failure.error)
+  if (info.rejected !== undefined) return info.rejected
+  const status = info.status ?? info.texts.map(statusFromMessage).find((s) => s !== undefined)
+  return status === 413 ? "request_too_large" : undefined
 }
 
 /** 第 attempt 次失败后等多久：base × 2^(attempt−1)，封顶 maxDelay。不加抖动，保证可测、可回放 */

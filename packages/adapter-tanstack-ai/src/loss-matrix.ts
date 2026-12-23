@@ -74,6 +74,7 @@ export const TANSTACK_LOSS_MATRIX: Readonly<Record<string, readonly LossEntry[]>
   "core.tool_started": [OPS],
   "core.tools_bound": [OPS],
   "core.run_ended": [OPS],
+  "core.media_omitted": [OPS],
   "core.error": [OPS],
   "ext.*": [
     dropped(

@@ -181,7 +181,7 @@ Request ──▶ options.principal(request)?            抛 Response → 原样
 
 ## 4 核心设计决策
 
-- **POST 请求体上限由库管，缺省 16 MiB**（2026-11-30，全量开放前加固 H7）— 单实例部署时一个超大 POST 能撑爆整个进程、影响所有会话，不是"人工恢复一杯咖啡"的量级。判据始终是真正读到的字节，`Content-Length` 只用来提前拒（超了不读）；不信它偏小的声明。16 MiB 的依据：图片走 blob 引用时正文很小、内联十来张也够，Anthropic 单请求上限 32MB 之外的本来也送不出去。宿主可传更大或 `Infinity`。`principal` 钩子在它之前、`authorizeSession` 在它之后（读 body 才知道 sessionId）。
+- **POST 请求体上限由库管，缺省 16 MiB**（2026-11-30，全量开放前加固 H7）— 单实例部署时一个超大 POST 能撑爆整个进程、影响所有会话，不是"人工恢复一杯咖啡"的量级。判据始终是真正读到的字节，`Content-Length` 只用来提前拒（超了不读）；不信它偏小的声明。16 MiB 的依据：图片走 blob 引用时正文很小、内联十来张也够；它是保护进程的上限，不按厂商的单请求上限定（Claude 官方现为 128 MB，2026-12-23 查阅）。宿主可传更大或 `Infinity`。`principal` 钩子在它之前、`authorizeSession` 在它之后（读 body 才知道 sessionId）。
 
 - **进行中投递：handler 内存信箱，取出不删、写入才删**（2026-11-06）— 取舍见全景图「核心设计决策 · 服务端」同名条目；盘点只记实现约束：信箱挂模块级 WeakMap 不上 `ActiveRun`（公开形状、宿主自建登记表也构造它），共用 `runs` 的任一开了 `midRunInput` 的 handler 都能投递（AdRate 建议 7：按请求新建 handler 的宿主靠这个），表别挪回 handler 闭包；`deliver` 不能有 await。2026-12-07 起信箱每个名额一个（`mailboxFor` 按需建，submit 也要用），所以 `deliver` 必须显式判 `acceptsHttp`，不能再靠"没开 midRunInput 的 run 没有信箱"挡；HTTP 投递与 submit 的认领键空间不相交（submit 禁用 `USER_DELIVERY_SOURCE`），16 条上限只数 HTTP。
 

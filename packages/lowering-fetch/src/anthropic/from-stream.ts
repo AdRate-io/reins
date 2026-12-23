@@ -24,6 +24,7 @@ import {
   unwrapToolArguments,
 } from "@reinsjs/core"
 import type { ModelOrigin } from "../ir.js"
+import { withRejection } from "../rejection.js"
 import { anthropicErrorRetryable, failedOutcome, withRetryable } from "../retryable.js"
 import type { SseMessage } from "../sse.js"
 import { costOf, type ModelCost } from "../usage.js"
@@ -316,7 +317,7 @@ function outcomeOf(a: AnthropicAssembly, input: AnthropicStreamInput): LoweringO
   if (a.error) {
     out.stopReason = "error"
     out.errorMessage = `${a.error.type}: ${a.error.message}`
-    return withRetryable(out, anthropicErrorRetryable(a.error.type))
+    return withRetryable(withRejection(out), anthropicErrorRetryable(a.error.type))
   }
   switch (a.stopReason) {
     case "max_tokens":

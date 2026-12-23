@@ -51,6 +51,7 @@ describe("compactionTiming：整理落在 run 的哪里", () => {
         autoFoldAt: "85%",
         unfoldedTurns: { level: 0, label: "≤5" },
         compactions: 0,
+        mediaOmitted: false,
         sessionTokens: { level: 0, label: "<10k" },
         spilledResults: { level: 0, label: "0" },
       }) satisfies PerceptionReading

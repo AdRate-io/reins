@@ -321,6 +321,24 @@ describe("readPerception：读数来源与口径", () => {
     expect(r.budgetRemaining).toEqual({ level: 0, label: "<5%", tightest: "toolCalls" })
     expect(renderPerception(r)).toContain("Run budget remaining: <5% (tightest: toolCalls)")
   })
+
+  it('有媒体被拒后移出："全都逐字在上文"补一句例外；没有时文字逐字不变', () => {
+    const omitted = ev(
+      "core.media_omitted",
+      { reason: "media_limit", stage: "all", parts: [{ seq: 1, indexes: [0] }] },
+      "system",
+    )
+    const before = readPerception(fakeCtx({ timeline: [] }), thresholds)
+    expect(before.mediaOmitted).toBe(false)
+    expect(renderPerception(before)).toContain(
+      "- Compactions so far: 0 (nothing has been folded; everything above is verbatim)",
+    )
+    const after = readPerception(fakeCtx({ timeline: [omitted] }), thresholds)
+    expect(after.mediaOmitted).toBe(true)
+    const except = ', except media replaced by an "omitted" placeholder)'
+    expect(renderPerception(after)).toContain(`everything above is verbatim${except}`)
+    expect(renderPerception({ ...after, compactions: 1 })).toContain(`still shown above is verbatim${except}`)
+  })
 })
 
 describe("perception：投影链没有阈值兜底时不承诺机械裁剪（OPT-261105-1）", () => {

@@ -289,6 +289,7 @@ export function toModelMessages(events: readonly Event[], opts: ToModelMessagesO
       case "core.tool_started":
       case "core.tools_bound":
       case "core.run_ended":
+      case "core.media_omitted":
       case "core.error":
         land(e, "dropped", "none", "operational event, not sent (the default projection already filters it)")
         break

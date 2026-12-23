@@ -14,11 +14,13 @@ import type { PerceptionReading } from "./reading.js"
 /**
  * 说清"折叠"到底拿走了什么。E3 实测（DeepSeek v4 flash）：只写"compactions so far: 1"时，模型会把仍在视野里的早期工具结果
  * 当成"已被折叠"，被问到时拒答"不编造"—— 其实那条结果就在上文。这句话只随整理次数变，不引入每轮变化的数字，不扰动缓存。
+ * 媒体被厂商拒收后移出过（`mediaOmitted`）时"全都逐字在上文"不成立，补一句例外；没移出过时文字逐字不变。
  */
-function foldedNote(compactions: number): string {
+function foldedNote(compactions: number, mediaOmitted: boolean): string {
+  const except = mediaOmitted ? ', except media replaced by an "omitted" placeholder' : ""
   return compactions === 0
-    ? "(nothing has been folded; everything above is verbatim)"
-    : "(only the ranges those summaries replaced are gone; every tool result still shown above is verbatim)"
+    ? `(nothing has been folded; everything above is verbatim${except})`
+    : `(only the ranges those summaries replaced are gone; every tool result still shown above is verbatim${except})`
 }
 
 export function renderPerception(r: PerceptionReading): string {
@@ -28,7 +30,7 @@ export function renderPerception(r: PerceptionReading): string {
     r.autoFoldAt !== undefined
       ? `- Context window used: ${r.contextUsage.label} (the harness cuts the oldest turns mechanically at ${r.autoFoldAt})`
       : `- Context window used: ${r.contextUsage.label}`,
-    `- Compactions so far: ${r.compactions} ${foldedNote(r.compactions)}`,
+    `- Compactions so far: ${r.compactions} ${foldedNote(r.compactions, r.mediaOmitted)}`,
   ]
   if (r.budgetRemaining) {
     lines.push(`- Run budget remaining: ${r.budgetRemaining.label} (tightest: ${r.budgetRemaining.tightest})`)

@@ -12,6 +12,7 @@ import { createCoreRegistry, type EventSchemaRegistry } from "../events/registry
 import { estimateBudgetOf, estimateTotal, roughTokenEstimate } from "./estimate.js"
 import { type VisibilityFilterOptions, visibilityFilter } from "./filter.js"
 import { type FoldOptions, foldCompactions } from "./fold.js"
+import { omissionAwareEstimate, omittedMediaOf } from "./media-omission.js"
 import { reinjectPins } from "./pins.js"
 import { type BudgetTruncateOptions, budgetTruncate } from "./truncate.js"
 import type {
@@ -128,7 +129,8 @@ export function project(opts: ProjectOptions): ProjectionResult {
     throw new RangeError(`budget.overheadTokens must be a non-negative finite number, got ${overheadTokens}`)
   }
   const budget = { contextLimit: opts.budget.contextLimit, reserveTokens, overheadTokens }
-  const estimate = opts.estimate ?? roughTokenEstimate
+  // 被拒后移出的媒体送出时是占位，按占位估；视图本身不换（见 media-omission.ts）
+  const estimate = omissionAwareEstimate(omittedMediaOf(timeline), opts.estimate ?? roughTokenEstimate)
   const registry = opts.registry ?? coreRegistry()
   const now = opts.now ?? Date.now()
   const newId = opts.newId ?? uuidv7

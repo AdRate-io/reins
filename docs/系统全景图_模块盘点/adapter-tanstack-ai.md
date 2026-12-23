@@ -153,6 +153,7 @@ options: { sessionId, log, blobs?, memory?, sockets?, principal?,
 | 续跑校验：runLoop / server vs TanStack 适配器 | 前两者调同一个 `validateResume`（D4 收窄）；TanStack 路径本来就不做续跑校验，只为 `tools_bound` 算 configHash，写的 `run_paused` 也不带 `state` |
 | 会话运行状态：runLoop vs TanStack 适配器 | runLoop 的 `tools_bound` 带 `marksEnd`、`run_paused` 带 `awaiting` / `stopped`；TanStack 都不带（InterruptReplaySignal 等出口不调终结钩子，承诺不了收尾），只剩 tools_bound 时判 unknown 而不是 interrupted；`note` 也只有 Socket 暂停那条带，TanStack 自己写的审批 / 客户端工具 / 中止暂停不带 |
 | 图片引用：runLoop vs TanStack 适配器 | runLoop 写入前校验归属、`toRequest` 前把视野内的引用换回内联；TanStack 不校验也不换回，引用落 `[image unavailable]` 记 lossy，工具结果落日志前引用一律换成占位文本（不校验的路径绝不能写出引用，否则会被 `mediaRefsOf` 当成"本会话已引用"放行） |
+| 媒体被拒后缩减：runLoop vs TanStack 适配器 | runLoop 移出一部分媒体再问并写 `core.media_omitted`；TanStack 的模型调用由引擎发起，适配器只读这份记录（`omitMedia` 后再 `toModelMessages`，估算同样包一层），不重试也不写——只走本路径的会话被拒后仍会卡住，宿主须在图片入库前缩小 |
 | 会话内 toolCallId 去重：runLoop vs TanStack 适配器 | runLoop 落 tool_call 前把撞 id / 空 id 改写成 `reins_…`；TanStack 的 tool_call 由引擎产出、调用与结果按引擎的 id 配对，适配器不改写（改了引擎配不上） |
 | 引擎不认识的工具：runLoop vs TanStack 适配器 | runLoop 查本轮工具表，名字不在表里才落 Unknown tool；TanStack 按 `knownTool`（上次交给引擎的表、宿主工具、包装的 reins 工具、本轮工具表）判，排在后面的宿主中间件另加的工具失败时也落 Unknown tool（真实错误被吞，安全方向） |
 | 改参批准被拒的结果信任：本 run 内 vs 崩溃后续跑 | 本 run 内按 `editRefused` 认出是 reins 生成的拒绝，落 system；续跑时该状态已丢，同一条结论按审批人拒绝落 principal——工具结果位置两档都不加框，长相相同 |

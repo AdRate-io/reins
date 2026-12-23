@@ -32,6 +32,8 @@ export interface PerceptionReading {
   unfoldedTurns: Tier
   /** 本会话至今的整理次数（模型自决 + 阈值兜底）。只在整理时变，而整理本身已经改了前缀 */
   compactions: number
+  /** 时间线里有没有 `core.media_omitted`：厂商拒收后有媒体被换成占位，"上文逐字都在"要加例外 */
+  mediaOmitted: boolean
   /** 本会话累计消耗 token（输入 + 缓存读写 + 输出，按 budget_usage 事件累加）档位 */
   sessionTokens: Tier
   /** 可见的外溢工具结果条数档位；level 0 即没有 */
@@ -137,6 +139,7 @@ export function readPerception(
     ...(budget.autoTruncates ? { autoFoldAt: percent(budget.targetTokens / budget.contextLimit) } : {}),
     unfoldedTurns: countTier(countModelTurns(ctx.events), thresholds.turns),
     compactions: soFar.filter((e) => e.type === "core.compaction").length,
+    mediaOmitted: soFar.some((e) => e.type === "core.media_omitted"),
     sessionTokens: rangeTier(sumSessionTokens(soFar), thresholds.tokens, compactNumber),
     spilledResults: spilledTier,
   }

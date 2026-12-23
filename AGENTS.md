@@ -249,7 +249,7 @@ pnpm changeset    # 改公开行为就加一条；发布前 pnpm changeset versi
 | 用户消息时间 vs 批准说明 | 前者呈现层按事件自身 `at` 现译；后者循环执行时落盘——牵涉两条事件与执行时判定 |
 | system 信任：用户位置 vs 工具结果 | 前者进 `<system_note>`，后者不加框 |
 | `recall` vs `session_recall` | 前者只读本会话、恒可读；后者跨会话、先问 `canRead`、直读 BlobStore——别合并；`session_search` 命中一律指向 `session_recall` |
-| runLoop vs TanStack 适配器（14 对：defer、`ctx.batch`、`ToolBatch.events`、入参二次编码、停止、审批可信度、批准说明、工具表、parentId、续跑校验、运行状态、图片引用、toolCallId、fork） | TanStack 路径受引擎形状约束，多处弱于 runLoop 且刻意不绕；逐对见 adapter-tanstack-ai 盘点「维护警示」，改适配器前必读 |
+| runLoop vs TanStack 适配器（15 对：defer、`ctx.batch`、`ToolBatch.events`、入参二次编码、停止、审批可信度、批准说明、工具表、parentId、续跑校验、运行状态、图片引用、媒体被拒后缩减、toolCallId、fork） | TanStack 路径受引擎形状约束，多处弱于 runLoop 且刻意不绕；逐对见 adapter-tanstack-ai 盘点「维护警示」，改适配器前必读 |
 
 ### fail-open 例外登记表
 
@@ -287,6 +287,7 @@ pnpm changeset    # 改公开行为就加一条；发布前 pnpm changeset versi
 - **模型给的 toolCallId 撞了或为空会被改写成 `reins_…`**，宿主回填客户端工具结果必须用日志里的 id。
 - **阈值兜底比"估算 + 固定开销（`contextOverheadOf`）"**，`budget_usage.contextEstimate` 必须是注入后送出视图的估算；告诉模型的阈值要用例锁住"报过线 ⟺ 真的动作"（踩坑 40）。
 - **瞬断重试先看本次尝试落了几条模型输出（落了半截不重试），再看降级层给的 `retryable`，没给才按状态码定**，文案只兜底。
+- **媒体被厂商拒收时先移出一部分再问（至多两次，不占重试次数），写 `core.media_omitted`**；`ctx.events` 仍是原图，占位只在交给降级层之前换上，估算送出视图要包 `omissionAwareEstimate`（踩坑 69）。
 - **`pullInput` 只在调模型前拉**，补跑轮、回填收尾轮、触顶、收尾时不拉；宿主须 await 完认领再迭代（否则重复写），run 结束后仍要再查一次队列；拉到后 `timeline` 整体重绑，别用旧引用。
 - **续跑补齐 pending、回填补齐最后结果之后还会调一次 `onTurnEnd`**，handoff 意图从日志重建。
 - **Socket 钩子抛错不冒出生成器**（beforeTool 按 block、afterTool 换文案、其余经 `fail()`）；Socket 暂停的 `code` 只是标注，写错也不改变结局。

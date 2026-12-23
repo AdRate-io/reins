@@ -20,6 +20,8 @@
  * - 图片引用形态（2026-11-24）：`visible` 里的图片是引用、字节在 BlobStore。模型当时看到的是"日志 + 不可变 blob"，
  *   要把某轮交给降级层重算请求（`toRequest`），调用方先用**录制时同一个 BlobStore** 过一遍 `hydrateImageRefs`，
  *   与 runLoop 同一步；blob 已被清理的图落 unavailable 占位，与当时不同（examples/minimal/replay.ts 是写法样例）。
+ * - 被拒后移出的媒体（2026-12-23）：`visible` 里仍是原图，模型当时看到的是占位。重算请求前先过
+ *   `omitMedia(turn.visible, omittedMediaOf(timeline 里 seq ≤ requestAtSeq 的部分))`，再换回引用。
  */
 import type { Event } from "../events/base.js"
 import type { BudgetUsagePayload, CoreEventOf } from "../events/core.js"

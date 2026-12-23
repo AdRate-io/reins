@@ -245,6 +245,10 @@ function variants(api: string, model: { provider: string; id: string }): Variant
     },
     { label: "tools_bound", events: [user(), mk("core.tools_bound", { toolNames: ["f"], configHash: "h" })] },
     { label: "tool_started", events: [user(), mk("core.tool_started", { toolCallId: "c" })] },
+    {
+      label: "media_omitted",
+      events: [user(), mk("core.media_omitted", { reason: "media_limit", stage: "all", parts: [] })],
+    },
     { label: "run_ended", events: [user(), mk("core.run_ended", { status: "done" })] },
     {
       label: "error",

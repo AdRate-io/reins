@@ -53,6 +53,7 @@ const SAMPLES: { [T in CoreEventType]: CoreEventPayloads[T] } = {
   "core.tools_bound": { toolNames: ["add", "compact"], configHash: "abc" },
   "core.tool_started": { toolCallId: "c1" },
   "core.run_ended": { status: "done" },
+  "core.media_omitted": { reason: "media_limit", stage: "oldest", parts: [{ seq: 1, indexes: [0] }] },
   "core.error": { category: "provider", message: "超时", retryable: true },
 }
 

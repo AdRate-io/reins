@@ -35,6 +35,13 @@ import { createCoreRegistry, draftShellProblem, type EventSchemaRegistry } from 
 import { type LoweringOutcome, type LoweringStreamContext, lossesOf } from "../lowering/types.js"
 import { estimateTotal, roughTokenEstimate } from "../projection/estimate.js"
 import { isModelInvisibleByDefault } from "../projection/filter.js"
+import {
+  acceptedMediaOf,
+  omissionAwareEstimate,
+  omitMedia,
+  omittedMediaOf,
+  planOmission,
+} from "../projection/media-omission.js"
 import { project, resolveReserveTokens } from "../projection/project.js"
 import { isModelOutput } from "../replay/replay.js"
 import { readTimeline } from "../store/read-timeline.js"
@@ -52,7 +59,7 @@ import {
 } from "./media-refs.js"
 import { MAX_TURNS_PAUSE_CODE, pauseDetailOf, resolveSocketPause } from "./pause-code.js"
 import { raceAbort } from "./race-abort.js"
-import { type ModelCallFailure, resolveRetry } from "./retry.js"
+import { type ModelCallFailure, mediaRejectionOf, resolveRetry } from "./retry.js"
 import { awaitingOf } from "./run-status.js"
 import {
   assertDecisionsAwaitApproval,
@@ -968,7 +975,11 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
     // 进 budget_usage.contextEstimate 的估算取真正送出的视图（补丁改过、注入追加后），不是投影那一刻的：
     // contextOverheadOf 拿"真实 − 它"当固定开销，本轮注入的说明 / 快照若漏算，就被当成开销、下一轮再随时间线估一遍，
     // 感知、到线请求与阈值兜底一起高估（全库审查 2026-11-25 #20）。ctx.budget.used 仍是投影估算（beforeModel 时的读数）
-    const sentEstimate = estimateTotal(visible, cfg.projection?.estimate ?? roughTokenEstimate)
+    // 被拒后移出的媒体送出时是占位，按占位估（与 project() 同一包装）；本轮里又缩减了就重算，见下面的重试循环
+    let omitted = omittedMediaOf(timeline)
+    const estimateSent = () =>
+      estimateTotal(visible, omissionAwareEstimate(omitted, cfg.projection?.estimate ?? roughTokenEstimate))
+    let sentEstimate = estimateSent()
 
     // 钩子期间被中止（beforeModel 读库、等快照时用户停止）：问模型是副作用动作，之前再查一次（OPT-261208-1）。
     // 官方降级层把 signal 交给 fetch、已中止即抛，本来也不会发出；自写降级层不看 signal 时会照问一次、把这轮答完。
@@ -992,6 +1003,10 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
      * 成功一次后瞬断重试复用同一份；存储故障（非 not_found）在 try 里抛出，走模型调用失败与重试判定
      */
     let hydrated: Event[] | undefined
+    /** 本次模型调用里写下的缩减记录：`timeline` 是轮初快照，看不到它们，算 `omitted` 时要拼上 */
+    const omissions: Event[] = []
+    /** 本次模型调用累计移出的媒体数，只进错误的 detail */
+    let mediaOmitted = 0
     /** 本会话已用过的 toolCallId：模型新给的调用 id 与它们撞了（或为空）就改写，见 withUniqueToolCallId */
     const usedCallIds = toolCallIdsOf(timeline)
     /**
@@ -1020,7 +1035,11 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
        */
       let attemptOutput = 0
       try {
-        hydrated ??= await hydrateImageRefs(visible, { blobs: cfg.blobs, cache: imageCache })
+        // 先换占位再换回引用：已移出的图不读 BlobStore。两步都不回写 ctx.events
+        hydrated ??= await hydrateImageRefs(omitMedia(visible, omitted), {
+          blobs: cfg.blobs,
+          cache: imageCache,
+        })
         const request = lowering.toRequest({
           events: hydrated,
           tools: tools.map((t) => deferredToolSpecOf(t, deferredTools.has(t.name))),
@@ -1083,13 +1102,12 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
             kind: "outcome",
             message: outcome.errorMessage ?? "model response failed",
             ...(outcome.retryable !== undefined ? { retryable: outcome.retryable } : {}),
+            ...(outcome.rejected !== undefined ? { rejected: outcome.rejected } : {}),
           }
       }
       ctx.budget.wallMs = now() - startedAt
       if (!failure) break
 
-      const transient = retry.isTransient(failure)
-      const canRetry = transient && attemptOutput === 0 && attempt < retry.maxAttempts && !cfg.signal?.aborted
       const base =
         failure.kind === "thrown"
           ? {
@@ -1105,6 +1123,54 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
               message: failure.message,
               detail: { usage: outcome?.usage } as Record<string, unknown>,
             }
+
+      // ---- 媒体被厂商拒收：移出一部分再问（两级，见 planOmission）----
+      // 请求没到模型那里，模型没有自决的机会；不缩减，之后每个 run 都带着同一批图被拒，会话就此卡死。所以不设开关。
+      // 判在瞬断之前：中转站会把上游的 400 包成 5xx，按瞬断重试只会原样再被拒。
+      const rejection = attemptOutput === 0 && !cfg.signal?.aborted ? mediaRejectionOf(failure) : undefined
+      const omission =
+        rejection !== undefined ? planOmission(visible, omitted, acceptedMediaOf(capabilities)) : undefined
+      if (rejection !== undefined && omission !== undefined) {
+        // 错误与缩减记录同一次 append，且在重试之前：重试成功时它必须先于模型输出存在，进程死在重试前也不会让下一个 run 再被拒一次
+        const written = await append([
+          {
+            type: "core.error",
+            actor: "system",
+            payload: {
+              ...base,
+              retryable: true,
+              detail: { ...base.detail, attempts: attempt, willRetry: true, mediaOmitted: omission.count },
+            },
+          },
+          {
+            type: "core.media_omitted",
+            actor: "system",
+            payload: { reason: rejection, stage: omission.stage, parts: omission.parts },
+          },
+        ])
+        yield* written
+        omissions.push(...written)
+        mediaOmitted += omission.count
+        omitted = omittedMediaOf([...timeline, ...omissions])
+        // 送出的内容变了，估算必须重算：它进 budget_usage.contextEstimate，不重算下一轮的固定开销校准会偏
+        sentEstimate = estimateSent()
+        hydrated = undefined
+        outcome = undefined
+        // 写库的 await 期间可能到达中止，再次请求是副作用动作，之前再查一次
+        if (cfg.signal?.aborted) {
+          const { events, result } = await pause("host", [
+            { kind: "host", note: "host aborted before retrying the model request" },
+          ])
+          yield* events
+          return result
+        }
+        // 不退避、不消耗重试次数（循环头会加 1）；之前的瞬断次数保留
+        attempt--
+        continue
+      }
+
+      const transient = retry.isTransient(failure)
+      const canRetry = transient && attemptOutput === 0 && attempt < retry.maxAttempts && !cfg.signal?.aborted
       // 宿主中止导致的失败（连接阶段被掐：fetch 抛出的是 signal.reason，不一定是 AbortError）是暂停不是错误
       if (!canRetry && cfg.signal?.aborted) {
         // 抛错前已落日志的调用来自一次没说完的响应，与下面 aborted 出口同样收尾后再暂停。
@@ -1138,6 +1204,7 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
               ...base.detail,
               attempts: attempt,
               ...(attemptOutput > 0 ? { partialOutput: attemptOutput } : {}),
+              ...(mediaOmitted > 0 ? { mediaOmitted } : {}),
             },
           },
           dropped,

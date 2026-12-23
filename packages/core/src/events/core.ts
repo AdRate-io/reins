@@ -9,6 +9,7 @@
  */
 import type { StopBy } from "../loop/stop.js"
 import type { PauseReason, SerializedRunState } from "../loop/types.js"
+import type { MediaRejection } from "../lowering/types.js"
 import type { ContentPart, Event } from "./base.js"
 
 // ---- 对话内容 ----
@@ -298,6 +299,19 @@ export interface ToolsBoundPayload {
   marksEnd?: true
 }
 
+/**
+ * 厂商拒收后，框架把这些媒体移出模型视图（2026-12-23）。模型不可见；效果由 `omitMedia` 体现：交给降级层前原位换成占位，
+ * 原件仍在日志里。累积生效：按时间线里全部 media_omitted 的并集算。
+ * 按片段记、不按"某 seq 之前全部"记：一条消息可能带很多张图，后来 recall 取回的图也不该受旧记录影响
+ */
+export interface MediaOmittedPayload {
+  reason: MediaRejection
+  /** oldest：移出较旧的、留最近几个；all：全部移出 */
+  stage: "oldest" | "all"
+  /** 本次新移出的片段：事件 seq + 它在 payload.content 里的下标 */
+  parts: { seq: number; indexes: number[] }[]
+}
+
 export interface ErrorPayload {
   /** 粗分类：provider / tool / budget / internal 等，字符串开放给宿主扩展 */
   category: string
@@ -327,6 +341,7 @@ export interface CoreEventPayloads {
   "core.run_resumed": RunResumedPayload
   "core.tools_bound": ToolsBoundPayload
   "core.run_ended": RunEndedPayload
+  "core.media_omitted": MediaOmittedPayload
   "core.error": ErrorPayload
 }
 

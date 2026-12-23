@@ -148,6 +148,29 @@ Content parts are `text`, `image`, `video`, `audio` and `tool_reference`. A `vid
 - **Estimates follow duration.** Video is estimated at 100 tokens per second and audio at 32 (measured: about 91 and 25 on a relay Gemini). Without `durationSec` the estimate falls back to the byte size at a deliberately low bitrate (1 Mbps / 64 kbps) with a 30-second floor — erring high, because bitrates differ by about 60× and underestimating leads to overflow. Give `durationSec` whenever you know it, and never `0` — a part with `durationSec: 0` (or a mime type outside `video/` / `audio/`) is malformed, and a tool result containing one is turned into JSON text as a whole, base64 included. For other rates, wrap `roughTokenEstimate` in your own `TokenEstimator`.
 - **They stay in the log.** Media `data` is stored in the event like an image (append-only, never spilled) and is re-sent on every turn while it is in view. Cap the size and length of clips on your side. With `@reinsjs/brain`'s `compact`, the model can fold what it has seen and bring it back with `recall({ seq })`: from a tool result, or from a user message (a summary lists folded user messages that carried media by `seq`).
 
+### When the provider rejects the media
+
+Providers cap the number of images, their dimensions and the request size, and answer 400 or 413 beyond that. Because the log only grows, the next run would send the same images and be rejected again: without help the session is stuck, and the model never gets a turn in which to `compact`.
+
+**Shrink images before they enter the session** — longest side at most 3000 px, compressed (JPEG or WebP). reins has no image dependency, so only the host can do this. The limits, from the providers' documentation (read 2026-12-23) and our own probes:
+
+| | Images per request | Longest side | Longest side with many images | One image | Request body |
+| --- | --- | --- | --- | --- | --- |
+| Claude API | 100 (200k-token window), otherwise 600 | 8000 px | 3000 px above 20 images | 10 MB (base64) | 128 MB |
+| DeepSeek | 600 | 8192 px | 4096 px from 15 images (Chat endpoint) | 32 MiB | 48 MiB documented; 98 MiB was still accepted |
+| OpenAI | 1500 | — | — | 30,000 patches documented; not reproduced | 512 MB |
+
+Other platforms and relays often allow less.
+
+**The loop is the safety net.** When the lowering reports such a rejection (`rejected` on the `LoweringOutcome` or on the thrown error; a plain status 413 also counts) and no output has landed, the loop takes media out of the model's view and asks again:
+
+1. more than `MEDIA_KEEP_ON_REJECTION` (10) media parts in view: the older ones go, the latest 10 stay;
+2. still rejected, or 10 or fewer to begin with: all of them go.
+
+That is at most two extra requests per model call; they do not count against `retry.maxAttempts`. Each step appends a `core.error` (`detail.willRetry`, `detail.mediaOmitted`) together with a model-invisible `core.media_omitted` event, so later turns, later runs and forks start from the reduced view instead of being rejected first. The model sees a placeholder naming the `seq` in place of each part; the originals stay in the log, a UI still shows them, and `recall({ seq })` brings them back. If the request still fails, the run ends with `error` and `detail.mediaOmitted` says how many parts were taken out. A rejection nobody recognizes behaves as any other 400.
+
+Not covered: a corrupt image, and a server that drops the connection on an oversized body without answering. To rebuild a past request yourself, apply `omitMedia(turn.visible, omittedMediaOf(eventsUpToThatRequest))` before `hydrateImageRefs`.
+
 ### Images by reference
 
 An image can also be a reference: `{ type: "image", mime, blobId }`. The bytes live in the `BlobStore` (`LoopConfig.blobs`) and the log keeps only the id, so a session with many screenshots stays small and a picture is stored once. `put` the **raw bytes** (not a base64 string) under the session's id, then send the reference — `put` does not require the session to exist yet.
@@ -211,6 +234,7 @@ searchSnippetOf(text, query)                       // "…60 characters around t
 - **Append-only.** Compaction, spill and handoff are all expressed as appended events. Forking a session copies a prefix verbatim (ids and `seq` kept), so references such as `recall({ seq })` survive.
 - **Fail-closed reads.** An event type the registry does not know, or a version it cannot upgrade, is rejected before anything is written.
 - **Bounded retry only on zero output.** A transient failure (network, 5xx, 429 — decided by the lowering's `retryable` when it gives one, otherwise from the status code first, keywords only as a fallback) is retried — up to 3 attempts in total by default, i.e. 2 retries (`retry.maxAttempts`) — but never after a partial response has been appended: the log must not contain two half answers.
+- **Rollback caveat (0.24).** Sessions that contain a `core.media_omitted` event (written only after a provider rejected a request because of its media) cannot be read by `@reinsjs/core` 0.23 or earlier. Upgrade every instance together and do not roll back.
 - **Rollback caveat (0.10).** Sessions that contain a `core.tool_started` event cannot be read by `@reinsjs/core` 0.9 or earlier (unknown event types are rejected).
 - **Every run is bracketed (0.14).** `runLoop` starts each run with a model-invisible `core.tools_bound` (`marksEnd: true`) and ends it with exactly one end marker: `core.run_paused` for a pause (now with `awaiting` — the calls waiting on an approval or a client tool — and `stopped` for a user stop), or `core.run_ended` with `status: "done" | "handoff" | "error"`. A `core.error` the loop retries past, or one from a throwing `pullInput`, gets no `run_ended`. `runStatusOf({ held, lastMarker })` turns a lease flag and `lastRunMarker(timeline)` into running / paused / done / handoff / error / interrupted / idle / unknown; `@reinsjs/store-pg` has `pgRunStates` for a whole session list in one statement. Sessions containing `core.run_ended` cannot be read by 0.13 or earlier: upgrade every instance together and do not roll back.
 - **Pause codes (0.15).** A socket's `pause` may carry a `code` — your own short identifier such as `acme.credits_exhausted` — next to `reason` and `note`. It is written into `core.run_paused` together with the note and comes back as `RunStatus.paused.code`, so another request or process can tell why the run paused without guessing. reins never branches on it and it is not part of the resume state. Format: `PAUSE_CODE_RE` (lowercase letters, digits, `_ . : -`, starting with a letter or digit, at most 64 characters); a code that does not match is dropped — the run still pauses, and a model-invisible `core.error` (category `input`, `detail.phase: "onTurnEnd"`, no `run_ended` after it) is logged just before the `core.run_paused`. The same happens when `reason` is anything but `"budget"` or `"host"`: the run pauses with `host`. Put your own reasons in `code`. The `reins.` prefix is used by built-in sources: `reins.max_turns` (the loop's `maxTurns` limit), `reins.budget` and `reins.compact_stalled` (from `@reinsjs/brain`). Aborts and user stops carry no code.

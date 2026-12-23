@@ -49,6 +49,7 @@ export const AGUI_MAPPING: Record<CoreEventType | "ext.*", readonly AguiEventTyp
   "core.tools_bound": ["CUSTOM"],
   "core.tool_started": ["CUSTOM"],
   "core.run_ended": ["CUSTOM"],
+  "core.media_omitted": ["CUSTOM"],
   "core.error": ["CUSTOM"],
   "ext.*": ["CUSTOM"],
 }

@@ -55,6 +55,12 @@ export const NOT_SENT: Readonly<Record<string, readonly LandingSpec[]>> = {
   "core.run_ended": [
     dropped("none", "marks how a run ended, for hosts tracking session status; the model never sees it"),
   ],
+  "core.media_omitted": [
+    dropped(
+      "none",
+      "records which media the loop took out after the provider rejected a request; the model sees a placeholder in their place",
+    ),
+  ],
   "core.error": [
     dropped(
       "none",

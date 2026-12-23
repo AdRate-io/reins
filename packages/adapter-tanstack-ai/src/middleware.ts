@@ -59,6 +59,9 @@ import {
   type MemoryStore,
   type ModelRef,
   normalizeTrust,
+  omissionAwareEstimate,
+  omitMedia,
+  omittedMediaOf,
   outcomeUnknownText,
   type Principal,
   type ProjectionStrategy,
@@ -833,11 +836,17 @@ export function reinsMiddleware(options: ReinsMiddlewareOptions): ReinsChatMiddl
     tctx.events = visible
     tctx.tools = tools
     // 与 runLoop 同口径：contextEstimate 取真正送出的视图，注入的说明 / 快照不被当成固定开销重复计（全库审查 2026-11-25 #20）
-    turn.estimate = estimateTotal(visible, options.projection?.estimate ?? roughTokenEstimate)
+    // 会话经 runLoop 跑过、被拒后移出过媒体的，这里同样换成占位（同一份日志两条路径看到一致）；
+    // 本路径只读这份记录，不做"被拒后缩减重试"——模型调用由引擎发起
+    const omitted = omittedMediaOf(timeline)
+    turn.estimate = estimateTotal(
+      visible,
+      omissionAwareEstimate(omitted, options.projection?.estimate ?? roughTokenEstimate),
+    )
     s.turn = turn
     s.assembler.reset()
 
-    const { messages, landings } = toModelMessages(visible, {
+    const { messages, landings } = toModelMessages(omitMedia(visible, omitted), {
       model: s.model,
       ...(options.trustMarkers !== undefined ? { trustMarkers: options.trustMarkers } : {}),
       ...(options.messageTimes !== undefined ? { messageTimes: options.messageTimes } : {}),

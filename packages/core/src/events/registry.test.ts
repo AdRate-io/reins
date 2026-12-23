@@ -37,7 +37,7 @@ describe("EventSchemaRegistry.read — 正常路径", () => {
   })
 
   it("全部 core.* 都已登记；user_message / tool_result 为 v3（v2 图片引用、v3 片段信任），其余 v1", () => {
-    expect(CORE_SCHEMAS).toHaveLength(18)
+    expect(CORE_SCHEMAS).toHaveLength(19)
     const v3 = new Set(["core.user_message", "core.tool_result"])
     for (const s of CORE_SCHEMAS) {
       expect(registry.has(s.type)).toBe(true)

@@ -687,6 +687,29 @@ describe("compact × recall：被折叠的工具结果有路可回（E3c）", ()
     ).toBe(true)
   })
 
+  it("被拒后移出的图：整理后的清单仍列着它；recall 取回整条内容，取回的图不受旧记录影响、照常发出", async () => {
+    const log = new InMemoryEventLog()
+    const lowering = new ScriptedLowering([
+      { drafts: [], outcome: { stopReason: "error", errorMessage: "x", rejected: "media_limit" } },
+      { drafts: [say("done")] },
+      { drafts: [doCompact("c2", { summary: "Looked at a picture.", keep: [] })] },
+      { drafts: [doRecall("r1", 2)] },
+      { drafts: [say("a cat")] },
+    ])
+    const image = { type: "image" as const, mime: "image/png", data: "iVBO" }
+    // 夹具的 id 每个 run 从头数，第二个 run 换一套，免得两条用户消息同 id
+    let n = 0
+    await drain(runLoop(config(lowering, log, { input: [image] })))
+    await drain(runLoop(config(lowering, log, { input: "那张图里是什么？", newId: () => `second${++n}` })))
+    const imagesIn = (i: number) => JSON.stringify(lowering.requests[i]?.events).split('"iVBO"').length - 1
+    // 第一次带图被拒；之后都是占位，直到 recall 取回
+    expect([0, 1, 2, 3, 4].map(imagesIn)).toEqual([1, 0, 0, 0, 1])
+    expect(JSON.stringify(lowering.requests[3]?.events)).toContain(
+      "- seq 2 user message — 1 image (image/png)",
+    )
+    expect(resultOf(await all(log), "r1").payload.content).toContainEqual(image)
+  })
+
   it("已外溢的原件不复述预览而指向 blob；只读本会话；fork 出的会话保留 seq 所以照样能取", async () => {
     const log = new InMemoryEventLog()
     const spilledResult = createCoreEvent(registry, {
@@ -1684,9 +1707,9 @@ describe("perception + compact × runLoop：机械裁剪的说法跟着投影链
 describe("缺省规则四种组合逐字快照（进系统提示与 configHash）", () => {
   // 2026-12-15 重构前取的快照：force × recall 四种组合的长度与 SHA-256。改措辞是有意变化，须同时更新这里
   const SNAPSHOT: Record<string, [number, string]> = {
-    "true/true": [1755, "2dc6bd186a4b7fd3f16c2392ca7290e61f6454e24c2297cf1b5479e9aa2937b8"],
+    "true/true": [1935, "c8327144a945d65027d82c6229ef49d217bc8b9846f8733900b6bc229356c9bd"],
     "true/false": [1677, "7db8dafccf5ea720bef8dc366d87d713878d1ef8e602851a310d839c67990383"],
-    "false/true": [1556, "4fd4da759b8975a6a890cde9f4439bb0bf13673b76a3662555aad55eb82555c6"],
+    "false/true": [1736, "1652743ffb24d75fcf80483f22d9a2a0e468c320f82464891974087663fe3eb9"],
     "false/false": [1478, "601132010404f1f82e89a4406bb2f3abec56c828d4a0a08868fa45315ed8a822"],
   }
   const sha256 = async (text: string) =>

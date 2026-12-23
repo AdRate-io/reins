@@ -10,7 +10,7 @@
 
 | 导出组 | 内容 |
 | --- | --- |
-| `events/` | 事件壳 `EventBase` / `Event`、18 种 `core.*` 载荷、`uuidv7`、schema 注册表与 upcast、会话 id 口径、片段信任结算（`trust.ts`） |
+| `events/` | 事件壳 `EventBase` / `Event`、19 种 `core.*` 载荷、`uuidv7`、schema 注册表与 upcast、会话 id 口径、片段信任结算（`trust.ts`） |
 | `store/` | `EventLog` / `BlobStore` / `MemoryStore` / `RunLease` 四接口、内存实现、`readTimeline`（读时升级的唯一正确读法） |
 | `projection/` | 投影策略链（过滤 / 折叠 / 钉住 / 裁剪）、token 粗估、被折叠工具结果清单 |
 | `lowering/` | 降级层**接口与有损矩阵类型**，外加各降级线共用的按信任呈现纯函数（`present.ts`：长相表、带后缀的信任框、说明的 `<system_note kind>` 类别标签） |
@@ -70,7 +70,7 @@
 | --- | --- |
 | `events/index.ts` | 汇总导出 base / core / create / id / registry / session-id / trust |
 | `events/base.ts` | 事件公共壳 `EventBase`、`Event<T,P>`、`Actor`、`Trust`、`Provenance`、`ContentPart`（text——可选 `trust` 是片段信任（2026-12-15 可信通道），只写比事件更可信的段 / image / **video / audio**（2026-11-05，mime 前缀 + 可选 `durationSec`）/ **tool_reference**——工具定义引用，带 name / description / inputSchema 快照，L1）、`renderToolReference()`（引用段展开成文本的唯一写法）、各 actor 的默认信任 `DEFAULT_TRUST`；`ImagePart` 是判别联合 `ImageInlinePart`（`data`）| `ImageRefPart`（`blobId`，2026-11-24） |
-| `events/core.ts` | 18 种内置事件的载荷 interface（P1 加 `ToolsBoundPayload`；`UserMessagePayload.meta?` 是写入方的读侧记录、不进模型上下文、可选不升版本；目前只有 brain 委派分支写 `delegateKind`，老日志里还有已移除的 asTool 写的 `parentToolCallId`）、`CoreEventPayloads` 映射表与可判别联合 `CoreEvent`、`ExtEvent`，以及 `contextTokensOf(usage)`（input + cacheRead + cacheWrite）与 `contextOverheadOf(timeline)`（估算不含的固定开销，非有限值回 0；阈值兜底与感知共用，2026-10-30 从 brain 搬来） |
+| `events/core.ts` | 19 种内置事件的载荷 interface（P1 加 `ToolsBoundPayload`；`UserMessagePayload.meta?` 是写入方的读侧记录、不进模型上下文、可选不升版本；目前只有 brain 委派分支写 `delegateKind`，老日志里还有已移除的 asTool 写的 `parentToolCallId`）、`CoreEventPayloads` 映射表与可判别联合 `CoreEvent`、`ExtEvent`，以及 `contextTokensOf(usage)`（input + cacheRead + cacheWrite）与 `contextOverheadOf(timeline)`（估算不含的固定开销，非有限值回 0；阈值兜底与感知共用，2026-10-30 从 brain 搬来） |
 | `events/create.ts` | `EventDraft`（无 id/seq/at/sessionId 的草稿）与 `createEvent` / `createCoreEvent` 工厂：补齐壳字段、从注册表取 schemaVersion；对 user_message / tool_result 调 `normalizeTrust` 整理成片段信任的落盘形状（会改写事件 trust，片段都没变时载荷原样返回同一对象；载荷形状不对的不碰） |
 | `events/trust.ts` | 片段信任结算（可信通道，真源索引）：`TRUST_RANK`（untrusted < model < principal < system，比较信任一律经它）、`isTrust`、`weakerTrust`、`partTrustOf(e, p)`（文本段合法的 `trust` 优先，否则——含全部非文本片段——随事件）、`normalizeTrust(trust, parts)`（幂等、不截断：事件 trust = min(写入方, 各文本段)，等于它的段去掉 `trust`、高于的显式写，非法值剥掉按继承）、`capTrust(ceiling, parts)`（按写入方资格截断，不写 `trust` 的段继承上限）、`textOfParts`（多段拼一段的唯一口径，段间 `"\n"`）；都不改动入参 |
 | `events/id.ts` | 自实现 `uuidv7`（RFC 9562，只用 `crypto.getRandomValues`，不引依赖） |
@@ -95,12 +95,13 @@
 | --- | --- |
 | `projection/index.ts` | 汇总导出全部策略与执行器 |
 | `projection/types.ts` | `ProjectionStrategy`（可选 `enforcesTarget`：本策略兑现裁剪线，2026-12-16）/ `ProjectionContext`（只读上下文 + `nextSeq()`）/ `ProjectionStep`（events + emitted）/ `ProjectionStats`（含必填 `autoTruncates`）/ `ProjectionResult` |
-| `projection/filter.ts` | 策略 1 可见性过滤：`DEFAULT_MODEL_INVISIBLE_TYPES`（11 种运维事件）+ `ext.*` 缺省剔除（`keepExtEvents` 放开）+ 宿主追加的 `isVisible`；`isModelInvisibleByDefault` 是"缺省不可见"的真源，runLoop / TanStack 的注入过滤也调它 |
+| `projection/filter.ts` | 策略 1 可见性过滤：`DEFAULT_MODEL_INVISIBLE_TYPES`（12 种运维事件）+ `ext.*` 缺省剔除（`keepExtEvents` 放开）+ 宿主追加的 `isVisible`；`isModelInvisibleByDefault` 是"缺省不可见"的真源，runLoop / TanStack 的注入过滤也调它 |
 | `projection/fold.ts` | 策略 2 折叠：`covers` / `keptBy` / `isPinNote` / `supersededIds` 幸存判定，`foldCompactions` 把摘要插到**被覆盖区间的位置** |
 | `projection/pins.ts` | 策略 3 钉住重注入：把幸存的被覆盖事件挪到覆盖它的最新可见 compaction 之后（去掉本策略投影仍正确，只是顺序不好读） |
 | `projection/truncate.ts` | 策略 5 预算裁剪兜底（声明 `enforcesTarget: true`）：过触发线才裁、一裁到回落线（`cutToRatio` 缺省 `DEFAULT_CUT_TO_RATIO` 0.6）；`splitTurns` 切轮、三条切点硬规则、`defaultThresholdSummary` 机械摘要（并入旧摘要 + 被裁用户消息的 seq + 被裁工具结果与媒体清单，不摘消息正文），新造 `compaction(decidedBy=threshold)` 经 `emitted` 交出，trust 取 system 与被并入旧摘要里最弱的一档（模块内 `thresholdTrustOf`） |
 | `projection/estimate.ts` | 零依赖 token 粗估：ASCII 4 字一 token、非 ASCII 一字一 token、图片 1600、视频 100 / 秒与音频 32 / 秒（缺 `durationSec` 按 1 Mbps / 64 kbps 折算、30 秒下限）、每事件 +4 固定开销；`estimateTotal`；`estimateBudgetOf(budget)`（目标 − 开销，兜底判据唯一一份） |
 | `projection/manifest.ts` | E3c 被折叠工具结果清单：`foldedToolResults` 抽取（入参从 lookup 找、外溢记 blob id）、`digestArgs` 键排序截断、`renderFoldedToolResults` 渲染成 `seq N tool(args) — 大小`，结果里有图片 / 视频 / 音频时写进大小（`1 image (image/png)`，不再是 `0 chars`；`mediaOf` / `describeMedia` 与用户媒体清单共用，2026-12-23）；`foldedUserMedia` / `renderFoldedUserMedia` 列带媒体的被折叠用户消息（`seq N user message — 2 images (…)`，2026-11-24） |
+| `projection/media-omission.ts` | 媒体被厂商拒收后的缩减（2026-12-23）：`omittedMediaOf`（时间线里全部 `core.media_omitted` 的并集）、`omitMedia`（原位换成 system 信任的占位，无可换的返回原对象）、`omissionAwareEstimate`（按占位估）、`MEDIA_KEEP_ON_REJECTION = 10`；内部 `planOmission`（两级：移旧留 10 / 全部）与 `acceptedMediaOf` |
 | `projection/project.ts` | 策略链执行器 `project()` + `defaultProjectionChain()`（四步）+ `DEFAULT_RESERVE_RATIO = 0.15` + `resolveReserveTokens`（窗口有限正数、预留有限非负且小于窗口，不合规抛 RangeError；runLoop 起步写日志前也调）+ `chainEnforcesTarget`（链里有没有声明 `enforcesTarget` 的策略，缺省链 true；`project()` 据此填 `stats.autoTruncates`，`resolveSocketContributions` 据此填 `SocketSetup.autoTruncates`，2026-12-16）；入参校验 seq 严格升序，逐策略累计 stats 与 emitted |
 | 测试 | `projection.test.ts` 覆盖粗估、四个策略各自的规则、manifest 渲染、supersedes（B3）四种情形、默认链端到端与拒绝条件 |
 
@@ -140,6 +141,7 @@
 | `loop/trust-channel.test.ts` | 可信通道经 runLoop 的落盘形状：工具输出边界（`resultTrust: "system"` 的工具返回"system 文本 + 显式 untrusted 文本"→ 事件 untrusted、第 0 段仍显式 system；没资格的自报 system 被截；`toModelOutput` 过同一道校验与截断；isError 不享受资格）；afterTool 原样透传 / 新建文本改写 / 成功改失败并追加低信任段 / 图片引用换占位后的落盘形状；框架结果的 trust（停止、block、审批拒绝无理由 system 与有理由 principal、工具名回显 `quoteToolName`）；客户端工具回填（不带 trust 按工具声明、片段标低拉到下限，宿主显式 trust 优先、标高片段不截） |
 | `loop/deferred-tools.test.ts` | L1 在 core 的用例：`renderToolReference` 写法、`normalizeToolOutput` 认引用段、估算按展开文本算、`BeforeModelPatch.deferredTools` → `ToolSpec.deferLoading` 的接线（不在表的名字忽略、后一个 Socket 整体替换、没给就沿用） |
 | `loop/retry.ts` | 瞬断判定与退避（结构化优先）：`ModelCallFailure`（outcome 形态带降级层给的 `retryable?`）、`statusFromMessage`（文案开头的三位数字或 "status 503" 写法）、`isTransientFailure`（outcome 形态有 `retryable` 只按它定；其余：永久错误 → SDK 连接类名 → `x-should-retry` 头 → 状态码 408/409/429/5xx 与 SDK 同策略 → `code` 精确匹配 → 关键词兜底，裸数字不匹配、不认自家降级层措辞）、`backoffDelayMs`（base×2^(n−1) 封顶）、`defaultSleep`、`resolveRetry`。 |
+| `loop/media-omission.test.ts` | 媒体拒收后缩减重试：两级、同批落盘、累计数、不该缩减的各种情形、与瞬断重试的次数关系、`mediaRejectionOf`、移出之后（下一轮 / 下一个 run / 引用不读 / 估算 / 分叉 / 回放）、中止与写库失败、`input` 拒收伪造记录 |
 | `loop/handoff.ts` | `handoffOpeningDrafts(intent, handoffEvent, timeline)`：交接新会话的开场草稿（摘要说明 → `intent.opening` → 触发消息），发起者如实记——摘要记 `intent.by`（缺省 model）；触发消息给了 `intent.triggerEventId` 就**按事件引用**（可信通道）：在旧会话完整历史里找那条 user_message，只复制它的文本片段（落盘形状原样、含各段 trust）与 actor / trust，provenance 是 `HANDOFF_REUSED_SOURCE` + 原事件 id（不与摘要共用来源，见「信任与呈现」source="you" 一条），不带媒体；没给 id、找不到或没有文本片段时记在 `intent.by` 名下、单段、trust 按 actor 缺省。不再按文字反查；`HANDOFF_PROVENANCE_SOURCE` / `HANDOFF_REUSED_SOURCE`。runLoop 与 TanStack 适配器共用 |
 | `loop/fork.ts` | `forkSession(log, { fromSessionId, atSeq, toSessionId? })`：薄封装 `EventLog.fork`，只负责缺省新会话 id；`forkPointOf(timeline, toolCallId)`（2026-12-08，brain forks 用）：toolCallId 匹配的最后一条 tool_call 往前越过连续的模型输出（`isModelOutput`），返回再前一条事件的 seq，找不到或前面没有事件为 undefined，非壳元素跳过 |
 | `loop/media-refs.ts` | 图片引用形态（2026-11-24，AdRate 建议 17）：`isImageRef`（形状真源）、`mediaRefsOf`（本会话图片引用集合，与 fetch_blob 的外溢集合分开）、`blobUsableBy`（归属：本会话的 blob 或已图片引用过）、`checkImageRefs`（写入校验，统一 `imageRefNotFound` 一句、先归属后 mime、存储错误原样抛；`metaOnly` 给 server 预校验，有 `stat` 用 `stat`、不进缓存）、`hydrateImageRefs`（换回内联，只有 not_found 留引用）、`bytesToBase64`（分块 btoa）；内部（`loop/index.ts` 列名导出时不带）：`readBlobs` 并发池（上限 `BLOB_READ_CONCURRENCY` 16、去重、allSettled、返回非对象当 not_found、base64 在池内编）、`prefetchImageRefs` / `judgeImageRef`（校验两步，runLoop 工具结果逐段用） |
@@ -294,6 +296,9 @@
 - **用户停止的收尾挂在 `pause()` 里，判据是 `signal.reason` 的 `name === "RunStop"`** — 新增任何暂停出口都必须走 `pause()`，否则停止留下 pending、下一个 run 照样补跑；停止原因只认第一个 abort，已因丢租约中止的 run 再 `abort(new RunStop())` 无效。`RunStop("host")` 是宿主收尾遗留调用（如 `handler.stop({ by: "host" })`），文案换"之前的 run 中断了"、不说用户；文案按原因取只走 `stopTextsOf`。停止来源（2026-12-15）由 `pause()` 以 `stopByOf(signal.reason)` 写进 `run_paused.stoppedBy`，读侧只经 `checkRunPaused`：老事件没有这个字段时按宿主收尾那句 note 推 host、其余 user——所以那句 note 仍是落盘判定键，改字前先想清老数据。`RunStop` 构造非法 `by` 抛 RangeError。连接阶段被掐时 fetch 抛的是 `signal.reason` 本身（踩坑 46），宿主已中止的失败一律暂停不记 error。
 - **Socket 暂停的 `code` 只是标注：库不按它分支、不进续跑状态，写错也不改变结局** — 意见里不合规的地方由 `resolveSocketPause` 改正（码丢掉、`reason` 不在闭集按 host），改正处记一条非终结 `core.error(input)` 再照常暂停，别改成 `fail()`（非停止中止时 pending 会被带进 error 结局）；`note` 随 budget / host 中断一并落进 `run_paused`（含宿主中止、用户停止那几句），断言该载荷全等的用例要算进去；`PAUSE_CODE_RE` 只许收紧不许放宽（读侧不合规判 unknown）。口径只走 `loop/pause-code.ts`，TanStack 适配器调同一对函数。
 - **一次没说完的模型响应里的 tool_call 一律不执行；最后一个调用压到结局定了才落** — 流里收到 tool_call 先压着，后面再有输出（调用或正文）才放出；正常结局在 afterModel 前单独落，length / aborted / error / 流抛错时与它的"没执行"回执同一次 append（error 并进 `fail()` 落 `MODEL_FAILED_NOT_EXECUTED_TEXT`；被宿主中止落 `MODEL_INTERRUPTED_NOT_EXECUTED_TEXT`，用户停止也在这次 append 落停止口径，不留给停止收尾）。回执 parentId 靠预生成 id 按草稿对象同一性取，经 `fail` / `pause` 传 settle 时别展开复制草稿。前面那些完整调用在 error / aborted 时仍另起一次 append 收尾（残余窗口，入参完整）。断言"中止后 pending"的用例要换成断言这条结果。
+- **媒体被拒后的缩减不改 `ctx.events`，只在交给降级层之前替换（2026-12-23）** — 顺序是 `omitMedia` → `hydrateImageRefs` → `toRequest`。在投影里就换掉的话，compact 与阈值兜底从视图抽折叠清单时看不到这些图，清单漏掉它们，取回的路就断了。代价是视图与送出的内容不同，所以估算送出视图的地方都要包 `omissionAwareEstimate`；循环里缩减之后**必须重算 `sentEstimate`**，它进 `budget_usage.contextEstimate`，不重算下一轮的固定开销校准会偏。
+- **缩减判在瞬断之前、不占 `maxAttempts`、不退避，宿主自定义的 `retry.isTransient` 也不影响它** — 中转站会把上游的 400 包成 5xx，先判瞬断只会原样再被拒。终止性靠"每次剩余数严格变小"，没有计数器：改 `planOmission` 时别破坏这一点。`core.error(willRetry)` 与 `core.media_omitted` 必须同一次 append、且在重试之前：`detail.attempts` 因此不含缩减重试：本次模型调用实发的请求数要再加上期间 `core.media_omitted` 的条数。分开写，进程死在中间就会留下"说要重试却没有记录"，或下一个 run 再被拒一次。
+- **只有模型收的媒体类型才算数（`acceptedMediaOf`）** — 不收的类型降级层本来就落占位，移出它们救不了请求，还会让占位说错原因。
 - **模型给的 toolCallId 撞了会话内已有的（或为空）会被改写成 `reins_<规整过的 newId>`，原值进 `payload.meta.originalToolCallId`** — 审批、started、pending 都按 toolCallId 认领，不改写就认领前一个调用的批准；宿主回填客户端工具结果必须用日志（或 `run_paused.awaiting`）里的 id，不能用自己从流里记下的。pi-ai Responses 的复合 id（`call_x|fc_y`）被改写后不再回放 fc_ 部分，只在撞 id 时发生。
 - **没声明 `risk` 的工具缺省不可重放：execute 前多落一条 `core.tool_started`** — 断言日志长度 / seq 的用例要算进去（纯计算的测试工具标 `risk: "low"`）；TanStack 宿主工具的 risk 只从 `metadata.reins.risk` 读（`ReinsToolMetadata`），没写就每次执行都会写。续跑见到"有 started 无结果"落"结果未知"不执行；写完 started 再查一次中止，用户停止时这条落"没执行"（`startedNotRun` 只在本 run 内存），非停止中止留 pending、下个 run 落"结果未知"。老日志里还有 asTool 子代理暂停后补写的 started（`at` 是暂停时刻）。
 - **`validateResume` 只有在状态带 `modelDigest` / `pendingToolsDigest` 且调用方传了 `model` 与基础工具表时才走收窄比对** — 漏传就退回 configHash 整体比对（更严，不会放过）；两个摘要在场即进签名材料，旧状态材料不变。工具摘要取基础工具表，别传 beforeModel 补丁改过的本轮工具表。
@@ -334,6 +339,7 @@
 | 片段信任：进程内宿主草稿 vs 网络 vs 工具输出 | 进程内（`input` / `pullInput` / `submit` / 回填）只整理不截断，标高的段保留；HTTP 由 server 重建、带不进 trust；工具输出在边界按资格截断一次 |
 | `beforeTool` 的 `defer` vs `block` | `defer` 可被已有批准略过；`block` 永远不能——批准只解决"要不要问人"，后面的 Socket 仍有权拦（approval ttl 过期因此用 block 落地） |
 | 阈值兜底口径 vs `targetTokens` | 兜底比"估算 + 固定开销"；`targetTokens` 仍是真实上下文口径（感知 `autoFoldAt` 按它算），别把开销减进它；`autoTruncates` 为 false 时 `targetTokens` 照给但不兑现 |
+| 媒体被拒后缩减：runLoop vs TanStack 适配器 | runLoop 移出一部分再问；TanStack 的模型调用由引擎发起，只读已有的 `core.media_omitted`、不重试也不写 |
 | 输入校验不合规：起步 `input` vs 中途 `pullInput` vs `submit` | 起步抛 RangeError、一条不写；中途已有半个 run 的日志，走 `fail()` 落 `core.error(input)` 收口。同一回调里抛错却是 fail-open（多半是宿主瞬时故障）。submit 同步抛 RangeError、一条不写；注册表与占名额方不一致时同步拒，登记到开箱窗口里入箱的在开箱时剔除并 warn |
 
 ### fail-open 例外（本包相关行）

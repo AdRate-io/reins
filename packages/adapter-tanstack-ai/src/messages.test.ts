@@ -499,6 +499,7 @@ describe("toModelMessages", () => {
           "tool_started",
           "tools_bound",
           "run_ended",
+          "media_omitted",
           "error",
         ].includes(type.slice(5))
       )

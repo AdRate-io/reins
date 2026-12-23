@@ -144,6 +144,8 @@ Declared in `LOSS_MATRIX["openai-responses"]`, cell for cell comparable with `@r
 
 Non-2xx responses throw `HttpError` with `status`, `headers` and the raw body (`"<status> <body>"`, the same shape the official SDKs use), so `runLoop`'s transient-failure rule applies unchanged: 408 / 409 / 429 / 5xx retry, everything else does not. A 2xx response whose `content-type` is JSON (a gateway reporting an error with status 200) throws the same way and is not retried. An `error` frame inside a Chat Completions stream ends the turn with `"<code>: <message>"`, as the Anthropic and Responses lines already did. Network failures propagate from `fetch` untouched.
 
+When the provider rejects a request because of its images (how many, how large) or its size, the error says so: `HttpError.rejected`, or `rejected` on the outcome for an `error` frame, is `"media_limit"` or `"request_too_large"`. `runLoop` then takes media out of the view and asks again (see "When the provider rejects the media" in the `@reinsjs/core` README). Providers answer a generic 400 here, so recognition goes by the wording we recorded from DeepSeek, Claude and OpenAI, whatever the status code — relays wrap a 400 in a 5xx or a 200. A relay that rewrites the message is not recognized unless it answers 413.
+
 ## Documentation
 
 `docs/archive/implementation-plans/2026-09-08-技术方案v1.0.md` §11, `docs/系统全景图_模块盘点/lowering-fetch.md`, `spikes/f1-chat-live/`, `spikes/f2-anthropic-live/`, `spikes/f3-responses-live/` (live verification against DeepSeek and, through the Cloudflare AI Gateway, OpenAI and Anthropic) and `spikes/edge-runtime-check/` (Cloudflare workerd) — in Chinese, at the repository root.

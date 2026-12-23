@@ -122,6 +122,13 @@ export interface LoweringStreamContext {
   onDelta?: (delta: LoweringDelta) => void
 }
 
+/**
+ * 厂商因请求里的媒体或体积拒收：
+ * - media_limit：图片的张数、尺寸或大小超限
+ * - request_too_large：请求体字节数超限
+ */
+export type MediaRejection = "media_limit" | "request_too_large"
+
 export interface LoweringOutcome {
   stopReason: "stop" | "length" | "toolUse" | "error" | "aborted"
   usage: TokenUsage
@@ -134,6 +141,11 @@ export interface LoweringOutcome {
    * 给了就只按它定（core `isTransientFailure`），`errorMessage` 只给人看——core 不再从自家降级层的文案里猜意思
    */
   retryable?: boolean
+  /**
+   * 厂商因媒体或体积拒收了这次请求，只在 `stopReason === "error"` 时有意义，**认得出才给**。给了循环就移出一部分媒体再试一次
+   * （core `mediaRejectionOf`）；抛错的降级层把同名字段放在错误对象上即可，效果相同
+   */
+  rejected?: MediaRejection
   /** 厂商实际用的模型（可能因回退与请求的不同） */
   responseModel?: string
 }

@@ -235,6 +235,52 @@ describe("reinsMiddleware：基本流程", () => {
     expect(usage.payload.contextEstimate).toBeGreaterThan(roughTokenEstimate(note))
   })
 
+  it("日志里有 media_omitted：模型看到占位而不是原图、contextEstimate 按占位估，与 runLoop 同一份日志看到一致", async () => {
+    const seed = async (withRecord: boolean) => {
+      const log = new InMemoryEventLog()
+      const mk = (seq: number, type: string, actor: Event["actor"], payload: unknown) =>
+        createCoreEvent(registry, {
+          type: type as "core.user_message",
+          payload: payload as never,
+          actor,
+          sessionId: SESSION,
+          seq,
+          at: seq,
+          id: `seed${seq}`,
+        }) as Event
+      await log.append([
+        mk(1, "core.user_message", "user", {
+          content: [
+            { type: "text", text: "看图" },
+            { type: "image", mime: "image/png", data: "iVBO" },
+          ],
+        }),
+        mk(2, "core.model_text", "model", { text: "看到了" }),
+        ...(withRecord
+          ? [
+              mk(3, "core.media_omitted", "system", {
+                reason: "media_limit",
+                stage: "all",
+                parts: [{ seq: 1, indexes: [1] }],
+              }),
+            ]
+          : []),
+      ])
+      const f = fixture([{ blocks: [say("好")] }], [], {}, { log })
+      await f.run({ messages: [user("继续")] })
+      const usage = (await all(log)).find(
+        (e): e is CoreEventOf<"core.budget_usage"> => e.type === "core.budget_usage",
+      )
+      return { sent: JSON.stringify(f.adapter.calls[0]?.messages), estimate: usage?.payload.contextEstimate }
+    }
+    const omitted = await seed(true)
+    expect(omitted.sent).toContain("[image omitted: the provider rejected")
+    expect(omitted.sent).not.toContain("iVBO")
+    const intact = await seed(false)
+    expect(intact.sent).toContain("iVBO")
+    expect((intact.estimate ?? 0) - (omitted.estimate ?? 0)).toBeGreaterThan(1000)
+  })
+
   it("beforeModel 期间写的 ext.* 不进本轮视图、不计入 contextEstimate，与 runLoop 同口径（全库审查 2026-11-25 第二波返修）", async () => {
     const auditor: Socket = {
       beforeModel: (ctx) => {

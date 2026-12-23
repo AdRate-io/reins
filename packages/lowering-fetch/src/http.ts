@@ -7,9 +7,13 @@
  *
  * 不读环境变量、不碰 node:*，Workers / Deno / 浏览器同一份代码。
  */
+import type { MediaRejection } from "@reinsjs/core"
+import { mediaRejectionOf } from "./rejection.js"
 
 export class HttpError extends Error {
   override readonly name = "HttpError"
+  /** 厂商因媒体或体积拒收时才有值；在构造函数里认，三个抛出点（非 2xx、2xx 却是 JSON 的两处）不会漏 */
+  readonly rejected: MediaRejection | undefined
   constructor(
     readonly status: number,
     readonly headers: Headers,
@@ -18,6 +22,7 @@ export class HttpError extends Error {
     readonly url: string,
   ) {
     super(`${status} ${body}`)
+    this.rejected = mediaRejectionOf(status, body)
   }
 }
 

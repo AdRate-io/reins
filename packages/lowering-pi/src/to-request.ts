@@ -542,6 +542,7 @@ export function eventsToContext(input: ToContextInput): { context: Context; land
       case "core.tools_bound":
       case "core.tool_started":
       case "core.run_ended":
+      case "core.media_omitted":
       case "core.error":
         land(e, "dropped", "none", "operational event, not sent (the default projection already filters it)")
         break

@@ -24,6 +24,7 @@ import {
   toolCallArgumentsMeta,
 } from "@reinsjs/core"
 import type { ModelOrigin } from "../ir.js"
+import { withRejection } from "../rejection.js"
 import { failedOutcome, openaiErrorRetryable, withRetryable } from "../retryable.js"
 import type { SseMessage } from "../sse.js"
 import { costOf, type ModelCost } from "../usage.js"
@@ -357,7 +358,7 @@ function outcomeOf(a: ResponsesAssembly, cost: ModelCost | undefined): LoweringO
   if (a.error) {
     out.stopReason = "error"
     out.errorMessage = `${a.error.code}: ${a.error.message}`
-    return withRetryable(out, openaiErrorRetryable(a.error.code))
+    return withRetryable(withRejection(out), openaiErrorRetryable(a.error.code))
   }
   if (!a.sawTerminal) {
     out.stopReason = "error"

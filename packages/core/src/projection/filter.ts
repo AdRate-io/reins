@@ -19,6 +19,7 @@ import type { ProjectionStrategy } from "./types.js"
  * - tools_bound：每次 run 起步的工具表快照（P1）；工具表本身在请求里，增删由循环以 system_note(kind=host) 告知模型
  * - tool_started：调用已开始动手的标记，只给续跑与停止判断用；模型从 tool_result 得知结果
  * - run_ended：run 的终结记号（跑完 / 交接 / 出错），只给宿主判会话状态用
+ * - media_omitted：媒体被厂商拒收后移出视图的记录；效果由 omitMedia 体现在原位的占位里
  *
  * 宿主扩展事件 `ext.*` 不在这张表里，但 visibilityFilter 缺省同样剔除：降级层对它没有通用落点（三条 fetch 线与 pi 版
  * 都记 dropped、不下发），留在视图里只会让估算、感知读数、兜底裁剪把模型看不到的字节算作上下文占用（全库审查 2026-11-25 #19）。
@@ -36,6 +37,7 @@ export const DEFAULT_MODEL_INVISIBLE_TYPES: ReadonlySet<string> = new Set([
   "core.tools_bound",
   "core.tool_started",
   "core.run_ended",
+  "core.media_omitted",
 ])
 
 /**

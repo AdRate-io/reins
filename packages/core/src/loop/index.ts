@@ -17,7 +17,20 @@ export {
   mediaRefsOf,
 } from "./media-refs.js"
 export * from "./pause-code.js"
-export * from "./retry.js"
+// retry 列名导出：mediaRejectionOf 只给 runLoop 用（降级层各有自己的识别），不进公开形状
+export {
+  backoffDelayMs,
+  DEFAULT_RETRY_BASE_DELAY_MS,
+  DEFAULT_RETRY_MAX_ATTEMPTS,
+  DEFAULT_RETRY_MAX_DELAY_MS,
+  defaultSleep,
+  isTransientFailure,
+  type ModelCallFailure,
+  type ResolvedRetry,
+  type RetryOptions,
+  resolveRetry,
+  statusFromMessage,
+} from "./retry.js"
 export * from "./run-loop.js"
 export * from "./run-status.js"
 export * from "./state.js"

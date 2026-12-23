@@ -258,6 +258,7 @@ export const CORE_SCHEMAS: readonly EventSchema[] = (
     "core.run_resumed",
     "core.tools_bound",
     "core.run_ended",
+    "core.media_omitted",
     "core.error",
   ] satisfies CoreEventType[]
 ).map((type) => UPGRADED[type] ?? { type, version: 1 })

@@ -412,7 +412,7 @@ export interface HandlerOptions {
    * POST 请求体字节上限（全量开放前加固 H7）；缺省 16 MiB（`DEFAULT_MAX_BODY_BYTES`），`Infinity` 不设限。
    * 超了回 413 `payload_too_large`，不读完、不解析：带 `Content-Length` 的先比（超了一个字节都不读）；没带或它撒谎（声明小、实际大）时
    * 边读边数，数过上限立刻取消读取。为什么库来管：单实例部署时一个超大 POST 能撑爆整个进程、影响所有会话。
-   * 依据：图片走 blob 引用时正文很小，内联图片十来张也够；厂商单请求上限（Anthropic 32 MB）之外的正文本来也送不出去。
+   * 依据：图片走 blob 引用时正文很小，内联图片十来张也够。它是保护进程的上限，不按厂商的单请求上限定（各家不同，Claude 现为 128 MB）。
    * 构造期校验：正整数或 `Infinity`。鉴权（`authorizeSession`）在读 body 之后，所以未登录者的超大 body 同样在这里被挡；`principal` 钩子在它之前
    */
   maxBodyBytes?: number

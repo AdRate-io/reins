@@ -44,6 +44,10 @@ export const agent = createAgent({ model: claude, store, tools })
 
 pi-ai declares ten dependencies (≈65 MB installed, about 29 MB of which reins never imports). Nothing Node-specific is on the paths used here; the layer is verified on Cloudflare workerd without `nodejs_compat`, and on Bun, Deno and Vercel's `edge-runtime` (`spikes/runtime-matrix`). Two runtime caveats inherited from upstream: pi-ai builds its user-agent from `os.release()`, so Deno needs `--allow-sys=osRelease`; the `openai` SDK's edge branch reads `process.version` unguarded, so an Edge runtime must expose a `process` object (Vercel's deployed Edge runtime does — verified live; the bare `edge-runtime` emulator does not). If install size matters more to you than getting the provider table through pi-ai, use [`@reinsjs/lowering-fetch`](../lowering-fetch/README.md) — the same `Lowering` interface with no dependency but `@reinsjs/core`, three wire protocols (it adds OpenAI Chat Completions), and a request body that is sent exactly as you inspect it. Its README has a side-by-side comparison; timelines written by one layer replay through the other.
 
+## Rejected media
+
+When a provider rejects a request because of its images, only an answer with status 413 makes the loop take media out and retry on this path. The usual answer, a 400 that names the limit, is recognized only by `@reinsjs/lowering-fetch`, which is what we recommend for new hosts.
+
 ## Documentation
 
 `docs/archive/implementation-plans/2026-09-08-技术方案v1.0.md` §11 (loss matrix and landings), `docs/系统全景图_模块盘点/lowering-pi.md`, `spikes/` (upstream behaviour probes) — in Chinese, at the repository root.
