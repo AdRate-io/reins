@@ -104,6 +104,7 @@ async function runArch(configFile, label, vars) {
     load: null,
     clock: null,
     mcp: null,
+    mcpModern: null,
     fake: null,
     live: null,
     liveOpenai: null,
@@ -124,6 +125,9 @@ async function runArch(configFile, label, vars) {
     // P1 ③：tools-mcp 主入口在 workerd 里连本地假 MCP 服务器（list + call），不出外网
     result.mcp = await probe("/mcp")
     console.log(`  /mcp   → HTTP ${result.mcp.status}`)
+    // 只收新版协议的那台：判据是内容（协商真的发生、列表与调用都成功），不是状态码
+    result.mcpModern = await probe("/mcp-modern")
+    console.log(`  /mcp-modern → HTTP ${result.mcpModern.status}`)
     if (result.load.status === 200) {
       result.fake = await probe("/fake")
       console.log(`  /fake  → HTTP ${result.fake.status}`)
@@ -233,7 +237,18 @@ const verdict = (r) => {
   if (!r) return "未跑"
   if (r.启动失败) return `启动/等待失败`
   const s = (x) => (x === null ? "跳过" : x.status === 200 ? "通过" : `HTTP ${x.status}`)
-  return `load=${s(r.load)} mcp=${s(r.mcp)} fake=${s(r.fake)} live-anthropic=${s(r.live)} live-openai=${s(r.liveOpenai)}`
+  return `load=${s(r.load)} mcp=${s(r.mcp)} mcp-modern=${mcpModernVerdict(r)} fake=${s(r.fake)} live-anthropic=${s(r.live)} live-openai=${s(r.liveOpenai)}`
+}
+/** 协商路径的内容核对：服务端收到的序列与 echo 结果都要对 */
+const mcpModernVerdict = (r) => {
+  if (!r?.mcpModern) return "跳过"
+  const b = r.mcpModern.body
+  const seen = (b?.服务端收到 ?? []).join(" → ")
+  const ok =
+    seen === "initialize → server/discover → tools/list → tools/call" &&
+    b.echo结果?.isError === false &&
+    b.echo结果?.content?.[0]?.text === "echo:from-workerd"
+  return ok ? "通过" : `✗（服务端收到 ${seen || "无"}；${b?.消息 ?? JSON.stringify(b?.echo结果)}）`
 }
 /** fetch 版一行：每格是内容核对的结论，不是状态码 */
 const fetchVerdict = (r) => {

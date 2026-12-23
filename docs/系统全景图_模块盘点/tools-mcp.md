@@ -1,6 +1,6 @@
 # @reinsjs/tools-mcp 模块盘点
 
-> 依据 2026-09-10 的 `packages/tools-mcp/src/` 源码写成（任务 P1）。规格在 `docs/archive/implementation-plans/2026-09-08-技术方案v1.0.md` §10，决策在 `docs/archive/2026-10-30-决策日志DECISIONS-0.1至0.4.md` 2026-09-10 的 MCP 三行。2026-11-19 补按调用选凭据（`route`，AdRate 建议 14，方案 `implementation-plans/2026-11-19-MCP按调用选凭据.md`）。2026-11-25 全库审查修复：HTTP 会话失效（404）作废重建、改写名去撞名、标签缺省不含密钥、无 route 的重建握手中止也说"没发出"。
+> 依据 2026-09-10 的 `packages/tools-mcp/src/` 源码写成（任务 P1）。规格在 `docs/archive/implementation-plans/2026-09-08-技术方案v1.0.md` §10，决策在 `docs/archive/2026-10-30-决策日志DECISIONS-0.1至0.4.md` 2026-09-10 的 MCP 三行。2026-11-19 补按调用选凭据（`route`，AdRate 建议 14，方案 `implementation-plans/2026-11-19-MCP按调用选凭据.md`）。2026-11-25 全库审查修复：HTTP 会话失效（404）作废重建、改写名去撞名、标签缺省不含密钥、无 route 的重建握手中止也说"没发出"。2026-12-24 起两代协议都能连（方案 `implementation-plans/2026-12-24-MCP新版协议兼容.md`）。
 
 ## 架构概览
 
@@ -17,9 +17,9 @@ mcpTools({ transport, route? })           ── Socket { name: "mcp:<label>", t
    │ tools()（每次 run 起步）                      │
    ▼                                              ▼ Tool.execute(args, ctx)
 McpConnection.listTools() ──▶ toToolInfo ──▶ toTool（modelToolNames 去撞名 / riskOf）      McpConnection.callTool() ──▶ toContentParts
-   │ ensure()：懒连、复用、断了（onclose 或 HTTP 404 会话失效）下次需要时按配方重建一次
+   │ ensure()：懒连、复用、断了（onclose、HTTP 404 会话失效、-32022 不收这个版本）下次需要时按配方重建一次
    ▼
-transport.create() → MCP SDK Transport → Client.connect
+handshake()：transport.create() → Client.connect（2025 版 initialize）──被明确拒绝──▶ 新的 create() + Client（auto 协商）
 
 配了 route：execute ──▶ route.keyOf(call, ctx) ──▶ RoutePool.acquire(key)（没有就 transportFor(key) → 新 McpConnection）──▶ callTool ──▶ release
           tools/list 仍只走 transport（目录连接）
@@ -36,13 +36,14 @@ transport.create() → MCP SDK Transport → Client.connect
 | `packages/tools-mcp/src/types.ts` | `McpToolInfo` / `McpToolAnnotations`（纯数据）、`McpTransport`（配方：`kind` / `label` / `create(): unknown`）、`McpAuth`（`token()` / `onUnauthorized?()`，结构兼容 SDK 的 `AuthProvider` 但不引用其类型）、`McpToolsOptions`（含 `route?`）、`McpRoute`（`keyOf(call, ctx)` / `transportFor(key)`）、`McpRoutedCall`、`McpToolsSocket`（Socket + `close()` + `evict(key)`）、`McpToolsError` |
 | `packages/tools-mcp/src/mcp-tools.ts` | `mcpTools(options): McpToolsSocket`：`tools` 异步贡献（list → `modelToolNames` 定全表模型侧名字 → 翻译 → `override` → 去掉 `false`；改写与撞名分别告警，按"原名 → 改写名"去重；模型侧名字已被 `setup.tools` 里先到的工具占用（宿主、排在前面的 Socket 如 brain 的 fetch_blob）时按名字告警一次并建议 `prefix`——core 先到者赢、这件到不了模型，全库审查 #51）；`optional` 决定 list 失败是抛还是空表 + 告警一次；`execute` = `callTool` + `toContentParts`，`isError` 直通；execute 分"发出前"（有无 route 都有：route 时 keyOf 校验非空字符串、`RoutePool.acquire`；然后 `ready(ctx.signal)` 握手——断线后重建也在这里，中止即放手；任一步出错或已中止返回 `ROUTE_NOT_SENT_TEXT` 而不抛）与"发出"（route 时在途计数包住 callTool）两段；`close` 连池一起关 |
 | `packages/tools-mcp/src/route-pool.ts` | `RoutePool`：键 → `McpConnection`。`acquire` 同步（取项与在途 +1 之间无 await）、`transportFor` 返回值校验后才入池；`evict` 先移出、记进 draining、等在途归零再关（SDK `close()` 会掐断在途 fetch）；`closeAll` 收摊不等在途，连 draining 一起关；`kindOf` 给报错文案的 got |
-| `packages/tools-mcp/src/connection.ts` | `McpConnection`：`ensure()` 懒建 / 并发合流 / `onclose` 清引用 / 下次需要时重建；HTTP 404（有状态服务器会话失效，SDK 不触发 onclose）经 `track` 认出后 `discard` 作废——只清引用，旧 Client 按在途数等归零再关（不掐断同连接上的其它调用，与 `RoutePool.evict` 同一不变式）；`listTools`（`cacheMode: "bypass"`，绕过 SDK 列表缓存；撞 404 在同一次调用里重握手再 list 一次）；`callTool`（timeout + signal；撞 404 只作废、照常抛、不重发）；`close`（建连进行中调用会等建连有结果再关，不然连接会被挂回来漏掉——2026-09-10 审查修；连同已作废等关的旧 Client 一起关）；`ready(signal?)`（只握手，route 把握手放进发出前一段，2026-11-19；2026-11-30 起带 `ctx.signal`，中止即放手）。中止（2026-11-30，BUG-261125-2）：`listTools(signal)` 把 signal 传给握手与 `tools/list`；进行中的握手是 `PendingConnect { promise, controller, waiters, pinned }`，被并发调用方共用，只有全部带 signal 的等待者都放手且没有不带 signal 的等待者才取消，取消即从缓存摘掉 |
+| `packages/tools-mcp/src/connection.ts` | `McpConnection`：`ensure()` 懒建 / 并发合流 / `onclose` 清引用 / 下次需要时重建；`handshake` 先旧握手、被明确拒绝（`isRejectedHandshake`）再用 SDK `auto` 协商一次，结果记在 `modern`（2026-12-24）；HTTP 404（有状态服务器会话失效，SDK 不触发 onclose）或 `-32022`（服务器不再收这个协议版本）由 `isConnectionStale` 判、经 `track` 认出后 `discard` 作废——只清引用，旧 Client 按在途数等归零再关（不掐断同连接上的其它调用，与 `RoutePool.evict` 同一不变式）；`listTools`（`cacheMode: "bypass"`，绕过 SDK 列表缓存；撞 404 在同一次调用里重握手再 list 一次）；`callTool`（timeout + 总预算 + signal + 本 run 的 `inputSchema`；撞失效只作废、照常抛、不重发；服务器要求补充信息的错误由 `inputRequiredText` 换成给模型看的话）；`close`（建连进行中调用会等建连有结果再关，不然连接会被挂回来漏掉——2026-09-10 审查修；连同已作废等关的旧 Client 一起关）；`ready(signal?)`（只握手，route 把握手放进发出前一段，2026-11-19；2026-11-30 起带 `ctx.signal`，中止即放手）。中止（2026-11-30，BUG-261125-2）：`listTools(signal)` 把 signal 传给握手与 `tools/list`；进行中的握手是 `PendingConnect { promise, controller, waiters, pinned }`，被并发调用方共用，只有全部带 signal 的等待者都放手且没有不带 signal 的等待者才取消，取消即从缓存摘掉 |
 | `packages/tools-mcp/src/translate.ts` | 纯函数：`modelToolName`（单个名字：前缀 + 非法字符改写 + 截 64，不知道撞名）、`modelToolNames`（一台服务器全表：合规原名先占名，改写过的按原名码元序依次取名、被占追加 `_2`、`_3`…且仍 ≤ 64；不公开导出，宿主要实际名字看 `override` 收到的 `tool.name`）、`riskOf`（readOnly → low，destructive → high，其余 medium）、`toToolInfo`（声明 → 纯数据，形状不对抛错）、`toContentParts`（text / image / audio 原样（audio 须 `audio/*` mime；image 块与 `image/*` 二进制 resource 的 mime 调 core `isSupportedImageMime`，不在白名单换成 core `unsupportedImageText`，BUG-261125-1）；二进制 resource 按 mime 前缀成 image / video / audio 片段（MCP 没有 video 块、也没有时长），其余二进制与 resource_link → 说明文字；文本 resource 带 uri 头；空 content 用 structuredContent） |
 | `packages/tools-mcp/src/label.ts` | `transportLabel(label, fallback)`：传输标签唯一出口，宿主显式给的优先（须非空字符串，构造期校验），否则用配方算出的不含密钥的缺省值 |
 | `packages/tools-mcp/src/http.ts` | `httpTransport({ url, headers?, auth?, fetch?, requestInit?, label? })`：标签缺省只留 origin（路径与查询串都可能带密钥，标签会进报错、tool_result 与日志），`label` 显式覆盖；`auth` 包一层交给 SDK 的 `authProvider`（我们的签名收 `MaybePromise`），与 `headers.Authorization` 互斥、构造期即拒 |
 | `packages/tools-mcp/src/node.ts` | `stdioTransport({ command, args?, env?, cwd?, stderr?, label? })`，`/node` 子路径；标签缺省只留 `command`（参数里常有 `--api-key`），`label` 显式覆盖 |
 | `packages/tools-mcp/src/test-utils.ts` | 测试夹具：四个工具（echo 只读 / drop_table 破坏性 / flaky 按需 isError / big 大结果）的内存 McpServer，`transport.create()` 每次造新 linked pair，可 `down` 模拟服务器死掉；`unresponsive`（2026-11-30）是同一台服务器"连得上但不回应"的版本：`hang: "handshake"` 时服务端那一半不接上（initialize 排队无回音，`release()` 放行）、`"list"` 时吞掉 `tools/list` 请求，`creates` 记 create 次数 |
 | `packages/tools-mcp/src/connection.test.ts` | `McpConnection.close` 边界：建连进行中 close 不漏连接、之后重建；建连失败时 close 不抛；空操作。中止（BUG-261125-2）：握手挂住时中止立即拒绝、握手被取消不缓存、下次重新 create 且成功；共用握手一个中止不连累另一个（放行后另一个拿到连接）、全部放手才取消；不带 signal 的等待者在时不取消；`tools/list` 挂住时中止立即拒绝、连接复用；起步前已中止不建连 |
+| `packages/tools-mcp/src/negotiation.test.ts` | 两代协议（2026-12-24）：只收新版的 HTTP / stdio 服务列表 + 调用、协商结果的记住与清除、各种拒绝 `initialize` 的错误；新旧都收与四种不规矩的旧服务（500 / HTML / 202 / 不回应）不受影响；不该协商的失败只建一次传输；两次都失败的报错与脱敏；探测挂住时中止（HTTP、stdio 无残留子进程）、共用握手、被拒同刻中止；连接期间换成只收新版；参数头（含 `route`）；`outputSchema` 不符照常返回；补充信息三种错误与总时长 |
 | `packages/tools-mcp/src/translate.test.ts` | 纯函数用例：名字改写、全表去撞名（合规原名优先、`_N` 后缀、截断让位、不随列出顺序变）、风险档、声明解析、七种内容块翻译 |
 | `packages/tools-mcp/src/mcp-tools.test.ts` | 端到端（内存传输 × runLoop）：list 翻译与懒连复用、prefix / override / 改名告警、改写后撞名（两件都在表里各调各的、告警说明撞了谁）、isError 直通、服务器删工具后调用 → isError、服务器死掉 → isError 且回来后重建、连接断而服务器在 → 同 run 内重建、断线后重建握手期间被中止（握手成功 / 重建失败两种）落"没发出"不是"结果未知"、run 中 listChanged 不改本 run 表且下次 run 出说明、暂停中换表 → `config_mismatch` / `allowConfigDrift` 放行且出说明、× spill × approval 同装、起步连不上 fail-closed / optional；起步接中止（BUG-261125-2）：握手 / tools/list 不回应时中止 → run 及时暂停、optional 不告警，服务器恢复后下一个 run 正常拿到工具（握手被取消的重新 create、list 被中止的复用连接）；用户停止落在起步握手里照常收尾 pending |
 | `packages/tools-mcp/src/readonly-lazy.recipe.test.ts` | 大而平工具表配方的可执行版本（与 README 逐字一致）：`override` 只留 `readOnlyHint` 工具并标 `lazy: true`、`withBusinessErrors` 把 `{code≠0}` 成功结果翻成 isError；用例 ① mcpTools 在前 + lazyTools 在后（菜单只列只读、首轮只有 tool_find、取回后可调、写工具是未知工具、trust=system）② 反面：顺序反了退化为全表下发 + 两处告警 ③ 纯函数边界 |
@@ -51,20 +52,22 @@ transport.create() → MCP SDK Transport → Client.connect
 | `packages/tools-mcp/src/http.test.ts` | Streamable HTTP 走 `createMcpHandler().fetch`：list + call、鉴权头、标签缺省只留 origin 与显式 `label`、第二个客户端先后初始化；有状态服务器（按 `mcp-session-id` 路由、未知会话回 404）：`tools/list` 撞 404 同次重握手、`tools/call` 撞 404 是 isError 且服务器只执行一次、一个调用在途时另一个撞 404 在途那个照常拿到结果 |
 | `packages/tools-mcp/src/node.test.ts` | stdio：起 `test-fixtures/stdio-server.mjs` 子进程 list + call；标签缺省只留命令、不含参数里的密钥 |
 | `packages/tools-mcp/test-fixtures/stdio-server.mjs` | 测试用 stdio MCP 服务器（一个 echo 工具） |
+| `packages/tools-mcp/test-fixtures/stdio-modern-server.mjs` | 同上，只收 2026-07-28 版协议 |
+| `packages/tools-mcp/test-fixtures/stdio-hanging-probe.mjs` | 拒绝 `initialize`、对协商探测不回应的 stdio 进程，把 pid 与收到的方法写进文件，供查残留子进程 |
 
 ## 核心流程
 
 ### 一、run 起步：静态贡献解析里 `tools/list`
 
 1. `resolveSocketContributions`（core，P1 起 **async**）按注册顺序 `await` 每个 Socket 的 `tools`；本 Socket 的 `tools()` 调 `McpConnection.listTools(setup.signal)`（signal 只有 runLoop 起步给，server 预校验与 TanStack 适配器不给，2026-11-30 BUG-261125-2）。
-2. `ensure(signal)`：有活连接直接用；已中止即以 `signal.reason` 拒绝、不建连；正在连就等同一次握手（`PendingConnect`）；没有（首次，或上次 `onclose` / 404 作废清掉了）就 `transport.create()` + `Client.connect(transport, { signal: 握手自己的 controller })`，失败抛 `McpToolsError`。握手被并发调用方共用，所以不拿某一个调用方的 signal 去掐：带 signal 的等待者被中止时各自立即拒绝、计数减一，**所有**等待者都放手且没有不带 signal 的等待者（`pinned`）时才取消握手，并立刻从缓存摘掉（紧接着来的调用方开新握手，不撞这次注定失败的）；握手结束（成功 / 失败 / 取消）都从缓存摘掉，取消那一刻恰好完成的连接没人认领、直接关。SDK 2.0.0 缺省 legacy 握手，`connect` 第二参是 RequestOptions，signal 落到 `initialize` 请求上，中止时 SDK 自己 close 那个 Client（negotiated 模式的 `server/discover` 探测不收 signal，本包不开它）。
-3. `client.listTools({}, { cacheMode: "bypass", signal })`：中止时以 `signal.reason` 原样抛（不包成"tools/list 失败"），`tools()` 见 signal 已中止即原样抛——不当"服务器不可用"、`optional` 也不告警不吞成空表；被中止的 list 不作废连接，下一次复用。SDK 会翻完分页；bypass 缓存是因为每次 run 要的就是服务器此刻的表。撞 HTTP 404（有状态服务器重启或会话过期）时作废旧连接、在同一次调用里重新握手再 list 一次（只读，重放无副作用），再失败照常抛。
+2. `ensure(signal)`：有活连接直接用；已中止即以 `signal.reason` 拒绝、不建连；正在连就等同一次握手（`PendingConnect`）；没有（首次，或上次 `onclose` / 作废清掉了）就 `handshake(握手自己的 controller.signal)`：先 2025 版 `initialize`；服务器回了话明确拒绝（任何 JSON-RPC 错误，或 4xx 但不含 401 / 403 / 407 / 408 / 429）才换新的 Client 与传输、用 SDK `auto` 再连一次；上次协商出新版的直接走 `auto`，失败则清掉记录、下次从旧握手开始。失败抛 `McpToolsError`，两次都失败时两段错误都写上。握手被并发调用方共用，所以不拿某一个调用方的 signal 去掐：带 signal 的等待者被中止时各自立即拒绝、计数减一，**所有**等待者都放手且没有不带 signal 的等待者（`pinned`）时才取消握手，并立刻从缓存摘掉（紧接着来的调用方开新握手，不撞这次注定失败的）；握手结束（成功 / 失败 / 取消）都从缓存摘掉，取消那一刻恰好完成的连接没人认领、直接关。旧握手里 `connect` 第二参是 RequestOptions，signal 落到 `initialize` 请求上，中止时 SDK 自己 close 那个 Client；协商的 `server/discover` 探测不看 signal，由我们在中止时关掉这次的传输。
+3. `client.listTools({}, { cacheMode: "bypass", signal })`：中止时以 `signal.reason` 原样抛（不包成"tools/list 失败"），`tools()` 见 signal 已中止即原样抛——不当"服务器不可用"、`optional` 也不告警不吞成空表；被中止的 list 不作废连接，下一次复用。SDK 会翻完分页；bypass 缓存是因为每次 run 要的就是服务器此刻的表。撞 HTTP 404（有状态服务器重启或会话过期）或 `-32022`（服务升级成只收新版）时作废旧连接、在同一次调用里重新握手再 list 一次（只读，重放无副作用），再失败照常抛。
 4. 先对全表 `modelToolNames(names, prefix)` 定模型侧名字（合规原名先占名，改写过的按原名排序取名、撞名追加 `_2`、`_3`…；否则 core 对同名先到者赢、后到者静默丢），再每项 `toToolInfo` → `toTool`：改写或撞名改过就 `warn` 一次（撞名的告警说明被谁占了）、`description ?? title ?? name`、`inputSchema` 原样、`risk = riskOf(annotations)`、high 时 `needsApproval: true`；再过 `override`。
 5. 失败：`optional` 为 false（缺省）原样抛 → runLoop 在写任何日志前失败；true → 返回 `[]` 并告警一次，随后循环的 tools_bound 比对会把这些工具列为 Removed 告诉模型。
 
 ### 二、模型调用：`execute` → `tools/call`
 
-1. 发出前先 `ready()`：连接断了在这里重建一次（服务器还在就成功，模型无感；服务器死了抛错）；此段出错或之后 run 已中止返回 `ROUTE_NOT_SENT_TEXT`（见第 4 步，无 route 时同样适用）。然后 `callTool(原名, args, { timeoutMs, signal: ctx.signal })`；撞 HTTP 404 时本次照常抛（isError，不重发，写操作重放与否交给模型），连接作废、下一次调用重建，同连接上其它在途调用跑完再关旧连接。
+1. 发出前先 `ready()`：连接断了在这里重建一次（服务器还在就成功，模型无感；服务器死了抛错）；此段出错或之后 run 已中止返回 `ROUTE_NOT_SENT_TEXT`（见第 4 步，无 route 时同样适用）。然后 `callTool(原名, args, { timeoutMs, inputSchema: info.inputSchema, signal: ctx.signal })`（声明来自目录连接，SDK 据此放 `Mcp-Param-*` 头）；撞 HTTP 404 或 `-32022` 时本次照常抛（isError，不重发，写操作重放与否交给模型），连接作废、下一次调用重建，同连接上其它在途调用跑完再关旧连接。
 2. 结果 `toContentParts` + `isError === true` → `{ content, isError }`，循环按 `normalizeToolOutput` 原样入 `tool_result`。
 3. 抛错（服务器已删该工具 `ProtocolError -32602`、`Not connected`、超时）由循环记成 `tool_result(isError, "工具执行失败：…")`，run 不崩。
 4. 配了 `route`：先 `keyOf({ name: 原名, args }, ctx)` 要凭据键（不是非空字符串就抛，绝不回退目录连接），再按键从 `RoutePool` 取连接调用。发出前（keyOf、取池项、`McpConnection.ready()` 握手；无 route 时只有握手）任何一步出错或之后 run 已中止，返回 `ROUTE_NOT_SENT_TEXT`（名字沿用 route 引入时的叫法，2026-11-25 起无 route 也用）（前缀 `Not executed:`，与 core 没执行文案同口径；不复用 `stopTextsOf`，它对丢租约等非 RunStop 中止也说被用户停止）而不抛——MCP 工具缺省不可重放、已写 `tool_started`，抛错会被循环写成"结果未知"，而调用其实没发出。
@@ -85,6 +88,8 @@ transport.create() → MCP SDK Transport → Client.connect
 - **标签缺省不含密钥**（2026-11-25）— 标签进 Socket.name、告警与建连报错，run 中途重建失败时报错会成为 tool_result 写进日志并发给厂商；所以 HTTP 只留 origin、stdio 只留命令，可读名由宿主显式 `label`（同 origin 多台服务器应各给一个）。
 - **按调用选凭据，路由归宿主**（2026-11-19，AdRate 建议 14）— 同一台服务器多份凭据（一个用户多个 TikTok 身份）：工具表仍由 `transport` 在 run 起步取一次，`route.keyOf` 每次调用定凭据键、`RoutePool` 按键懒建连接。不进 configHash（换路由规则不算漂移）。否决"一条连接按调用换令牌"：取决于服务器是否把 MCP 会话绑到初始化令牌，客户端保证不了。否决"每身份一个 Socket"：用哪个身份是宿主的权限边界，不该交给模型选。池跨会话共享，`keyOf` 是唯一授权点。
 - **起步握手与 list 接中止，共用的握手按"全部放手"才取消**（2026-11-30，BUG-261125-2）— 服务器连得上却不回应时，停止原要等 SDK 两次 60 秒请求超时才生效。signal 经 core `SocketSetup.signal` 传到握手与 `tools/list`；但一条 `McpConnection` 跨 run、跨会话共用，进行中的握手也被并发 run 共用，直接拿某个 run 的 signal 去掐会让同时在等的别的 run 起步失败，所以握手用自己的 controller，只在所有带 signal 的等待者都中止、且没有不带 signal 的等待者（server 预校验、直接调用）时取消，取消即摘缓存。中止不是服务器不可用：`optional` 不告警、不吞成空表。没另加握手超时：缺省与 SDK 同为 60 秒时单加没有收益。
+- **先走旧握手，被拒再协商**（2026-12-24，Onkeep 建议 5）— 理由与边界见全景图「核心设计决策」同名条。结果只记在 `McpConnection` 上，不持久化；不用 SDK 的 `prior` 直连（它不发请求，`ready()` 会失去"已握手"的含义）。已知不覆盖：服务从只收新版退回只收旧版，拒绝没有固定形状，重建 Socket 即可。
+- **服务器要补充信息时回错误结果，不关 SDK 的自动续上**（2026-12-24）— 只带 `requestState` 要求稍后重试的由 SDK 续上是对的；要用户或模型输入的我们给不了，换成说得清的 `McpToolsError`，原错误在 `cause`。能力名来自服务器，只放长得像标识符的。
 - **0.1 不做** sampling / elicitation / resources / prompts / MCP Apps / OAuth 流程（`headers` 或自带 `fetch` 即可接简单鉴权）。
 
 
@@ -96,7 +101,11 @@ transport.create() → MCP SDK Transport → Client.connect
 
 ### MCP
 
-- **连接懒建、跨 run 复用、断了在下一次需要时按配方重建一次，不做退避重试** — 服务器死了那次调用是 isError、run 起步 list 失败缺省抛。"断了"含有状态 HTTP 服务器回 404（会话失效，SDK 不触发 onclose）：`tools/list` 在同一次调用里重握手，`tools/call` 只作废不重发；作废只清引用，同连接上的在途调用跑完才关旧 Client。
+- **连接懒建、跨 run 复用、断了在下一次需要时按配方重建一次，不做退避重试** — 服务器死了那次调用是 isError、run 起步 list 失败缺省抛。"断了"含有状态 HTTP 服务器回 404（会话失效，SDK 不触发 onclose）与服务器说不收这个协议版本（`-32022`）：`tools/list` 在同一次调用里重握手，`tools/call` 只作废不重发；作废只清引用，同连接上的在途调用跑完才关旧 Client。
+- **不要把建连改成直接用 SDK 的 `auto`** — 它先发 `server/discover`，HTTP 上旧服务对未知请求回 500 / 网页 / 202 / 不回应时直接报错、不退回旧版，现在能连的服务会连不上（踩坑 73）。先旧握手、被明确拒绝再协商；两次各用新的 Client 与传输。
+- **传给 SDK 的 `toolDefinition` 只有 `name` 与 `inputSchema`，别加 `outputSchema`** — 加了 SDK 就会校验结果，不合格就抛错；而工具已经执行，模型会以为失败而重做。也别去掉它、改靠 SDK 的列表缓存放参数头：缓存里的声明带 `outputSchema`，同样会校验。代价：带了它 SDK 不再自动重试 `-32020`，run 中途服务改了参数头声明，该工具报错到下个 run 重新列表为止（服务器在执行前拒绝，没有副作用）。
+- **协商的探测阶段不看 `signal`，靠关传输放手** — 去掉那个监听，停止要等满 60 秒探测超时。没人中止时照样要等：拒绝 `initialize`、又不回应 `server/discover` 的服务，报错从立即变成约 60 秒后。只波及本来就连不上的服务，接受；刻意不缩短探测超时，否则启动慢的新版服务会连不上。
+- **`callTimeoutMs` 对新版服务最坏约 2 倍** — 服务器要求稍后重试时 SDK 自动续上，单次超时按每轮算；`maxTotalTimeout` 只在两轮之间检查，最后一轮仍有完整的超时。
 - **注解只定缺省：readOnly → low、destructive → high + 要审批、其余 medium**（与 spec 的差异见不对称清单）。
 - **`listTools` 必须 `cacheMode: "bypass"`** — client 2.x 缓存列表结果，不绕过拿不到服务器此刻的表。
 - **起步握手与 `tools/list` 带 run 的 signal，但共用的握手只在全部等待者都放手（且没有不带 signal 的等待者）时才取消** — 一个 run 停止不能掐断别的 run 正在等的连接；被取消的握手不进缓存，下次从头连；中止不算"服务器挂了"，`optional: true` 不告警、不退回空表。

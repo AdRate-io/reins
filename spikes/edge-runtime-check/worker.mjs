@@ -162,8 +162,8 @@ async function probeStream(baseUrl, id, apiKey, label, api = "anthropic-messages
  * P1 ③：@reinsjs/tools-mcp 主入口（Streamable HTTP）在 workerd 里真连一台 MCP 服务器：
  * 起步 tools/list → 翻成 reins Tool → 调 echo → 翻结果。走的是官方 MCP client 的 workerd 条件导出（_shims）。
  */
-async function probeMcp(base) {
-  const socket = mcpTools({ transport: httpTransport({ url: `${base}/mcp` }) })
+async function probeMcp(base, path = "/mcp") {
+  const socket = mcpTools({ transport: httpTransport({ url: `${base}${path}` }) })
   const tools = await socket.tools({ log: null, model: { provider: "probe", id: "probe" }, hostTools: [] })
   const echo = tools.find((t) => t.name === "echo")
   const result = await echo.execute(
@@ -187,6 +187,14 @@ export default {
       if (url.pathname === "/mcp") {
         if (!env.MCP_BASE) return json({ ok: false, 原因: "未设 MCP_BASE" }, 400)
         return json(await probeMcp(env.MCP_BASE))
+      }
+      // 只收新版协议的服务器：旧握手被拒 → 协商。带回服务端收到的方法序列，"走没走到协商"由编排器据此判
+      if (url.pathname === "/mcp-modern") {
+        if (!env.MCP_BASE) return json({ ok: false, 原因: "未设 MCP_BASE" }, 400)
+        const seenUrl = `${env.MCP_BASE}/mcp-modern/seen`
+        await (await fetch(seenUrl)).text()
+        const result = await probeMcp(env.MCP_BASE, "/mcp-modern")
+        return json({ ...result, 服务端收到: await (await fetch(seenUrl)).json() })
       }
       if (url.pathname === "/fake") {
         if (!env.FAKE_BASE) return json({ ok: false, 原因: "未设 FAKE_BASE" }, 400)
@@ -230,6 +238,7 @@ export default {
           "/load",
           "/clock",
           "/mcp",
+          "/mcp-modern",
           "/fake",
           "/live",
           "/live-openai",

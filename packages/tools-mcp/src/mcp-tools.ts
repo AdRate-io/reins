@@ -78,7 +78,11 @@ export function mcpTools(options: McpToolsOptions): McpToolsSocket {
       // 明说破坏性的工具缺省要人点头；循环内置兜底会在没有 Socket 做主时直接转审批
       ...(risk === "high" ? { needsApproval: true } : {}),
       async execute(args, ctx) {
-        const callOptions = { timeoutMs, ...(ctx.signal ? { signal: ctx.signal } : {}) }
+        const callOptions = {
+          timeoutMs,
+          inputSchema: info.inputSchema,
+          ...(ctx.signal ? { signal: ctx.signal } : {}),
+        }
         // 占了池项就必须 release：在途计数挡住 evict 关连接，直到这次调用结束
         let entry: PoolEntry | undefined
         try {

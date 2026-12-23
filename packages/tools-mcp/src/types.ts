@@ -97,7 +97,10 @@ export interface McpToolsOptions {
    * 调用时按原名发给服务器。宿主工具与 MCP 工具同名时以宿主为准（core 静态贡献的既有规则）
    */
   prefix?: string
-  /** 单次 `tools/call` 超时毫秒，缺省 60_000；到点抛错 → 模型看到 isError 结果，循环不崩 */
+  /**
+   * 单次 `tools/call` 超时毫秒，缺省 60_000；到点抛错 → 模型看到 isError 结果，循环不崩。
+   * 新版协议的服务器可以要求客户端稍后重试同一次调用，这时整次调用最长约为它的 2 倍
+   */
   callTimeoutMs?: number
   /**
    * run 起步 `tools/list` 失败时怎么办。缺省 false：抛错，run 在写任何日志之前失败（fail-closed，宿主一定知道）。

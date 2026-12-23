@@ -13,8 +13,20 @@
  * （route 连接池跨会话共享同一个 McpConnection）。SDK 的 `Client.close()` 会以 "Connection closed" 拒掉全部待回应请求、
  * 中止在途 fetch，而此时 run 的 signal 并未中止——循环会写"失败"，写请求却可能已被服务器接收，模型一重试就是重复写。
  * 所以作废只清引用，旧 Client 等它上面的在途请求归零再关。
+ *
+ * MCP 有两代协议：2025 版用 `initialize` 握手，2026-07-28 版没有握手、用 `server/discover` 查询。这里**先走旧握手，
+ * 服务器明确拒绝了再用 SDK 的 `auto` 协商一次**。不直接开 `auto`：它先发 `server/discover`，HTTP 上旧服务对未知请求
+ * 回 500 / 网页 / 202 / 不回应时直接报错、不退回旧版，现在能连的服务会连不上。
  */
-import { Client, SdkHttpError, type Transport } from "@modelcontextprotocol/client"
+import {
+  Client,
+  ProtocolError,
+  ProtocolErrorCode,
+  SdkError,
+  SdkErrorCode,
+  SdkHttpError,
+  type Transport,
+} from "@modelcontextprotocol/client"
 import type { McpCallResult } from "./translate.js"
 import { toToolInfo } from "./translate.js"
 import { type McpToolInfo, McpToolsError, type McpTransport } from "./types.js"
@@ -43,6 +55,8 @@ export class McpConnection {
   private readonly inflight = new Map<Client, number>()
   /** 已作废、等在途归零再关的旧 Client。`close()` 收摊时一并关掉 */
   private readonly retired = new Set<Client>()
+  /** 上次协商出新版协议。只决定下次建连先试哪条路，不代表服务器此刻的版本 */
+  private modern = false
 
   constructor(
     readonly transport: McpTransport,
@@ -101,17 +115,7 @@ export class McpConnection {
   private startConnect(): PendingConnect {
     const controller = new AbortController()
     const promise = (async () => {
-      const client = new Client(this.options.clientInfo)
-      try {
-        // SDK 缺省 legacy 握手（2.6.0 仍是）：connect 的第二参是 RequestOptions，signal 传给 initialize 请求，中止时 SDK 自己 close 这个 Client
-        await client.connect(this.transport.create() as Transport, { signal: controller.signal })
-      } catch (err) {
-        throw new McpToolsError(
-          `Failed to connect to MCP server (${this.transport.label}): ${messageOf(err)}`,
-          this.transport.label,
-          { cause: err },
-        )
-      }
+      const client = await this.handshake(controller.signal)
       // 握手在取消的同一刻完成：等它的人都已放手、缓存也已摘掉，这条连接没人认领，关掉
       if (controller.signal.aborted) {
         closeQuietly(client)
@@ -137,6 +141,64 @@ export class McpConnection {
     return pending
   }
 
+  /**
+   * 建一个连好的 Client：先旧握手，被明确拒绝再协商；上次协商出新版的直接协商（见文件头）。
+   * 直接协商失败时清掉 `modern` 照常抛，下一次从旧握手开始——本次不多试
+   */
+  private async handshake(signal: AbortSignal): Promise<Client> {
+    let rejected: unknown
+    if (!this.modern) {
+      try {
+        return await this.connectLegacy(signal)
+      } catch (err) {
+        if (signal.aborted || !isRejectedHandshake(err)) throw this.connectError(messageOf(err), err)
+        rejected = err
+      }
+    }
+    try {
+      const client = await this.connectNegotiated(signal)
+      this.modern = client.getProtocolEra() === "modern"
+      return client
+    } catch (err) {
+      this.modern = false
+      // 两次都失败：第一次的错误在前，旧服务填错地址时报错开头与没有协商时一致
+      const first = rejected === undefined ? "" : `${messageOf(rejected)}; retried with version negotiation: `
+      throw this.connectError(`${first}${messageOf(err)}`, err)
+    }
+  }
+
+  /** 2025 版 `initialize` 握手（SDK 缺省，2.6.0 仍是）：signal 传给该请求，中止时 SDK 自己 close 这个 Client */
+  private async connectLegacy(signal: AbortSignal): Promise<Client> {
+    const client = new Client(this.options.clientInfo)
+    await client.connect(this.transport.create() as Transport, { signal })
+    return client
+  }
+
+  /**
+   * 用 SDK 的 `auto` 协商。它的探测阶段不看 signal（中止后要等满请求超时才放手），所以中止时由我们关掉这次的传输。
+   * 不写死版本号：SDK 升级支持更新的版本时自动跟上
+   */
+  private async connectNegotiated(signal: AbortSignal): Promise<Client> {
+    const client = new Client(this.options.clientInfo, { versionNegotiation: { mode: "auto" } })
+    const transport = this.transport.create() as Transport
+    const onAbort = () => closeQuietly(transport)
+    signal.addEventListener("abort", onAbort, { once: true })
+    try {
+      await client.connect(transport, { signal })
+      return client
+    } finally {
+      signal.removeEventListener("abort", onAbort)
+    }
+  }
+
+  private connectError(detail: string, cause: unknown): McpToolsError {
+    return new McpToolsError(
+      `Failed to connect to MCP server (${this.transport.label}): ${detail}`,
+      this.transport.label,
+      { cause },
+    )
+  }
+
   /** 取消一次没人等的握手：先从缓存摘掉，紧接着到来的调用方开新握手，而不是撞上这次注定失败的 */
   private cancelConnect(pending: PendingConnect, reason: unknown): void {
     if (this.connecting === pending) this.connecting = undefined
@@ -153,7 +215,7 @@ export class McpConnection {
   }
 
   /**
-   * 在 `client` 上发一个请求并计入在途数；撞会话失效（404）时把该连接作废。
+   * 在 `client` 上发一个请求并计入在途数；撞连接失效（`isConnectionStale`）时把该连接作废。
    * 在途数在 finally 里减：作废发生在 catch 里，此刻本请求仍算在途，所以旧 Client 至少要等本请求收尾才关
    */
   private async track<T>(client: Client, send: () => Promise<T>): Promise<T> {
@@ -161,7 +223,7 @@ export class McpConnection {
     try {
       return await send()
     } catch (err) {
-      if (isSessionGone(err)) this.discard(client)
+      if (isConnectionStale(err)) this.discard(client)
       throw err
     } finally {
       const left = (this.inflight.get(client) ?? 1) - 1
@@ -174,8 +236,8 @@ export class McpConnection {
   }
 
   /**
-   * 把这条连接作废（会话已失效）：清掉引用让下一次 `ensure()` 重建；旧 Client 上还有在途请求就等归零再关（见文件头）。
-   * 只在引用仍指向它时清：并发的几次调用同时撞 404，后到的不能把先到者刚重建的新连接清掉
+   * 把这条连接作废（会话已失效，或服务器不再收这个协议版本）：清掉引用让下一次 `ensure()` 重建；旧 Client 上还有在途请求就等归零再关（见文件头）。
+   * 只在引用仍指向它时清：并发的几次调用同时撞上失效，后到的不能把先到者刚重建的新连接清掉
    */
   private discard(client: Client): void {
     if (this.client === client) this.client = undefined
@@ -185,7 +247,7 @@ export class McpConnection {
 
   /**
    * `tools/list`（SDK 会自动翻完全部分页）。绕过 SDK 的列表缓存：每次 run 起步要的就是服务器此刻的表。
-   * 撞会话失效（404）时在同一次调用里重新握手、再 list 一次——只读请求，重放无副作用；再失败就照常抛
+   * 撞连接失效（`isConnectionStale`）时在同一次调用里重新握手、再 list 一次——只读请求，重放无副作用；再失败就照常抛
    */
   async listTools(signal?: AbortSignal): Promise<McpToolInfo[]> {
     let result: { tools: unknown[] }
@@ -193,7 +255,7 @@ export class McpConnection {
       try {
         result = await this.listOnce(signal)
       } catch (err) {
-        if (!isSessionGone(err)) throw err
+        if (!isConnectionStale(err)) throw err
         result = await this.listOnce(signal)
       }
     } catch (err) {
@@ -220,24 +282,39 @@ export class McpConnection {
 
   /**
    * `tools/call`。抛错（未知工具、断连、超时）交给调用方翻成 isError 结果。
-   * 撞会话失效（404）只把连接作废、照常抛，不在这里重建后重发：写操作重放的判断交给模型，下一次调用自然重建
+   * 撞连接失效（`isConnectionStale`）只把连接作废、照常抛，不在这里重建后重发：写操作重放的判断交给模型，下一次调用自然重建。
+   *
+   * `inputSchema` 是本 run 列表时拿到的声明：新版协议允许声明把某些参数同时放进 `Mcp-Param-*` 请求头，SDK 要看到声明才会放
+   * （我们绕过它的列表缓存，`route` 的调用连接更是从不列表）。**不要把 outputSchema 也传给 SDK**：它会据此校验结果，不合格就抛错，
+   * 而工具已经执行，模型会以为失败而重做
    */
   async callTool(
     name: string,
     args: unknown,
-    opts: { signal?: AbortSignal; timeoutMs: number },
+    opts: { signal?: AbortSignal; timeoutMs: number; inputSchema?: McpToolInfo["inputSchema"] },
   ): Promise<McpCallResult> {
     const client = await this.ensure()
     try {
       const result = await this.track(client, () =>
         client.callTool(
           { name, arguments: (args ?? {}) as Record<string, unknown> },
-          { timeout: opts.timeoutMs, ...(opts.signal ? { signal: opts.signal } : {}) },
+          {
+            timeout: opts.timeoutMs,
+            // 新版服务器可以要求"稍后重试"，SDK 自动续上（最多 10 轮），单次超时按每轮算；总预算压住累计时长。
+            // SDK 只在两轮之间检查它，最后一轮仍有完整的 timeout，所以最坏约 2 倍
+            maxTotalTimeout: opts.timeoutMs,
+            ...(opts.inputSchema
+              ? { toolDefinition: { name, inputSchema: opts.inputSchema as ObjectSchema } }
+              : {}),
+            ...(opts.signal ? { signal: opts.signal } : {}),
+          },
         ),
       )
       return result as McpCallResult
     } catch (err) {
-      // 这条错误会原样成为模型看到的 tool_result：没跟随的重定向先去掉目标路径，其余错误照抛
+      // 这条错误会原样成为模型看到的 tool_result：服务器要求补充信息的换成模型看得懂的话，没跟随的重定向先去掉目标路径，其余错误照抛
+      const unmet = inputRequiredText(err)
+      if (unmet !== undefined) throw new McpToolsError(unmet, this.transport.label, { cause: err })
       if (!isRedirect(err)) throw err
       throw new McpToolsError(
         `MCP tools/call failed (${this.transport.label}): ${messageOf(err)}`,
@@ -268,17 +345,69 @@ export class McpConnection {
   }
 }
 
+/** SDK 的 `toolDefinition` 要求 inputSchema 带字面 `type: "object"`；我们手上是服务器原样声明的纯数据 */
+type ObjectSchema = { type: "object"; [key: string]: unknown }
+
+/** 这些状态与协议版本无关（鉴权、代理、超时、限流），换一种握手也过不去 */
+const NOT_A_REJECTION = new Set([401, 403, 407, 408, 429])
+
 /**
- * 服务端说"这个会话不存在了"：Streamable HTTP 对带 `mcp-session-id` 的请求回 404（spec：客户端须开新会话）。
- * 不看正文：服务器回什么 JSON-RPC 错误码各家不一，状态码是 spec 定的判据
+ * 服务器**回了话、明确拒绝**旧握手，才值得换新版协商再试。断网、超时、5xx、鉴权失败都不算。
+ * JSON-RPC 错误不挑错误码：规范没规定只收新版的服务用哪个码拒绝 `initialize`
  */
-function isSessionGone(err: unknown): boolean {
-  return SdkHttpError.isInstance(err) && err.status === 404
+function isRejectedHandshake(err: unknown): boolean {
+  if (ProtocolError.isInstance(err)) return true
+  if (!SdkHttpError.isInstance(err)) return false
+  return err.status >= 400 && err.status < 500 && !NOT_A_REJECTION.has(err.status)
 }
 
-/** 关掉已作废的旧 Client：关不掉也无所谓，它的会话在服务端已经不存在了 */
-function closeQuietly(client: Client): void {
-  client.close().catch(() => {})
+/**
+ * 这条连接不能再用、该重建了。两种情况：
+ * - HTTP 404：有状态服务器对带 `mcp-session-id` 的请求说会话不存在（spec：客户端须开新会话）。不看正文——回什么 JSON-RPC
+ *   错误码各家不一，状态码是 spec 定的判据。新版协议里 404 的含义是"没有这个方法"，不是会话失效；刻意不区分，
+ *   那时作废一次无害（没有会话可丢，`tools/list` 只读）
+ * - 服务器说不支持这个协议版本：连接期间服务端升级成只收新版
+ */
+function isConnectionStale(err: unknown): boolean {
+  if (SdkHttpError.isInstance(err) && err.status === 404) return true
+  return isUnsupportedVersion(err)
+}
+
+/** `-32022` 有两种形状：SDK 解析成 ProtocolError 的，和旧版连接上原样留在 HTTP 400 正文里的 */
+function isUnsupportedVersion(err: unknown): boolean {
+  if (ProtocolError.isInstance(err)) return err.code === ProtocolErrorCode.UnsupportedProtocolVersion
+  if (!SdkHttpError.isInstance(err) || typeof err.data.text !== "string") return false
+  try {
+    const body = JSON.parse(err.data.text) as { error?: { code?: unknown } } | null
+    return body?.error?.code === ProtocolErrorCode.UnsupportedProtocolVersion
+  } catch {
+    return false
+  }
+}
+
+/**
+ * 服务器要求补充信息才肯完成调用、而我们给不了时，给模型看的话；不是这类错误返回 undefined。
+ * 三种来源：服务器检查客户端能力后拒绝（-32021）；不检查、直接回 input_required 而 SDK 没有处理器；反复要求重试满 10 轮
+ */
+function inputRequiredText(err: unknown): string | undefined {
+  if (SdkError.isInstance(err) && err.code === SdkErrorCode.InputRequiredRoundsExceeded)
+    return "The MCP server kept asking to continue this call and did not finish after 10 rounds. The call did not complete; some of its work may already have been done."
+  let needs: unknown[]
+  if (ProtocolError.isInstance(err) && err.code === ProtocolErrorCode.MissingRequiredClientCapability)
+    needs = Object.keys(
+      (err.data as { requiredCapabilities?: object } | undefined)?.requiredCapabilities ?? {},
+    )
+  else if (SdkError.isInstance(err) && err.code === SdkErrorCode.CapabilityNotSupported)
+    needs = [(err.data as { method?: unknown } | undefined)?.method]
+  else return undefined
+  // 值来自服务器，会进模型看到的文字：只放长得像标识符的
+  const what = needs.filter((n) => typeof n === "string" && /^[A-Za-z0-9/_-]{1,64}$/.test(n)).join(", ")
+  return `The MCP server needs additional input ${what ? `(${what}) ` : ""}before it can finish this call, and this client cannot provide it. The call did not complete. Calling it again the same way will hit the same request; pass the missing information in the arguments if the tool accepts it, or ask the user.`
+}
+
+/** 关掉不再要的 Client 或传输：关不掉也无所谓，没有人再用它 */
+function closeQuietly(target: Client | Transport): void {
+  target.close().catch(() => {})
 }
 
 /** SDK 只跟随同源、不改方法的重定向，其余以这个错误拒绝（凭据头、会话 id 与请求体不会发给别的源） */

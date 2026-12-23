@@ -336,6 +336,7 @@ pnpm changeset    # 改公开行为就加一条；发布前 pnpm changeset versi
 ### MCP（tools-mcp）
 
 - **连接懒建、跨 run 复用、断了下次按配方重建一次，不做退避重试**；`listTools` 必须 `cacheMode: "bypass"`。
+- **两代协议先走旧握手、被拒再协商，别改成直接 `auto`；传给 SDK 的声明不带 `outputSchema`**（踩坑 73）。
 - **HTTP 只跟随同源重定向，报错只留目标 origin**（路径可能带密钥）；不开放 SDK 的 `redirectPolicy`。
 - **一个 `WebStandardStreamableHTTPServerTransport` 只服务一个会话**，自己搭服务器用 `createMcpHandler(factory)`（踩坑 19）。
 - **模型侧工具名改写为 `^[A-Za-z0-9_-]{1,64}$`、撞名追加 `_N`**，实际名字看 `override` 收到的 `tool.name`。

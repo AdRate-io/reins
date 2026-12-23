@@ -106,6 +106,19 @@ after the SDK's 60-second request timeout. An abort is not an outage — it does
 The handshake is shared by every run waiting on the same connection, so it is cancelled only when all of them have
 given up; a cancelled handshake is not cached, and the next run connects from scratch.
 
+Both generations of the protocol work, with nothing to configure. The 2025 `initialize` handshake goes first; if the
+server explicitly rejects it, the client connects once more and negotiates the 2026-07-28 revision. A server that
+speaks both stays on the 2025 one. Network failures, timeouts, 5xx and authentication errors are not rejections and do
+not trigger the second attempt; if both attempts fail, the error carries both messages, the first one first. The result
+is remembered for reconnects. If a server drops the old revision while a connection is open, the connection is
+rebuilt under the same rules as an expired session above: `tools/list` recovers within the call, a `tools/call` is
+reported as an error and the next one succeeds.
+
+A server on the new revision may ask for additional input (elicitation, sampling, roots) before it finishes a call.
+That is not supported: the model gets an error result saying what was asked for and that the call did not complete, and
+the run goes on. A server may also ask the client to retry the same call later; that happens automatically, and the
+whole call is cut off after at most about twice `callTimeoutMs`.
+
 Call `close()` when you are done with a socket (process shutdown, or the host replaced the configuration). With
 `route`, `evict(key)` retires one credential's connection; see [Several credentials on one server](#several-credentials-on-one-server).
 

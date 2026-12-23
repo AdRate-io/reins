@@ -34,11 +34,26 @@ function makeServer() {
   return server
 }
 const handler = createMcpHandler(() => makeServer())
+/** 只收 2026-07-28 版协议的一台（`/mcp-modern`）：上面那台新旧都收，客户端走旧握手就成，测不到协商 */
+const modernHandler = createMcpHandler(() => makeServer(), { legacy: "reject", onerror: () => {} })
+/** `/mcp-modern` 收到的请求方法，按序；`GET /mcp-modern/seen` 读走并清空 */
+let modernSeen = []
 
 const port = Number(process.env.MCP_PORT ?? 8792)
 createServer(async (req, res) => {
   const chunks = []
   for await (const c of req) chunks.push(c)
+  const path = req.url ?? "/"
+  if (path === "/mcp-modern/seen") {
+    res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(modernSeen))
+    modernSeen = []
+    return
+  }
+  const modern = path === "/mcp-modern"
+  if (modern && req.method === "POST") {
+    const { id, method } = JSON.parse(Buffer.concat(chunks).toString("utf8"))
+    if (id !== undefined) modernSeen.push(method)
+  }
   const headers = new Headers()
   for (const [k, v] of Object.entries(req.headers)) {
     if (typeof v === "string") headers.set(k, v)
@@ -50,7 +65,7 @@ createServer(async (req, res) => {
     headers,
     ...(method === "GET" || method === "HEAD" ? {} : { body: Buffer.concat(chunks) }),
   })
-  const response = await handler.fetch(request)
+  const response = await (modern ? modernHandler : handler).fetch(request)
   res.writeHead(response.status, Object.fromEntries(response.headers))
   const reader = response.body?.getReader()
   if (!reader) return res.end()
