@@ -41,3 +41,4 @@ examples/eval/fixtures/onset-pause/data/
 # 宿主项目的 PRD 等资料，只供本地参考，不属于本仓库（宿主建议文档进 docs/archive/）
 宿主资料/
 spikes/memory-index/out/
+spikes/memory-stale/out/
