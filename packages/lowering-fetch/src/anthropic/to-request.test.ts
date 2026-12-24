@@ -902,3 +902,56 @@ describe("run 输入批遇到 pending 工具调用（输入多条草稿方案）
     expect(landingOf(on, bg)).toMatchObject({ kind: "exact", landing: "system" })
   })
 })
+
+describe("DeepSeek 官方端口：带 tool_use 的 assistant 必有思考块（BUG-261224-1）", () => {
+  const deepseek: FetchModel = {
+    ...opus,
+    provider: "deepseek",
+    id: "deepseek-flash",
+    baseUrl: "https://api.deepseek.com/anthropic",
+  }
+  const EMPTY = { type: "thinking", thinking: "", signature: "" }
+  const own = { provider: "deepseek", api: "anthropic-messages", model: "deepseek-flash" }
+  const assistants = (r: ReturnType<typeof encode>) =>
+    r.body.messages.filter((m) => m.role === "assistant").map((m) => m.content)
+
+  it("别家发起的调用：每条都在最前补空思考块，更早的往返也补；没有调用的那条不补", () => {
+    const events = [
+      user("q"),
+      thinking("想", { ...origin, thinkingSignature: "sig" }),
+      text("先查"),
+      call("a"),
+      result("a"),
+      call("b"),
+      result("b"),
+      text("好了"),
+      user("再来"),
+    ]
+    const r = encode(events, deepseek, { tools: true })
+    expect(assistants(r)).toMatchObject([
+      [EMPTY, { type: "text" }, { type: "tool_use", id: "a" }],
+      [EMPTY, { type: "tool_use", id: "b" }],
+      [{ type: "text" }],
+    ])
+    // 别家的思考照旧如实记成 dropped，补的空块不冒充它
+    expect(landingOf(r, events[1] as Event)?.kind).toBe("dropped")
+  })
+
+  it("自己的思考块在：原样回放，不再补", () => {
+    const events = [
+      user("q"),
+      thinking("想", { ...own, thinkingSignature: "sig" }),
+      ev("core.tool_call", "model", { toolCallId: "a", name: "f", args: {} }, { replay: own }),
+      result("a"),
+    ]
+    expect(assistants(encode(events, deepseek, { tools: true }))).toMatchObject([
+      [{ type: "thinking", thinking: "想", signature: "sig" }, { type: "tool_use" }],
+    ])
+  })
+
+  it("官方 Anthropic 与 DeepSeek 前面的中转站都不补：空签名在官方端口会被拒", () => {
+    const events = [user("q"), call("a"), result("a")]
+    for (const model of [opus, { ...deepseek, baseUrl: "https://relay.example.com/v1" }])
+      expect(assistants(encode(events, model, { tools: true }))).toMatchObject([[{ type: "tool_use" }]])
+  })
+})

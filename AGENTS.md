@@ -324,7 +324,7 @@ pnpm changeset    # 改公开行为就加一条；发布前 pnpm changeset versi
 - **pi 版 `requestOptions` 整体覆盖不合并**，丢了 `reasoningEffort` 就不开 reasoning。
 - **并行工具之间不能夹说明文本，DeepSeek 400**（踩坑 7）。
 - **fetch 版 `payload.body` 就是发出去的请求体**；鉴权头与 URL 在 `stream` 时才拼。
-- ⚠️ **DeepSeek 带 `tools` 时每条历史 assistant 都必须带 `reasoning_content`**，缺省 thinking 模式也会撞（踩坑 29）。
+- ⚠️ **DeepSeek 带 `tools` 时每条历史 assistant 都必须带 `reasoning_content`**，缺省 thinking 模式也会撞（踩坑 29）；它的 Anthropic 端口同理补空思考块（踩坑 75）。
 - **共用层 `eventsToIr` 只记事实，exact / lossy 由协议 encoder 判**，矩阵测试断言落点顺序。
 - **`tool_call.args` 是字符串 ⟺ 它就是线上原文**，二次编码读侧多解一层，规则在 core `decodeToolArgumentsText`。
 - **Chat 线只有思考的一轮整条不发**（踩坑 51）；工具结果图片缺省上浮到同批 tool 之后（踩坑 39）。

@@ -182,7 +182,7 @@ const DEEPSEEK_V4_PRO: FetchModel = {
  *   ——`capabilitiesOf` 对 Anthropic 线缺省按 Claude 型号正则推断，DeepSeek 的 id 不命中，必须在条目里写明；
  * - 图片：按型号逐个实测（`images` 由调用方给）；
  * - thinking：带工具的轮次产出带 signature 的 thinking 块，原样回放被接受，`thinkingReplay` 随 `reasoning` 为真。
- *   该端口不校验签名（篡改、去掉 thinking 块都回 200），所以跨协议续聊丢掉的思考不会让请求失败。
+ *   该端口不校验签名，但当前工具往返里外来的调用缺思考块会 400，encoder 补空块（`requiresThinkingWithToolUse`，BUG-261224-1）。
  * 不带 `chat` 方言（reasoning_content 只属于 Chat 线）；原生延迟加载由 `nativeDeferredByDefault` 按地址缺省开。
  */
 function deepseekAnthropicOf(chat: FetchModel, caps: { images: boolean }): FetchModel {

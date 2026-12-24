@@ -38,9 +38,20 @@ export function isDeepSeekOfficialBase(baseUrl: string): boolean {
   return DEEPSEEK_OFFICIAL_BASE.test(baseUrl)
 }
 
-function nativeDeferredByDefault(model: FetchModel): boolean {
-  if (model.provider === "anthropic") return true
+function isDeepSeekOfficial(model: FetchModel): boolean {
   return model.provider === "deepseek" && isDeepSeekOfficialBase(model.baseUrl)
+}
+
+function nativeDeferredByDefault(model: FetchModel): boolean {
+  return model.provider === "anthropic" || isDeepSeekOfficial(model)
+}
+
+/**
+ * DeepSeek 官方 Anthropic 端口：当前工具往返里，带 tool_use 的 assistant 没有思考块就 400，除非那个 id 是端口自己发的
+ * （BUG-261224-1，spikes/deepseek-anthropic-port/missing-thinking.mjs）。空思考块可过，encoder 据此补一个
+ */
+export function requiresThinkingWithToolUse(model: FetchModel): boolean {
+  return isDeepSeekOfficial(model)
 }
 
 export function capabilitiesOf(model: FetchModel): LoweringCapabilities {

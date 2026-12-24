@@ -39,6 +39,7 @@ import {
   systemNoteFrame,
   type ToolSpec,
 } from "@reinsjs/core"
+import { requiresThinkingWithToolUse } from "../capabilities.js"
 import {
   DEFERRED_NOTE,
   foreignOrigin,
@@ -495,6 +496,13 @@ function encodeOnce(
         const content = assistantBlocks(item.blocks, item.origin, target, landings, stale, thinking)
         // 全部块都没法下发（如只有无签名 thinking）时整条不发（空 content 的 assistant 厂商 400），user 侧内容继续并进同一条
         if (content.length === 0) break
+        // 端口要求工具调用带思考块时，没有可回放的就补空块（别家的、没签名的思考都已去掉）。每条都补、不看位置：前缀才稳定
+        if (
+          requiresThinkingWithToolUse(model) &&
+          content.some((b) => b.type === "tool_use") &&
+          !content.some((b) => b.type === "thinking")
+        )
+          content.unshift({ type: "thinking", thinking: "", signature: "" })
         flushNotes()
         messages.push({ role: "assistant", content })
         break
