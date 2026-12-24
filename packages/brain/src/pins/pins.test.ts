@@ -571,6 +571,26 @@ describe("pins：常驻快照按段刷新", () => {
     notesOf(events).filter((n) => pinMetaOf(n)?.snapshot === true)
   const compactNow = (id: string) => callTool(id, "compact", { summary: "Did step one.", keep: [] })
 
+  it("返回 { text, meta }：meta 并进说明、pin 键以本库为准；只有 meta 变了不算变，不追加", async () => {
+    const log = new InMemoryEventLog()
+    let n = 0
+    const snapshot = () => ({ text: " index ", meta: { mark: ++n, pin: "forged" } })
+    const sockets = [pins({ pins: [{ name: "memory", snapshot }], tool: false }), compact()]
+    const lowering = new ScriptedLowering([
+      { drafts: [callTool("c1", "compact", { summary: "S", keep_recent_turns: 0 })] },
+      { drafts: [say("好")] },
+    ])
+    await drain(runLoop(config(lowering, log, { sockets })))
+    const snaps = snapshotsOf(await all(log))
+    expect(snaps.map((s) => s.payload)).toEqual([
+      {
+        kind: "pin",
+        text: "index",
+        meta: { mark: 1, pin: { source: "host", spec: "memory", snapshot: true } },
+      },
+    ])
+  })
+
   it("开场取一份并标 snapshot；段内（同 run 多轮、跨 run 未整理）数据变了也不再取", async () => {
     const { state, snapshot } = source(["index v1", "index v2"])
     const sockets = [pins({ pins: [{ name: "memory", snapshot }], tool: false })]

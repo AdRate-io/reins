@@ -641,6 +641,39 @@ describe("reinsMiddleware：脑子模块", () => {
     expect((events[6] as CoreEventOf<"core.tool_result">).payload.isError).toBe(false)
   })
 
+  it("memory 改之前比对版本：同一批连续两次 create 同一路径都成功；看过后被用户改掉的 create 被拒并附上现在的内容", async () => {
+    const path = "/memories/a.md"
+    const f = fixture(
+      (_options, call) => {
+        if (call === 0)
+          return {
+            blocks: [
+              callTool("c1", "memory", { command: "create", path, file_text: "v1\n" }),
+              callTool("c2", "memory", { command: "create", path, file_text: "v2\n" }),
+            ],
+          }
+        if (call === 1) {
+          // 模型看过 v2 之后，用户在编辑器里改了它
+          void f.memoryStore.write(path, "v2\nfrom the user\n")
+          return { blocks: [callTool("c3", "memory", { command: "create", path, file_text: "v3\n" })] }
+        }
+        return { blocks: [say("好")] }
+      },
+      [memory()],
+    )
+    await f.run({ messages: [user("改一下")] })
+    const results = (await all(f.log)).filter(
+      (e): e is CoreEventOf<"core.tool_result"> => e.type === "core.tool_result",
+    )
+    expect(results.map((r) => [r.payload.toolCallId, r.payload.isError])).toEqual([
+      ["c1", false],
+      ["c2", false],
+      ["c3", true],
+    ])
+    expect(textOfParts(results[2]?.payload.content ?? [])).toContain("     2\tfrom the user")
+    expect(await f.memoryStore.read(path)).toBe("v2\nfrom the user\n")
+  })
+
   it("skills：菜单进系统提示，skill_read 的结果 trust=system、模型看到的不套 <untrusted>（与 runLoop 同一口径的 resultTrust）", async () => {
     const source = inlineSkills({
       ads: "---\nname: ads\ndescription: Change campaigns safely.\n---\n\nAlways read fresh state first.\n",

@@ -265,7 +265,7 @@ pnpm changeset    # 改公开行为就加一条；发布前 pnpm changeset versi
 | skills 单份 SKILL.md 不合规 | 跳过该份、告警一次 |
 | lazy-tools `groupOf` / `collapsed` 给了未声明的组名 | 按不分组列出 / 忽略该名，各告警一次 |
 | `trustMarkers: false` | 不加信任框（说明的类别标签照加） |
-| `MemoryStore` 没有 `writeIf` | 编辑与单文件改名退回覆盖写，告警一次 |
+| `MemoryStore` 没有 `writeIf` | 写、删与单文件改名退回直接覆盖，告警一次 |
 | handler `onEvent` 钩子抛错 | 只经 `warn` 报，不影响 run（挂住不返回会让会话永久 409） |
 | handler `onStop` 钩子抛错 | 只经 `warn` 报，不影响停止本身与应答 |
 | 宿主 `waitUntil` 同步抛错 | 只经 `warn` 报，名额照常驱动 |
@@ -310,7 +310,7 @@ pnpm changeset    # 改公开行为就加一条；发布前 pnpm changeset versi
 - **分支的模型别名只从任务事件 `meta` 取、不看当前 `models` 名册**；宿主停止、路由、恢复都按（类, 模型）取 agent。
 - **pins 常驻快照只在段起点取**（踩坑 57）；`memory({ index })` 由 memory 内部的 pins 写，宿主别再声明同名快照。
 - **`memories` 段归记忆工具独占**，skills 根带它即构造期拒绝——否则模型能写出 system 信任的技能。
-- **memory 写命令 `replayable: false`，编辑经 `writeIf` 以读到的内容为前提写回**，落空回冲突、不自动重试。
+- **memory 写命令 `replayable: false`，写与删经 `writeIf` 以读到的内容为前提**；覆盖、按行号插入、删除前先比对模型看到的是哪一版（`seenMemoryOf`），不符就不动、附上现在的内容。
 - **`fetch_blob` 按本会话引用授权**；pin 字数两成容差；`skill_read` 40k 字符硬上限（踩坑 22 / 23）。
 - **sessions 的回调按发起会话推出主人再判，`principal` 只作参考**；`session_search` 正文由库读出并复核 `canRead`。
 - **AdRate `skills install` 落盘的 SKILL.md 是存根**，接技能目录前先看正文（踩坑 21）。

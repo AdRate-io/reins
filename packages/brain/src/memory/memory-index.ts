@@ -64,16 +64,27 @@ function firstLineOf(content: string, maxChars: number): string {
   return ""
 }
 
-function entryOf(file: MemoryIndexFile, limits: Required<MemoryIndexLimits>): string {
+/** 一个文件的条目。`whole`：模型看完这一条就知道文件的全部内容（带全文的、空的） */
+function entryOf(
+  file: MemoryIndexFile,
+  limits: Required<MemoryIndexLimits>,
+): { block: string; whole: boolean } {
   const body = file.content.trim()
-  if (body.length === 0) return `${file.path} (empty)`
-  if (limits.estimate(body) <= limits.fullFileTokens) return `${file.path} (full)\n${body}`
+  if (body.length === 0) return { block: `${file.path} (empty)`, whole: true }
+  if (limits.estimate(body) <= limits.fullFileTokens)
+    return { block: `${file.path} (full)\n${body}`, whole: true }
   const line = firstLineOf(body, limits.firstLineMaxChars)
-  return line ? `${file.path} (first line)\n${line}` : `${file.path} (first line)`
+  return { block: line ? `${file.path} (first line)\n${line}` : `${file.path} (first line)`, whole: false }
 }
 
-/** 逐条累加的排版器：渲染（纯函数）与读取（读满即停）共用，排版只此一份 */
-function indexBuilder(limits: MemoryIndexLimits) {
+/**
+ * 逐条累加的排版器：渲染（纯函数）、读取（读满即停）与"删除文件夹被拒时列出里面的文件"共用，排版只此一份。
+ * `header` 给 null 即不要开头那句（也不计入预算）；`dir` 是末尾那句让模型去 view 的路径
+ */
+function indexBuilder(
+  limits: MemoryIndexLimits,
+  { header, dir }: { header: string | null; dir: string } = { header: MEMORY_INDEX_HEADER, dir: MEMORY_ROOT },
+) {
   const full: Required<MemoryIndexLimits> = {
     ...limits,
     firstLineMaxChars: limits.firstLineMaxChars ?? MEMORY_INDEX_FIRST_LINE_MAX_CHARS,
@@ -81,7 +92,9 @@ function indexBuilder(limits: MemoryIndexLimits) {
   }
   assertFirstLineMaxChars(full.firstLineMaxChars)
   const blocks: string[] = []
-  let used = full.estimate(MEMORY_INDEX_HEADER)
+  /** 放进来了、且模型看完就知道全部内容的文件 */
+  const whole: MemoryIndexFile[] = []
+  let used = header === null ? 0 : full.estimate(header)
   /** 放不下而省略的文件数：一旦大于 0，之后的条目都不再放（按路径顺序截断） */
   let omitted = 0
   /** 读取失败而跳过的文件数：不影响后面的条目，只计进末尾那句 */
@@ -98,7 +111,9 @@ function indexBuilder(limits: MemoryIndexLimits) {
   }
   return {
     addFile(file: MemoryIndexFile): void {
-      if (!push(entryOf(file, full))) omitted++
+      const entry = entryOf(file, full)
+      if (!push(entry.block)) omitted++
+      else if (entry.whole) whole.push(file)
     },
     /** 宿主声明、还没有文件的常设目录：放不下就算了（空目录，省掉不丢信息） */
     addEmptyDirectory(path: string): void {
@@ -115,14 +130,34 @@ function indexBuilder(limits: MemoryIndexLimits) {
       omitted += n
     },
     text(): string {
-      const parts = [MEMORY_INDEX_HEADER, ...blocks]
+      const parts = header === null ? [...blocks] : [header, ...blocks]
       const more = omitted + unread
       if (more > 0) {
-        parts.push(`…and ${more} more ${more === 1 ? "file" : "files"}; view \`${MEMORY_ROOT}\` to see them.`)
+        parts.push(`…and ${more} more ${more === 1 ? "file" : "files"}; view \`${dir}\` to see them.`)
       }
       return parts.join("\n\n")
     },
+    whole: whole as readonly MemoryIndexFile[],
   }
+}
+
+/** 排好版的文字，与其中模型看完就算看过的文件（被上限挤掉的、只露首行的不在内） */
+export interface RenderedMemoryFiles {
+  text: string
+  whole: readonly MemoryIndexFile[]
+}
+
+/**
+ * 列出一个文件夹里的全部文件，排版与记忆目录相同（内部用：删除文件夹被拒时附给模型看）。
+ * 上限用缺省值、不跟宿主的 `index` 选项走：没开目录时也要能用
+ */
+export function renderDirectoryFiles(files: readonly MemoryIndexFile[], dir: string): RenderedMemoryFiles {
+  const b = indexBuilder(
+    { fullFileTokens: DEFAULT_MEMORY_INDEX_FULL_FILE_TOKENS, maxTokens: DEFAULT_MEMORY_INDEX_MAX_TOKENS },
+    { header: null, dir },
+  )
+  for (const f of files) b.addFile(f)
+  return { text: b.text(), whole: b.whole }
 }
 
 type IndexEntry = { kind: "file"; path: string } | { kind: "dir"; path: string }
@@ -197,6 +232,15 @@ export async function loadMemoryIndex(
   limits: MemoryIndexLimits,
   opts: LoadMemoryIndexOptions = {},
 ): Promise<string | undefined> {
+  return (await readMemoryIndex(fs, limits, opts))?.text
+}
+
+/** `loadMemoryIndex` 的本体，另带出"模型看完就算看过"的文件（内部用：memory() 把它们的摘要记进快照说明） */
+export async function readMemoryIndex(
+  fs: MemoryFs,
+  limits: MemoryIndexLimits,
+  opts: LoadMemoryIndexOptions = {},
+): Promise<RenderedMemoryFiles | undefined> {
   const { signal, onReadError } = opts
   const paths = (await fs.listUnder(MEMORY_ROOT)).filter(isReachable)
   const entries = entriesOf(paths, fs.directories ?? [])
@@ -244,5 +288,5 @@ export async function loadMemoryIndex(
   }
   // 列出来的文件读的时候全没了、也没有常设目录：与空目录同一句话
   if (shown === 0 && !b.saturated) return undefined
-  return b.text()
+  return { text: b.text(), whole: b.whole }
 }

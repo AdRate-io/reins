@@ -13,15 +13,20 @@
  * `rename` 目录与 `delete` 目录不是原子的（MemoryStore 没有事务）；顺序都是"先写后删"，中途失败最多多出重复，不会丢。
  *
  * 并发（BUG-261212-7）：两个会话可能同时改同一份记忆（同一用户多开、共享命名空间），会话租约管不到。
- * 存储有条件写（`MemoryFs.writeIf`）时，"读 → 改 → 写回"的 `str_replace` / `insert` 与单文件 `rename` 都把读到的版本带进写入，
- * 中间被别人改过就不写、回冲突让模型重读（不自动重试：按行号插入的位置可能已经变了）。结果总等价于某种串行顺序。
- * `create`（本来就是整份覆盖）与单文件 `delete` 与别人的编辑交错时本就等价于某种串行顺序，不走条件写；
- * 目录级 `rename` / `delete` 是多文件操作，仍有残余窗口（与别人的编辑交错时可能删掉刚改过的文件）。
- * 没有条件写的存储退回覆盖写（memory.ts 告警一次）。
+ * 存储有条件写（`MemoryFs.writeIf`）时，写与删都把这条命令读到的版本带进去，中间被别人改过就不动、回冲突让模型重读
+ * （不自动重试：按行号插入的位置可能已经变了）。目录 `delete` 逐个文件条件删除，被改过的留下、如实说；
+ * 目录 `rename` 仍有残余窗口（与别人的编辑交错时可能带走旧内容）。没有条件写的存储退回覆盖写（memory.ts 告警一次）。
+ *
+ * 过期（2026-12-25，Onkeep 建议 9）：条件写只管一条命令之内，管不到"模型手里的内容早已过期"。给了 `seen` 时，会盖掉或
+ * 放错位置的操作先比对模型看到的是不是现在这一版（seen.ts）：覆盖已有文件的 `create`、`insert_line` > 0 的 `insert`、`delete`。
+ * 不符就什么都不动，把现在的内容附上——附过就算看过，模型下一步可以直接重做。`str_replace` 原文对不上自然会失败，
+ * `rename` 不改内容，都不比。不设开关：模型总有办法继续，关掉的后果是用户数据无声丢失。
  */
-import type { MemoryStore } from "@reinsjs/core"
+import type { MemoryOpPayload, MemoryStore } from "@reinsjs/core"
 import { byteLength, formatFileView, humanSize, numbered, splitLines } from "../shared/view.js"
+import { type MemoryIndexFile, renderDirectoryFiles } from "./memory-index.js"
 import { isUnder, MEMORY_ROOT, resolveMemoryPath } from "./paths.js"
+import { contentDigest, directoryDigest } from "./seen.js"
 
 // 度量与行号格式在 ../shared/view.ts（与 skills 共用，S1 抽出）；这里再导出是为了不改本模块的公开面
 export { byteLength, humanSize }
@@ -254,9 +259,15 @@ export interface MemoryOutcome {
   /** 给模型看的文字 */
   text: string
   isError: boolean
-  /** 成功时的留痕要素（memory_op 载荷）；失败为 undefined */
-  op?: { op: MemoryOp; path: string; toPath?: string; bytes?: number }
+  /**
+   * 要留的痕（`memory_op` 载荷），按顺序。失败时通常没有；例外是因内容已过期被拒绝（附给模型看的内容记成 `view`）
+   * 与文件夹只删掉一部分（记成 `delete`）
+   */
+  ops?: readonly MemoryOpPayload[]
 }
+
+/** 模型看到的各路径是哪一版（`seenMemoryOf`）。只在需要比对时才调：它要读整条会话日志 */
+export type SeenMemory = () => Promise<ReadonlyMap<string, string>>
 
 /** 某个字符偏移落在第几行（1-indexed） */
 function lineOfOffset(content: string, offset: number): number {
@@ -273,26 +284,53 @@ function snippetAround(content: string, centerLine: number, spanLines: number, c
   return numbered(lines.slice(from - 1, to), from)
 }
 
-const ok = (text: string, op: NonNullable<MemoryOutcome["op"]>): MemoryOutcome => ({
-  text,
-  isError: false,
-  op,
-})
+const ok = (text: string, op: MemoryOpPayload): MemoryOutcome => ({ text, isError: false, ops: [op] })
 const fail = (text: string): MemoryOutcome => ({ text, isError: true })
 const notFound = (path: string) => fail(`The path ${path} does not exist. Please provide a valid path.`)
-/** 条件写落空：读到之后被别的会话改过（或删了），这次什么都没写。不写 memory_op；不自动重试，交给模型重读后再改 */
+/** 条件写落空：这条命令读到之后被别的会话改过（或删了），什么都没动。不写 memory_op；不自动重试，交给模型重读后再改 */
 const conflict = (path: string) =>
   fail(
     `Error: The file ${path} was changed or removed by another session after it was read; nothing was written. View it again and redo the edit.`,
   )
 
 /**
- * 编辑类写回：有条件写就以读到的内容为前提（被别人改过即返回 false），没有就退回覆盖写（BUG-261212-7）
+ * 写回（`next` 为 null 即删除）：有条件写就以读到的内容为前提（被别人改过即返回 false），没有就直接写（BUG-261212-7）
  */
-async function writeBack(fs: MemoryFs, path: string, readContent: string, next: string): Promise<boolean> {
+async function writeBack(
+  fs: MemoryFs,
+  path: string,
+  readContent: string | null,
+  next: string | null,
+): Promise<boolean> {
   if (fs.writeIf) return fs.writeIf(path, readContent, next)
-  await fs.write(path, next)
+  await (next === null ? fs.delete(path) : fs.write(path, next))
   return true
+}
+
+/**
+ * 模型看到的不是现在这一版（或没看过）就拒绝，附上现在的内容；看过返回 undefined。没给 `seen` 不比对。
+ * `digest` 是现在内容的摘要
+ */
+async function refuseUnseen(
+  path: string,
+  content: string,
+  digest: string,
+  seen: SeenMemory | undefined,
+  limits: MemoryLimits,
+): Promise<MemoryOutcome | undefined> {
+  if (!seen) return undefined
+  const last = (await seen()).get(path)
+  if (last === digest) return undefined
+  const why =
+    last === undefined
+      ? `Nothing was changed: ${path} exists and you have not seen its content in this session. This is the file now; if your change still makes sense, redo it with this content in mind.`
+      : `Nothing was changed: ${path} is no longer the version you last saw, so this command was based on outdated content. The user or another session may have edited it. This is the file now; if your change still makes sense, redo it against this version and keep what others added.`
+  const v = formatFileView(path, content, { maxChars: limits.maxViewChars, rangeField: "view_range" })
+  return {
+    text: `${why}\n\n${v.text}`,
+    isError: true,
+    ops: [{ op: "view", path, bytes: byteLength(content), digest }],
+  }
 }
 
 async function isDirectory(fs: MemoryFs, path: string): Promise<boolean> {
@@ -320,22 +358,24 @@ function checkSize(path: string, content: string, limits: MemoryLimits): MemoryO
   )
 }
 
+/** 执行一条命令。不给 `seen` 就不比对模型看到的是哪一版（直接当存储函数用时） */
 export async function executeMemoryCommand(
   fs: MemoryFs,
   cmd: MemoryCommand,
   limits: MemoryLimits,
+  seen?: SeenMemory,
 ): Promise<MemoryOutcome> {
   switch (cmd.command) {
     case "view":
       return view(fs, cmd.path, cmd.viewRange, limits)
     case "create":
-      return create(fs, cmd.path, cmd.fileText, limits)
+      return create(fs, cmd.path, cmd.fileText, limits, seen)
     case "str_replace":
       return strReplace(fs, cmd.path, cmd.oldStr, cmd.newStr, limits)
     case "insert":
-      return insert(fs, cmd.path, cmd.insertLine, cmd.insertText, limits)
+      return insert(fs, cmd.path, cmd.insertLine, cmd.insertText, limits, seen)
     case "delete":
-      return remove(fs, cmd.path)
+      return remove(fs, cmd.path, limits, seen)
     case "rename":
       return rename(fs, cmd.oldPath, cmd.newPath)
   }
@@ -354,7 +394,12 @@ async function view(
   }
   const v = formatFileView(path, content, { range, maxChars: limits.maxViewChars, rangeField: "view_range" })
   if (v.error !== undefined) return fail(v.error)
-  return ok(v.text, { op: "view", path, bytes: byteLength(content) })
+  return ok(v.text, {
+    op: "view",
+    path,
+    bytes: byteLength(content),
+    digest: await contentDigest(content),
+  })
 }
 
 /** 目录列表：最多两层深，目录只列名字与合计大小，与参考实现的格式一致（大小 TAB 路径） */
@@ -400,6 +445,7 @@ async function create(
   path: string,
   fileText: string,
   limits: MemoryLimits,
+  seen: SeenMemory | undefined,
 ): Promise<MemoryOutcome> {
   if (path === MEMORY_ROOT) return fail(`Error: ${MEMORY_ROOT} is the memory root directory, not a file.`)
   const existing = await fs.read(path)
@@ -408,13 +454,17 @@ async function create(
   }
   const tooBig = checkSize(path, fileText, limits)
   if (tooBig) return tooBig
-  await fs.write(path, fileText)
-  const bytes = byteLength(fileText)
+  // 内容逐字相同时覆盖不丢东西：上次写完、结果没送达（"结果未知"）后重做就是这样
+  if (existing !== null && existing !== fileText) {
+    const refused = await refuseUnseen(path, existing, await contentDigest(existing), seen, limits)
+    if (refused) return refused
+  }
+  if (!(await writeBack(fs, path, existing, fileText))) return conflict(path)
   return ok(
     existing === null
       ? `File created successfully at: ${path}`
       : `File created successfully at: ${path} (replaced the previous content)`,
-    { op: "create", path, bytes },
+    { op: "create", path, bytes: byteLength(fileText), digest: await contentDigest(fileText) },
   )
 }
 
@@ -448,7 +498,13 @@ async function strReplace(
   const span = Math.max(1, newStr.split("\n").length)
   return ok(
     `The memory file has been edited.\nHere's a snippet of ${path} around the edit:\n${snippetAround(next, line, span)}`,
-    { op: "str_replace", path, bytes: byteLength(next) },
+    {
+      op: "str_replace",
+      path,
+      bytes: byteLength(next),
+      digest: await contentDigest(next),
+      baseDigest: await contentDigest(content),
+    },
   )
 }
 
@@ -458,9 +514,17 @@ async function insert(
   insertLine: number,
   insertText: string,
   limits: MemoryLimits,
+  seen: SeenMemory | undefined,
 ): Promise<MemoryOutcome> {
   const r = await readForEdit(fs, path)
   if ("error" in r) return r.error
+  const baseDigest = await contentDigest(r.content)
+  // 行号是照模型看到的那一版给的。先于行号范围检查：用户删短了文件时，要让它看到现在的内容，不是只收到一句越界。
+  // 插在最前面（0）位置不会错，不比
+  if (insertLine > 0) {
+    const refused = await refuseUnseen(path, r.content, baseDigest, seen, limits)
+    if (refused) return refused
+  }
   const { lines, trailingNewline } = splitLines(r.content)
   if (insertLine > lines.length) {
     return fail(
@@ -476,11 +540,16 @@ async function insert(
   if (!(await writeBack(fs, path, r.content, next))) return conflict(path)
   return ok(
     `The file ${path} has been edited.\nHere's a snippet of ${path} around the edit:\n${snippetAround(next, insertLine + 1, inserted.length)}`,
-    { op: "insert", path, bytes: byteLength(next) },
+    { op: "insert", path, bytes: byteLength(next), digest: await contentDigest(next), baseDigest },
   )
 }
 
-async function remove(fs: MemoryFs, path: string): Promise<MemoryOutcome> {
+async function remove(
+  fs: MemoryFs,
+  path: string,
+  limits: MemoryLimits,
+  seen: SeenMemory | undefined,
+): Promise<MemoryOutcome> {
   if (path === MEMORY_ROOT) {
     return fail(
       `Error: The memory root ${MEMORY_ROOT} cannot be deleted. Delete individual files or directories under it.`,
@@ -488,7 +557,9 @@ async function remove(fs: MemoryFs, path: string): Promise<MemoryOutcome> {
   }
   const content = await fs.read(path)
   if (content !== null) {
-    await fs.delete(path)
+    const refused = await refuseUnseen(path, content, await contentDigest(content), seen, limits)
+    if (refused) return refused
+    if (!(await writeBack(fs, path, content, null))) return conflict(path)
     return ok(`Successfully deleted ${path}`, { op: "delete", path, bytes: byteLength(content) })
   }
   const children = await fs.listUnder(path)
@@ -497,12 +568,73 @@ async function remove(fs: MemoryFs, path: string): Promise<MemoryOutcome> {
       return fail(`Error: The directory ${path} is empty; there is nothing to delete`)
     return fail(`Error: The path ${path} does not exist`)
   }
-  let bytes = 0
+  // 先全部读出并比对，通过后才动手：有一个不符就一个都不删
+  const files: MemoryIndexFile[] = []
   for (const child of children) {
-    bytes += byteLength((await fs.read(child)) ?? "")
-    await fs.delete(child)
+    const text = await fs.read(child)
+    if (text !== null) files.push({ path: child, content: text })
   }
-  return ok(`Successfully deleted ${path} (${children.length} files)`, { op: "delete", path, bytes })
+  if (files.length === 0) return fail(`Error: The path ${path} does not exist`)
+  const refused = await refuseUnseenDirectory(path, files, seen)
+  if (refused) return refused
+
+  let bytes = 0
+  let deletedAny = false
+  /** 读到之后被别人改过、留下的；同时被别人删掉的不算（反正也没了） */
+  const kept: string[] = []
+  for (const f of files) {
+    if (await writeBack(fs, f.path, f.content, null)) {
+      bytes += byteLength(f.content)
+      deletedAny = true
+    } else if ((await fs.read(f.path)) !== null) {
+      kept.push(f.path)
+    }
+  }
+  const op: MemoryOpPayload = { op: "delete", path, bytes }
+  if (kept.length === 0) return ok(`Successfully deleted ${path} (${files.length} files)`, op)
+  return {
+    text: `Error: ${path} was only partly deleted: ${files.length - kept.length} of ${files.length} files are gone. These were changed by another session in the meantime and were left as they are: ${kept.join(", ")}. View them before deciding whether they should still go.`,
+    isError: true,
+    ...(deletedAny ? { ops: [op] } : {}),
+  }
+}
+
+/**
+ * 删文件夹前的比对：里面每个文件都看过现在这一版，或这个文件夹刚按现在的样子列给模型看过，就放行（返回 undefined）。
+ * 否则列出里面的全部文件：再删一次即可，不用逐个打开。带了全文的和空的也算看过了，之后逐个动它们不会再被拦
+ */
+async function refuseUnseenDirectory(
+  dir: string,
+  files: readonly MemoryIndexFile[],
+  seen: SeenMemory | undefined,
+): Promise<MemoryOutcome | undefined> {
+  if (!seen) return undefined
+  const digests = new Map(
+    await Promise.all(files.map(async (f) => [f.path, await contentDigest(f.content)] as const)),
+  )
+  const listed = await directoryDigest(
+    [...digests].map(([path, digest]) => ({ path, digest })),
+    dir,
+  )
+  const last = await seen()
+  if (last.get(dir) === listed || [...digests].every(([path, digest]) => last.get(path) === digest))
+    return undefined
+  const { text, whole } = renderDirectoryFiles(files, dir)
+  return {
+    text: `Nothing was deleted: ${dir} contains files you have not seen in their current version. These are its files now; if they should still go, delete the directory again.\n\n${text}`,
+    isError: true,
+    ops: [
+      { op: "view", path: dir, digest: listed },
+      ...whole.map(
+        (f): MemoryOpPayload => ({
+          op: "view",
+          path: f.path,
+          bytes: byteLength(f.content),
+          digest: digests.get(f.path) as string,
+        }),
+      ),
+    ],
+  }
 }
 
 async function rename(fs: MemoryFs, oldPath: string, newPath: string): Promise<MemoryOutcome> {

@@ -140,6 +140,16 @@ const PAIRS: [string, Input, Input][] = [
     { command: "rename", old_path: "/memories/todo.md", new_path: "/memories/done.md" },
     { command: "str_replace", path: "/memories/todo.md", old_str: "- a", new_str: "- a (B)" },
   ],
+  [
+    "create × str_replace",
+    { command: "create", path: "/memories/todo.md", file_text: "- rewritten by A\n" },
+    { command: "str_replace", path: "/memories/todo.md", old_str: "- a", new_str: "- a (B)" },
+  ],
+  [
+    "delete × insert",
+    { command: "delete", path: "/memories/todo.md" },
+    { command: "insert", path: "/memories/todo.md", insert_line: 0, insert_text: "- from B" },
+  ],
 ]
 
 describe("记忆条件写：两个会话改同一文件，结果等价于某种串行顺序（BUG-261212-7）", () => {
@@ -161,7 +171,7 @@ describe("记忆条件写：两个会话改同一文件，结果等价于某种�
         if (schedule === "both read first") {
           // 读都在写之前：必有一边撞上冲突，且它什么都没写（上面已按"只跑了另一边"核对文件）
           expect([ra, rb].filter((r) => r.isError && r.text.includes(CONFLICT))).toHaveLength(1)
-          expect([ra, rb].filter((r) => r.op !== undefined)).toHaveLength(1)
+          expect([ra, rb].filter((r) => r.ops !== undefined)).toHaveLength(1)
         }
       })
     }
@@ -240,7 +250,7 @@ describe("单文件 rename 的条件写分支", () => {
     })
     const out = await run(store, RENAME)
     expect(out.isError).toBe(true)
-    expect(out.op).toBeUndefined()
+    expect(out.ops).toBeUndefined()
     expect(out.text).toBe(
       "Error: The file /memories/a.md was changed or removed by another session after it was read; nothing was renamed. View it again and redo the rename.",
     )
@@ -276,6 +286,45 @@ describe("单文件 rename 的条件写分支", () => {
     const out = await run(store, RENAME)
     expect(out).toEqual({ text: "Error: The destination /memories/b.md already exists", isError: true })
     expect(await store.read("/memories/b.md")).toBeNull()
+  })
+})
+
+describe("整份覆盖与删除也带上读到的版本（2026-12-25）", () => {
+  it.each([
+    ["create", { command: "create", path: "/memories/a.md", file_text: "new" }],
+    ["delete", { command: "delete", path: "/memories/a.md" }],
+  ])("%s：读到之后、动手之前别人改了，回冲突，别人的改动还在", async (_name, input) => {
+    const inner = new InMemoryMemoryStore()
+    await inner.write("/memories/a.md", "mine")
+    const store: MemoryStore = {
+      ...fourMethods(inner),
+      read: async (p) => {
+        const out = await inner.read(p)
+        await inner.write(p, "edited by B")
+        return out
+      },
+      writeIf: (p, e, c) => inner.writeIf(p, e, c),
+    }
+    const out = await run(store, input)
+    expect(out.isError).toBe(true)
+    expect(out.text).toContain(CONFLICT)
+    expect(await inner.read("/memories/a.md")).toBe("edited by B")
+  })
+
+  it("create 一个不存在的文件，动手之前别人建了同名的：回冲突，不盖掉", async () => {
+    const inner = new InMemoryMemoryStore()
+    const store: MemoryStore = {
+      ...fourMethods(inner),
+      list: async (p) => {
+        const out = await inner.list(p)
+        await inner.write("/memories/a.md", "theirs")
+        return out
+      },
+      writeIf: (p, e, c) => inner.writeIf(p, e, c),
+    }
+    const out = await run(store, { command: "create", path: "/memories/a.md", file_text: "mine" })
+    expect(out.isError).toBe(true)
+    expect(await inner.read("/memories/a.md")).toBe("theirs")
   })
 })
 
@@ -344,7 +393,8 @@ describe("memory 工具 × 条件写", () => {
           callTool("c1", MEMORY_TOOL_NAME, {
             command: "insert",
             path: "/memories/todo.md",
-            insert_line: 1,
+            // 0 行不比对"模型看没看过"（seen.test.ts）：这里测的是条件写
+            insert_line: 0,
             insert_text: "- b",
           }),
         ],
@@ -467,7 +517,8 @@ describe("memory 工具 × 条件写", () => {
           callTool("c1", MEMORY_TOOL_NAME, {
             command: "insert",
             path: "/memories/todo.md",
-            insert_line: 1,
+            // 0 行不比对"模型看没看过"（seen.test.ts）：这里测的是条件写
+            insert_line: 0,
             insert_text: "- b",
           }),
         ],
@@ -475,7 +526,7 @@ describe("memory 工具 × 条件写", () => {
       { drafts: [say("好")] },
     ])
     expect((await drain(runLoop({ ...baseConfig(store, socket), log, lowering }))).status).toBe("done")
-    expect(await inner.read("/memories/todo.md")).toBe("- a\n- b\n")
+    expect(await inner.read("/memories/todo.md")).toBe("- b\n- a\n")
     expect(warnings).toHaveLength(2)
   })
 

@@ -152,7 +152,8 @@ export interface HandoffPayload {
 
 /**
  * 模型读写记忆留痕。op 与 Anthropic memory_20250818 工具的 command 同名。
- * 只在操作成功时记录（失败的尝试已由 tool_call 入参 + tool_result(isError) 留痕）。
+ * 记的是"模型读到了什么、改成了什么"：操作成功时记；改动因内容已过期被拒绝时，拒绝里附给模型看的内容也记成 `view`。
+ * 其余失败不记（已由 tool_call 入参 + tool_result(isError) 留痕）。
  */
 export interface MemoryOpPayload {
   op: "view" | "create" | "str_replace" | "insert" | "delete" | "rename"
@@ -162,6 +163,13 @@ export interface MemoryOpPayload {
   toPath?: string
   /** 涉及的 UTF-8 字节数：view 是读到的、写类是写后的大小、delete / rename 是涉及的文件总量；目录列表不记 */
   bytes?: number
+  /**
+   * 这次操作后（view 是读到的）文件内容的摘要，据此判断模型看到的是不是现在这一版（2026-12-25）。
+   * 目录 `view` 不带；删除文件夹被拒时是"列给模型看的那批文件"的摘要。可选字段，不升版本
+   */
+  digest?: string
+  /** 编辑类：改之前那一版的摘要。模型看过那一版，改完的才算看过。可选字段，不升版本 */
+  baseDigest?: string
 }
 
 // ---- 预算与运行控制 ----

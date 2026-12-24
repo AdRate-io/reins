@@ -6,7 +6,8 @@
  * - **给它能力**：六个 command 在 MemoryStore 上执行（commands.ts），文案对齐参考实现，模型已有的习惯直接迁移
  * - **给它边界**：每个路径先规范化再碰存储（paths.ts，拒绝 `..` / 反斜杠 / 百分号编码，只认 `/memories` 之下）；
  *   单文件大小与单次 view 的字符上限；宿主可用 `namespace` 给每个 principal 一块独立的 /memories
- * - **给它记录**：每次成功的读写留一条 `memory_op` 事件（模型不可见，见投影过滤），供配额统计、回放、eval
+ * - **给它记录**：每次成功的读写留一条 `memory_op` 事件（模型不可见，见投影过滤），供配额统计、回放、eval，
+ *   也据此判断模型看到的是不是现在这一版（seen.ts）：会盖掉别人改动的命令不照旧内容执行，附上现在的内容让它重做
  * 记什么、什么时候记，判断在模型；规则提示只给经验（rules.ts）。
  *
  * 为什么是自定义工具而不是 Anthropic 的原生 `memory_20250818` 类型：降级层 pi-ai 不支持 provider-defined 工具，
@@ -19,7 +20,7 @@
  * 是让它看见（感知），打开哪份仍由模型定。时机交给内部的 pins 常驻快照，内容见 memory-index.ts。
  */
 import type { Principal, Socket, SocketSetup, Tool, ToolContext, TurnContext } from "@reinsjs/core"
-import { pins, type SnapshotTrust } from "../pins/pins.js"
+import { pins, type SnapshotContent, type SnapshotTrust } from "../pins/pins.js"
 import { ownsTool, ownToolsGuard } from "../shared/own-tools.js"
 import { isCanonicalKeyPrefix } from "../shared/paths.js"
 import {
@@ -38,10 +39,10 @@ import {
   assertFirstLineMaxChars,
   DEFAULT_MEMORY_INDEX_FULL_FILE_TOKENS,
   DEFAULT_MEMORY_INDEX_MAX_TOKENS,
-  loadMemoryIndex,
   MEMORY_INDEX_FIRST_LINE_MAX_CHARS,
   MEMORY_INDEX_PIN_NAME,
   type MemoryIndexLimits,
+  readMemoryIndex,
 } from "./memory-index.js"
 import { hasMemorySegment, MEMORY_ROOT, resolveMemoryPath } from "./paths.js"
 import {
@@ -55,6 +56,7 @@ import {
   MEMORY_TOOL_DESCRIPTION,
   MEMORY_TOOL_NAME,
 } from "./rules.js"
+import { contentDigest, seenMemoryOf } from "./seen.js"
 
 /**
  * namespace 拿得到的上下文：会话与 principal。工具调用与取索引两条路径交的都是这两项（取索引那一刻没有工具调用）。
@@ -257,13 +259,20 @@ export function memory(opts: MemoryOptions = {}): Socket {
         }
       }
       const fs = bindMemoryFs(ctx.memory, prefix, directories)
-      const outcome = await executeMemoryCommand(fs, cmd, limits)
-      if (outcome.op) {
+      // 从日志推、在这里现读：TanStack 路径先对整批跑完 beforeTool 才开始执行，在钩子里判会漏掉同批前面刚写的，
+      // 误拦"连续改同一个文件"。只有覆盖、删除、按行号插入才读一次。读日志抛错照常抛出：工具失败、什么都不写
+      const seen = async () => {
+        const rows: unknown[] = []
+        for await (const row of ctx.log.read(ctx.sessionId)) rows.push(row)
+        return seenMemoryOf(rows, ctx.toolCallId)
+      }
+      const outcome = await executeMemoryCommand(fs, cmd, limits, seen)
+      for (const op of outcome.ops ?? []) {
         // 留痕排在 tool_result 之前（循环保证）；模型不可见，给配额 / 回放 / eval 看
         ctx.emit({
           type: "core.memory_op",
           actor: "model",
-          payload: outcome.op,
+          payload: op,
           provenance: { source: MEMORY_SOCKET_NAME, ref: ctx.toolCallId },
         })
       }
@@ -330,7 +339,7 @@ export function memory(opts: MemoryOptions = {}): Socket {
      * 段内模型可能已写过记忆，沿用它会对模型说假话（"目录是空的"而其实不是），规则只教了"说没加载出来时自己 view"。
      * 宿主中止时返回 undefined（不留痕、不告警）。不抛错：pins 的快照抛错会让 run 失败，记忆读不出来不该拖垮任务
      */
-    const snapshot = async (ctx: TurnContext): Promise<string | undefined> => {
+    const snapshot = async (ctx: TurnContext): Promise<string | SnapshotContent | undefined> => {
       const store = ctx.memory
       if (!store) return undefined
       const scope = scopeOf(ctx.session.id, ctx.principal)
@@ -346,8 +355,12 @@ export function memory(opts: MemoryOptions = {}): Socket {
           if (!ctx.signal?.aborted) reportIndexFailure(err, scope)
         }
         const loadOpts = ctx.signal ? { signal: ctx.signal, onReadError } : { onReadError }
-        const text = await loadMemoryIndex(bindMemoryFs(store, prefix, directories), index, loadOpts)
-        return text ?? MEMORY_INDEX_EMPTY_TEXT
+        const loaded = await readMemoryIndex(bindMemoryFs(store, prefix, directories), index, loadOpts)
+        if (!loaded) return MEMORY_INDEX_EMPTY_TEXT
+        // 带了全文的文件算看过：各记一份摘要。不能事后拿目录文字反推，正文里可以有空行，"用户删掉了后半段"会被误认成没变
+        const digests: Record<string, string> = {}
+        for (const f of loaded.whole) digests[f.path] = await contentDigest(f.content)
+        return { text: loaded.text, meta: { memoryIndex: { digests } } }
       } catch (err) {
         if (ctx.signal?.aborted) return undefined
         reportIndexFailure(err, scope)

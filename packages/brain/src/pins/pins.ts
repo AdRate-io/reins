@@ -61,9 +61,18 @@ export type PinSpec =
   | { name: string; extract: (ctx: TurnContext) => string | undefined }
   | {
       name: string
-      snapshot: (ctx: TurnContext) => MaybePromise<string | undefined>
+      snapshot: (ctx: TurnContext) => MaybePromise<string | SnapshotContent | undefined>
       trust?: SnapshotTrust
     }
+
+/**
+ * 快照的另一种返回形态：文字之外附带记录。`meta` 并进说明的 `meta`（模型看不到、不进估算），`pin` 键以本库为准；
+ * 判断"和视图里那份相同就不追加"仍只比文字与信任级
+ */
+export interface SnapshotContent {
+  text: string
+  meta?: Record<string, unknown>
+}
 
 /** 常驻快照的信任级：宿主自己的内容是 system，含模型写的 / 外部来的文字时是 untrusted */
 export type SnapshotTrust = "system" | "untrusted"
@@ -232,7 +241,7 @@ interface NormalizedSpec {
   name: string
   text?: string
   extract?: (ctx: TurnContext) => string | undefined
-  snapshot?: (ctx: TurnContext) => MaybePromise<string | undefined>
+  snapshot?: (ctx: TurnContext) => MaybePromise<string | SnapshotContent | undefined>
   /** 只对快照有意义；缺省 system */
   trust?: SnapshotTrust
 }
@@ -287,9 +296,10 @@ function pinDraft(
     parentId?: string
     provenanceRef?: string
     trust?: SnapshotTrust
+    meta?: Record<string, unknown>
   },
 ): EventDraft<"core.system_note", PinNote["payload"]> {
-  const payload: PinNote["payload"] = { kind: "pin", text, meta: { pin: meta } }
+  const payload: PinNote["payload"] = { kind: "pin", text, meta: { ...extra.meta, pin: meta } }
   if (typeof extra.supersedes === "string") payload.supersedes = [extra.supersedes]
   else if (extra.supersedes !== undefined && extra.supersedes.length > 0)
     payload.supersedes = [...extra.supersedes]
@@ -332,7 +342,8 @@ async function refreshSnapshots(
     const due =
       (segmentStart && !lastHostPin(segment, spec.name)) || (runStart && !lastHostPin(timeline, spec.name))
     if (!due || !spec.snapshot) continue
-    const text = (await spec.snapshot(ctx))?.trim()
+    const content = await spec.snapshot(ctx)
+    const text = (typeof content === "string" ? content : content?.text)?.trim()
     if (!text) continue
     const trust = spec.trust ?? "system"
     const visible = lastHostPin(ctx.events, spec.name)
@@ -341,10 +352,11 @@ async function refreshSnapshots(
     // 同一轮各自只取代同一条旧的，先发出的那条就永远没人取代、每次整理多一份；全取代后同名生效的份数不超过实例数
     const superseded = supersededIds(timeline)
     const live = hostPinsOf(timeline, spec.name).filter((p) => !superseded.has(p.id))
-    const extra: { supersedes: string[]; provenanceRef: string; trust: SnapshotTrust } = {
+    const extra: Parameters<typeof pinDraft>[3] = {
       provenanceRef: spec.name,
       trust,
       supersedes: live.map((p) => p.id),
+      ...(typeof content === "object" && content.meta ? { meta: content.meta } : {}),
     }
     ctx.emit(pinDraft(text, { source: "host", spec: spec.name, snapshot: true }, "system", extra))
     if (visible && compactions.some((c) => covers(c, visible))) drop.add(visible.id)
