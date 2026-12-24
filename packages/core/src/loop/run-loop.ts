@@ -33,6 +33,7 @@ import { createEvent, type EventDraft } from "../events/create.js"
 import { uuidv7 } from "../events/id.js"
 import { createCoreRegistry, draftShellProblem, type EventSchemaRegistry } from "../events/registry.js"
 import { type LoweringOutcome, type LoweringStreamContext, lossesOf } from "../lowering/types.js"
+import { estimateThinking } from "../projection/calibration.js"
 import { estimateTotal, roughTokenEstimate } from "../projection/estimate.js"
 import { isModelInvisibleByDefault } from "../projection/filter.js"
 import {
@@ -833,6 +834,7 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
     // 投影：模型本轮看什么。策略新造的事件（阈值 compaction）先入日志 —— 模型可见 ⟺ 已记录
     const projected = project({
       timeline,
+      model,
       budget: {
         contextLimit: capabilities.contextWindow,
         ...(cfg.projection?.reserveTokens !== undefined
@@ -871,6 +873,7 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
         targetTokens: projected.stats.targetTokens,
         autoTruncates: projected.stats.autoTruncates,
         used: projected.stats.estimatedTokens,
+        contextTokens: projected.stats.contextTokens,
         tokensSpent,
         turns,
         toolCalls: toolCallsTotal,
@@ -997,8 +1000,10 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
     // 感知、到线请求与阈值兜底一起高估（全库审查 2026-11-25 #20）。ctx.budget.used 仍是投影估算（beforeModel 时的读数）
     // 被拒后移出的媒体送出时是占位，按占位估（与 project() 同一包装）；本轮里又缩减了就重算，见下面的重试循环
     let omitted = omittedMediaOf(timeline)
-    const estimateSent = () =>
-      estimateTotal(visible, omissionAwareEstimate(omitted, cfg.projection?.estimate ?? roughTokenEstimate))
+    const estimateSent = () => {
+      const estimate = omissionAwareEstimate(omitted, cfg.projection?.estimate ?? roughTokenEstimate)
+      return { total: estimateTotal(visible, estimate), thinking: estimateThinking(visible, estimate) }
+    }
     let sentEstimate = estimateSent()
 
     // 钩子期间被中止（beforeModel 读库、等快照时用户停止）：问模型是副作用动作，之前再查一次（OPT-261208-1）。
@@ -1360,7 +1365,9 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
           tokens: outcome.usage,
           toolCalls: calls.length,
           wallMs: now() - turnStartedAt,
-          contextEstimate: sentEstimate,
+          contextEstimate: sentEstimate.total,
+          thinkingEstimate: sentEstimate.thinking,
+          model: { provider: model.provider, id: model.id },
         },
       },
     ])

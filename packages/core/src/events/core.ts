@@ -183,32 +183,12 @@ export function contextTokensOf(usage: TokenUsage): number {
 }
 
 /**
- * 估算与真实之间的固定开销（B8）：上一次请求的真实上下文 − 当时的投影估算。
- *
- * 投影只数模型可见事件的正文，系统提示、工具表、thinking 签名块等都不在内，真实 input 可高出一倍。
- * 这些多出来的部分在一个 run 里基本是常量（系统提示与工具表整轮不变），所以用**加法**校准而不是比例：
- * 比例会随历史变长把误差放大，加法只补那块固定的开销。
- * 数据来自日志最后一条同时带 tokens 与 contextEstimate 的 budget_usage；没有可对照的请求时为 0，不为负。
- * 那条记录算出非有限值（宿主 / 适配器写进 NaN、Infinity）也回 0：日志里一条坏用量不该让 project() 的开销校验
- * 在 run 起步就抛错，退化成"不校准"即可。
- *
- * 阈值兜底（投影）与感知读数**必须**都调这一个函数：两处口径一分叉，模型被告知"到 85% 自动折叠"就不成立。
- */
-export function contextOverheadOf(timeline: readonly Event[]): number {
-  for (let i = timeline.length - 1; i >= 0; i--) {
-    const e = timeline[i] as CoreEvent | undefined
-    if (e?.type !== "core.budget_usage" || e.payload.contextEstimate === undefined) continue
-    const overhead = contextTokensOf(e.payload.tokens) - e.payload.contextEstimate
-    return Number.isFinite(overhead) && overhead > 0 ? overhead : 0
-  }
-  return 0
-}
-
-/**
  * 用量是事件，宿主可按会话或用户聚合出配额（库不做配额）。
  * `contextEstimate`（B8）：这次请求**真正送出视图**的估算 token（beforeModel 补丁与注入之后；全库审查 2026-11-25 #20 起，
  * 此前取投影那一刻的 TurnContext.budget.used，注入的大快照会被算成开销、下一轮再估一遍），与真实用量放在同一条事件里，
- * 感知模块用"真实上下文 − 估算"得到系统提示、工具表、thinking 等估算不含的固定开销，校准下一轮的使用率读数。
+ * 下一轮拿"真实上下文 − 估算"校准（`contextOverheadOf`）。
+ * `thinkingEstimate` 与 `model`（2026-12-25）：同一份视图里思考的估算、这次请求用的模型。实际比估算少时据此判断能不能往下修正；
+ * 老事件没有它们，只往上修正。
  * `remaining` 预留给宿主 / 适配器自己追加的聚合用量；循环不填（上限属于 brain budget 模块，循环不知道）。
  */
 export interface BudgetUsagePayload {
@@ -216,6 +196,10 @@ export interface BudgetUsagePayload {
   toolCalls: number
   wallMs: number
   contextEstimate?: number
+  /** 送出视图里 core.model_thinking 的估算合计，与 contextEstimate 同一时刻、同一估算函数算。可选字段，不升版本 */
+  thinkingEstimate?: number
+  /** 这次请求用的模型。可选字段，不升版本 */
+  model?: { provider: string; id: string }
   remaining?: { tokens?: number; toolCalls?: number; wallMs?: number }
 }
 

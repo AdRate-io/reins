@@ -66,7 +66,7 @@
 | `packages/brain/src/shared/view.ts` | 共用的带行号文件视图 `formatFileView`（范围、按字符上限逐行截断并提示续读；`enforceLimit` 硬上限模式给 skills：带范围也截、超长单行切开）与 `byteLength` / `humanSize` / `splitLines` / `numbered` |
 | `packages/brain/src/perception/index.ts` | perception 子模块聚合导出 |
 | `packages/brain/src/perception/perception.ts` | `perception(opts): Socket`：构造期调 `assertLimits(…, "perception.limits")`（与 budget 同一校验）；beforeModel 算读数、渲染、与可见的上一条说明按文字判重，不同才 emit `system_note(kind=perception)` |
-| `packages/brain/src/perception/reading.ts` | 纯函数算读数：模型轮数、会话累计 token、整理次数（按 `timelineSoFar`，含本轮投影新造的阈值 compaction）、外溢条数、有没有媒体被拒后移出（`mediaOmitted`）、预算最紧一维余量；上下文开销调 core `contextOverheadOf` 并原名转出 |
+| `packages/brain/src/perception/reading.ts` | 纯函数算读数：模型轮数、会话累计 token、整理次数（按 `timelineSoFar`，含本轮投影新造的阈值 compaction）、外溢条数、有没有媒体被拒后移出（`mediaOmitted`）、预算最紧一维余量；上下文读 `ctx.budget.contextTokens`（2026-12-25 起不自己校准，`contextOverheadOf` 仍原名转出） |
 | `packages/brain/src/perception/render.ts` | 读数 → 给模型看的英文说明文字；含"折叠到底拿走了什么"那句（E3 实测补的；有媒体被拒后移出时补一句例外，否则"上文逐字都在"不成立） |
 | `packages/brain/src/perception/tiers.ts` | 档位离散化：`rangeTier` / `countTier` / `percent` / `compactNumber`，以及边界严格升序的构造期校验 |
 | `packages/brain/src/perception/perception.test.ts` | perception 的全部用例（档位、判重、校准、与 runLoop 集成） |
@@ -155,7 +155,7 @@
 ### perception
 
 1. `beforeModel`：`readPerception(ctx, thresholds, limits)` 从 `ctx.events`（本轮视图）算未折叠模型轮数与可见外溢结果数，从 `ctx.timeline`（完整日志）算整理次数与会话累计 token（`sumSessionTokens` 累加 `budget_usage`，含缓存读写）。缺省 `renderPerception` 只报上下文使用率、整理次数（带"折叠了什么"说明）、预算余量、外溢条数；**累计 token 与未折叠轮数只进读数不进文字**（2026-10-30：两项开头连跨档、每跨一档多一条说明，对决策无用）。
-2. 上下文使用率先经 `contextOverheadOf(timeline)` 加法校准（真实上下文 − 当时估算；函数在 core，阈值兜底调同一份，brain 转出原名），再落到档位；配了 `limits` 时按单次 run 四维里最紧一维算余量档位（上下文不在其中，已有使用率一行）。
+2. 上下文使用率直接用 `ctx.budget.contextTokens`（core `project()` 按上一请求真实用量加法校准好的，阈值兜底同一个数；`calibrate: false` 改用未校准的 `used`），再落到档位；配了 `limits` 时按单次 run 四维里最紧一维算余量档位（上下文不在其中，已有使用率一行）。
 3. `render(reading)` 渲染成英文说明；与 `lastVisiblePerceptionNote(ctx.events)` 的文字逐字比较，相同则什么都不做。
 4. 不同才 `ctx.emit` 一条 `system_note(kind=perception, meta.reading=读数)`，追加在时间线末尾、本轮即可见。永远返回 `undefined`，不碰 `systemPrompt` / `tools`。
 5. 说明文字里同时给出阈值兜底的触发点（`targetTokens / contextLimit`，只在 `ctx.budget.autoTruncates` 时给，否则读数不带 `autoFoldAt`、上下文行去掉整个括号，2026-12-16 OPT-261105-1）与"折叠到底拿走了什么"一句；精确的校准开销只进 `meta.reading`，不进模型看到的文字。
@@ -163,7 +163,7 @@
 ### compact
 
 1. run 起步：静态贡献带上 `compact` 工具（`execute` 只返回占位串）、`recall` 工具与缺省规则——在贡献函数里按 `setup.autoTruncates` 算 `compactRules({ force, recall, autoTruncates })`（缺省链即 `COMPACT_RULES`；自定义 `rules` 原样不动）。
-2. `beforeModel`（`force` 缺省开）：`timelineSoFar(ctx)` 里最后一次 compaction 之后已有 n 条请求 → 看第 n+1 级软线（缺省 `[0.75, 0.8]`）；`contextUsageRatio(ctx)`（估算 + `contextOverheadOf`，与感知、阈值兜底同一把尺）过线、且整理后模型动过（`modelActedSinceLastCompaction`），就 emit 一条 `system_note(kind=request, directive, meta.compactRequest={usage, autoFoldAt?, attempt, at})` 请模型先整理（`autoFoldAt` 只在 `ctx.budget.autoTruncates` 时带，否则请求只删"会机械裁剪"那半句，不换理由）。两级都不理就留给阈值兜底（链里没有兜底就没人裁）。
+2. `beforeModel`（`force` 缺省开）：`timelineSoFar(ctx)` 里最后一次 compaction 之后已有 n 条请求 → 看第 n+1 级软线（缺省 `[0.75, 0.8]`）；`contextUsageRatio(ctx)`（`ctx.budget.contextTokens` / 窗口，与感知、阈值兜底同一个数）过线、且整理后模型动过（`modelActedSinceLastCompaction`），就 emit 一条 `system_note(kind=request, directive, meta.compactRequest={usage, autoFoldAt?, attempt, at})` 请模型先整理（`autoFoldAt` 只在 `ctx.budget.autoTruncates` 时带，否则请求只删"会机械裁剪"那半句，不换理由）。两级都不理就留给阈值兜底（链里没有兜底就没人裁）。
 3. `afterModel`：记下本轮模型有没有发工具调用（`WeakMap<TurnContext>`）。
 4. `afterTool` 见到 `compact` 调用：`parseCompactArgs` 拿规范入参 → `planCompaction(ctx.events, args, { protectCallId, timeline, manifest })` 算切点与幸存者 → `ctx.emit` 一条 `core.compaction(decidedBy=forced 或 model, actor=model, parentId=tool_call)`（本段请过即 forced） → 把占位结果换成 `receipt()` 回执。日志顺序是 tool_call → compaction → tool_result。
 5. `recall({ seq })` 的 `execute` 走 `recallResult`：在本会话日志里 `locate` 到那条 `tool_result` 或 `user_message`，原样返回内容并加说明头（用户消息的表头经 `authorOf` 写明作者与来源，并带 `, sent at <utcMinuteOf(at)>`——降级层给用户消息带的时刻随折叠一起消失，取回时一并带回，2026-12-16；原片段上的 system 在工具出口被截到 untrusted，recall 结果整条按 untrusted 呈现）；工具结果原件已外溢则指向 blob 让模型用 `fetch_blob`——这是指路不是失败，回非 isError（否则 `haltOnFailure` 会拦下同批后面的调用）；recall 看不到本 run 的工具表，文案如实附"在表里时"（2026-11-25 全库审查 #66）。
@@ -285,7 +285,7 @@
 
 **感知按渲染后的文字判重、所有数值先分档**（B1）— 精确值每轮都变会让每轮都多一条说明；档位一段会话只变三四次。按文字而非读数判重，是因为宿主换了 `render` 之后只要模型看到的没变就没必要多一条。边界：自定义 `render` 必须是纯函数，否则每轮都追加。
 
-**感知的上下文使用率用加法校准而不是比例**（B8）— 投影只数可见事件正文，系统提示、工具表、thinking 签名块都不在内，真实 input 可高出一倍；这块开销在一个 run 里基本是常量，比例校准会随历史变长把误差放大（100k 估成 200k）。边界：首轮没有可对照请求时开销为 0；`calibrate: false` 关闭。
+**感知的上下文使用率用加法校准而不是比例**（B8）— 投影只数可见事件正文，系统提示、工具表、thinking 签名块都不在内，真实 input 可高出一倍；这块开销在一个 run 里基本是常量，比例校准会随历史变长把误差放大（100k 估成 200k）。边界：首轮没有可对照请求时开销为 0；`calibrate: false` 关闭。2026-12-25 起校准挪到 core `project()` 一处算，估多了也往下修正（全景图「核心设计决策」）。
 
 **折叠说明单列一句"什么还在视野里"**（E3 实测）— 只写 "compactions so far: 1" 时，DeepSeek v4 flash 会把仍在上文的早期工具结果当成"已被折叠"，被问到时拒答。这句话只随整理次数变，不引入每轮变化的数字，不扰动缓存。
 

@@ -542,6 +542,7 @@ describe("pins：构造与纯函数", () => {
         targetTokens: 850,
         autoTruncates: true,
         used: 0,
+        contextTokens: 0,
         tokensSpent: 0,
         turns: 0,
         toolCalls: 0,

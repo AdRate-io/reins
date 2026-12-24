@@ -6,8 +6,10 @@ import { createCoreRegistry } from "../events/registry.js"
 import { runLoop } from "../loop/run-loop.js"
 import { defineTool } from "../loop/tools.js"
 import type { LoopConfig, RunResult, Tool } from "../loop/types.js"
+import { estimateThinking } from "../projection/calibration.js"
+import { estimateTotal, roughTokenEstimate } from "../projection/estimate.js"
 import { InMemoryEventLog } from "../store/in-memory.js"
-import { callTool, ScriptedLowering, say, think } from "../testing/scripted-lowering.js"
+import { callTool, ScriptedLowering, type ScriptedTurn, say, think } from "../testing/scripted-lowering.js"
 import { replayTurns } from "./replay.js"
 
 /**
@@ -219,6 +221,43 @@ describe("replayTurns：只凭日志重算每轮模型看到了什么", () => {
     const r = replayTurns([only], { budget: BUDGET })
     expect(r.turns).toEqual([])
     expect(ids(r.preamble)).toEqual(["e1"])
+  })
+})
+
+describe("replayTurns：估算往下修正过的日志（供应商不算历史思考）", () => {
+  it("带当时的模型重算，不会回放出没发生过的裁剪；中途停止、没有用量记录的一轮也不例外", async () => {
+    const LIMIT = 20_000
+    const log = new InMemoryEventLog()
+    const abort = new AbortController()
+    const script = (input: { events: readonly Event[] }, turn: number): ScriptedTurn => {
+      const real =
+        1000 +
+        estimateTotal(input.events, roughTokenEstimate) -
+        estimateThinking(input.events, roughTokenEstimate)
+      // 第 26 轮想完就被用户停下：有模型输出，没有用量记录
+      if (turn === 25) {
+        abort.abort()
+        return { drafts: [think("半截")], outcome: { stopReason: "aborted" } }
+      }
+      return {
+        drafts:
+          turn < 25 ? [think("t".repeat(4000)), callTool(`c${turn}`, "add", { a: turn, b: 1 })] : [say("好")],
+        outcome: { usage: { input: real, output: 5 } },
+      }
+    }
+    const lowering = new ScriptedLowering(script, { capabilities: { contextWindow: LIMIT } })
+    const base = baseConfig(lowering, log, { maxTurns: 100 })
+    const stopped = await drain(runLoop({ ...base, input: "开始", signal: abort.signal }))
+    expect(stopped.status).toBe("paused")
+    await drain(runLoop({ ...base, input: "继续" }))
+
+    const timeline = await all(log)
+    const { turns } = replayTurns(timeline, { budget: { contextLimit: LIMIT } })
+    expect(turns).toHaveLength(27)
+    expect(turns[25]?.usage).toBeUndefined()
+    expect(turns[26]?.stats.estimatedTokens).toBeGreaterThan(LIMIT)
+    expect(turns.map((t) => t.diverged)).toEqual(turns.map(() => false))
+    expect(turns.map((t) => ids(t.visible))).toEqual(lowering.requests.map((r) => ids(r.events)))
   })
 })
 

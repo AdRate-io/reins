@@ -6,10 +6,11 @@
  * 追加到时间线末尾（prompt cache 约束：只追加、不改前缀）。投影只负责"看历史"，不负责"说话"。
  */
 import type { Event } from "../events/base.js"
-import { contextOverheadOf } from "../events/core.js"
 import { uuidv7 } from "../events/id.js"
 import { createCoreRegistry, type EventSchemaRegistry } from "../events/registry.js"
-import { estimateBudgetOf, estimateTotal, roughTokenEstimate } from "./estimate.js"
+import type { ModelRef } from "../lowering/types.js"
+import { calibrateTokens, contextOverheadOf, estimateThinking } from "./calibration.js"
+import { estimateTotal, roughTokenEstimate } from "./estimate.js"
 import { type VisibilityFilterOptions, visibilityFilter } from "./filter.js"
 import { type FoldOptions, foldCompactions } from "./fold.js"
 import { omissionAwareEstimate, omittedMediaOf } from "./media-omission.js"
@@ -54,10 +55,12 @@ export interface ProjectOptions {
   /** 完整时间线快照，按 seq 升序、同一会话 */
   timeline: readonly Event[]
   /**
-   * `overheadTokens` 缺省从时间线校准（contextOverheadOf：上一请求真实上下文 − 当时估算），与感知读数同一口径；
-   * 显式给 0 即只按估算判（校准前的行为）
+   * `overheadTokens` 缺省从时间线校准（contextOverheadOf：上一请求真实上下文 − 当时估算）；
+   * 显式给 0 即只按估算判（校准前的行为）。可以给负数，实际减掉的不超过视图里的思考
    */
   budget: { contextLimit: number; reserveTokens?: number; overheadTokens?: number }
+  /** 本轮要用的模型。不给就只往上修正：估算偏高时要确认上一次用量出自同一个模型才敢往下减（见 contextOverheadOf） */
+  model?: ModelRef
   /** 缺省 defaultProjectionChain() */
   strategies?: readonly ProjectionStrategy[]
   /** 缺省 roughTokenEstimate */
@@ -124,9 +127,9 @@ export function project(opts: ProjectOptions): ProjectionResult {
   if (sessionId === undefined) throw new RangeError("an empty timeline requires an explicit sessionId")
 
   const reserveTokens = resolveReserveTokens(opts.budget)
-  const overheadTokens = opts.budget.overheadTokens ?? contextOverheadOf(timeline)
-  if (!Number.isFinite(overheadTokens) || overheadTokens < 0) {
-    throw new RangeError(`budget.overheadTokens must be a non-negative finite number, got ${overheadTokens}`)
+  const overheadTokens = opts.budget.overheadTokens ?? contextOverheadOf(timeline, opts.model)
+  if (!Number.isFinite(overheadTokens)) {
+    throw new RangeError(`budget.overheadTokens must be a finite number, got ${overheadTokens}`)
   }
   const budget = { contextLimit: opts.budget.contextLimit, reserveTokens, overheadTokens }
   // 被拒后移出的媒体送出时是占位，按占位估；视图本身不换（见 media-omission.ts）
@@ -161,16 +164,18 @@ export function project(opts: ProjectOptions): ProjectionResult {
   }
 
   const estimatedTokens = estimateTotal(events, estimate)
+  const contextTokens = calibrateTokens(estimatedTokens, estimateThinking(events, estimate), overheadTokens)
   const targetTokens = budget.contextLimit - budget.reserveTokens
   return {
     events,
     emitted,
     stats: {
       estimatedTokens,
+      contextTokens,
       targetTokens,
       overheadTokens,
       autoTruncates: chainEnforcesTarget(strategies),
-      overBudget: estimatedTokens > estimateBudgetOf(budget),
+      overBudget: contextTokens > targetTokens,
       steps,
     },
   }

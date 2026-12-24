@@ -207,8 +207,8 @@ export interface TurnContext {
   budget: {
     contextLimit: number
     /**
-     * 投影的裁剪目标 = contextLimit - reserveTokens，真实上下文口径：本轮估算 + 固定开销（contextOverheadOf(timeline)）。
-     * `autoTruncates` 时，超过它库就按阈值自动折叠最旧的轮次（感知用同一函数校准、据此提醒模型）
+     * 投影的裁剪目标 = contextLimit - reserveTokens，与 `contextTokens` 同一口径。
+     * `autoTruncates` 时，`contextTokens` 超过它库就按阈值自动折叠最旧的轮次
      */
     targetTokens: number
     /**
@@ -216,12 +216,16 @@ export interface TurnContext {
      * false 时 targetTokens 照给，但框架不会在那里裁，别对模型承诺
      */
     autoTruncates: boolean
-    /**
-     * 本轮投影的估算 token（beforeModel 补丁之前）。注意与固定开销口径不同：开销按补丁与注入**之后**送出视图的估算校准
-     * （`budget_usage.contextEstimate`）。宿主 Socket 若每轮用 `patch.events` 剔掉同样的内容，
-     * "used + contextOverheadOf" 会稳定高估被剔掉的那一部分（感知读数、到线请求、阈值兜底同此）
-     */
+    /** 本轮投影的估算 token（beforeModel 补丁之前），未按真实用量校准。判断"上下文有多满"用 `contextTokens` */
     used: number
+    /**
+     * 本轮投影后的真实上下文：`used` 按上一次请求的真实用量校准（`ProjectionStats.contextTokens`），与 `used` 同一时刻。
+     * 感知读数、到线整理请求、阈值兜底共用这一个数；自己的 Socket 也读它，别从 `timeline` 重算——
+     * 阈值兜底刚折完那一轮，`timeline` 里还没有那条折叠。
+     * 修正量按补丁与注入**之后**送出视图的估算算（`budget_usage.contextEstimate`）：宿主 Socket 若每轮用 `patch.events`
+     * 剔掉同样的内容，这个数会稳定高估被剔掉的那一部分
+     */
+    contextTokens: number
     /** 本次 run 累计消耗（输入 + 输出） */
     tokensSpent: number
     turns: number

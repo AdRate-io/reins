@@ -14,7 +14,7 @@
  */
 import { appendFileSync, mkdirSync, readFileSync } from "node:fs"
 import { COMPACT_RULES, COMPACT_TOOL_NAME, compact, perception, renderCompactRequest, spill } from "@reinsjs/brain"
-import { contextOverheadOf, type Event, InMemoryEventLog, runLoop, type Socket } from "@reinsjs/core"
+import { type Event, InMemoryEventLog, runLoop, type Socket } from "@reinsjs/core"
 import { parseEventsJsonl } from "@reinsjs/eval"
 import { deepseek } from "@reinsjs/lowering-fetch"
 import { maybe, need } from "../../../../scripts/local-env.mjs"
@@ -108,7 +108,7 @@ function requestSocket(render: Render): Socket {
   return {
     name: "wording-request",
     beforeModel(ctx) {
-      const usage = `${Math.round(((ctx.budget.used + contextOverheadOf(ctx.timeline)) / ctx.budget.contextLimit) * 100)}%`
+      const usage = `${Math.round((ctx.budget.contextTokens / ctx.budget.contextLimit) * 100)}%`
       ctx.emit({
         type: "core.system_note",
         actor: "system",

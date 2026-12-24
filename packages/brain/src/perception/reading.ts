@@ -16,10 +16,10 @@ export type PerceptionLimits = BudgetLimits
 export type LimitDimension = BudgetDimension
 
 export interface PerceptionReading {
-  /** 上下文窗口使用率档位（校准后的本轮上下文估算 / contextLimit，见 contextOverheadOf） */
+  /** 上下文窗口使用率档位（校准后的本轮上下文 `ctx.budget.contextTokens` / contextLimit） */
   contextUsage: Tier
   /**
-   * 校准用的固定开销（token）：上一次请求的真实上下文 − 当时的投影估算，即系统提示、工具表、thinking 等估算不含的部分。
+   * 校准加上的量（token）：`contextTokens − used`。正的是系统提示、工具表等估算不含的部分，负的是供应商没算进输入的历史思考。
    * 没有可对照的请求时为 0。精确值，只进 meta 不进文字
    */
   contextOverhead: number
@@ -80,9 +80,7 @@ export function sumSessionTokens(timeline: readonly Event[]): number {
   return n
 }
 
-/**
- * 固定开销校准函数搬到了 core（与阈值兜底共用一份，2026-10-30）；这里转出保持 brain 原有导出不变
- */
+/** 校准函数在 core（2026-10-30）；这里转出保持 brain 原有导出不变，读数本身只用 `ctx.budget.contextTokens` */
 export { contextOverheadOf }
 
 /**
@@ -112,7 +110,7 @@ function remainingOf(
 export interface ReadingOptions {
   /**
    * 用上一请求的真实用量校准上下文估算。缺省 true，与 core 阈值兜底同一口径；
-   * 关掉则只按投影估算（偏低），此时读数会比兜底实际触发点低一截
+   * 关掉则只按投影估算，读数会与兜底实际触发点对不上
    */
   calibrate?: boolean
 }
@@ -124,8 +122,7 @@ export function readPerception(
   opts: ReadingOptions = {},
 ): PerceptionReading {
   const { budget } = ctx
-  const contextOverhead = opts.calibrate === false ? 0 : contextOverheadOf(ctx.timeline)
-  const contextTokens = budget.used + contextOverhead
+  const contextTokens = opts.calibrate === false ? budget.used : budget.contextTokens
   // 计数看截至此刻的时间线：本轮投影新造的阈值 compaction 只在 ctx.events 里、不在 ctx.timeline 快照里，
   // 漏掉它，兜底折叠那一轮就会对着视图开头的折叠摘要说"什么都没折叠"（全库审查 2026-11-25 #21）
   const soFar = timelineSoFar(ctx)
@@ -135,7 +132,7 @@ export function readPerception(
   const spilledTier = spillTier(spilled, thresholds.spills)
   const reading: PerceptionReading = {
     contextUsage: rangeTier(contextTokens / budget.contextLimit, thresholds.usage, percent),
-    contextOverhead,
+    contextOverhead: contextTokens - budget.used,
     ...(budget.autoTruncates ? { autoFoldAt: percent(budget.targetTokens / budget.contextLimit) } : {}),
     unfoldedTurns: countTier(countModelTurns(ctx.events), thresholds.turns),
     compactions: soFar.filter((e) => e.type === "core.compaction").length,

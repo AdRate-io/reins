@@ -76,6 +76,8 @@ export function isModelOutput(e: Event): boolean {
   return MODEL_OUTPUT_TYPES.has(e.type)
 }
 
+const isBudgetUsage = (e: Event): e is CoreEventOf<"core.budget_usage"> => e.type === "core.budget_usage"
+
 /**
  * 把一条时间线切成若干"模型轮"。时间线须按 seq 升序、同一会话（日志读出来就是这样）。
  * 请求边界 = 一条模型输出事件紧跟在非输出事件之后（或位于时间线开头）。
@@ -97,10 +99,15 @@ export function replayTurns(timeline: readonly Event[], opts: ReplayOptions): Re
     const aftermath: Event[] = []
     while (i < timeline.length && !isModelOutput(timeline[i] as Event)) aftermath.push(timeline[i++] as Event)
 
+    const usage = aftermath.find(isBudgetUsage)?.payload
     const prefix = timeline.slice(0, requestAtSeq)
+    // 当时用的模型决定能不能往下修正估算，不给会算出更高的上下文、回放出当时没发生的裁剪。
+    // 中途停止或输出到一半失败的轮次没有用量记录，按之前最后一次请求的模型算
+    const model = (usage ?? prefix.filter(isBudgetUsage).at(-1)?.payload)?.model
     const projected = project({
       timeline: prefix,
       budget: opts.budget,
+      ...(model ? { model } : {}),
       // 回放不该产生新 id，也不依赖当前时间；给确定值让输出可比对
       now: first.at,
       newId: (at) => `replay-${at}-${requestAtSeq}`,
@@ -109,9 +116,6 @@ export function replayTurns(timeline: readonly Event[], opts: ReplayOptions): Re
       ...(opts.estimate ? { estimate: opts.estimate } : {}),
       ...(opts.registry ? { registry: opts.registry } : {}),
     })
-    const usage = aftermath.find(
-      (e): e is CoreEventOf<"core.budget_usage"> => e.type === "core.budget_usage",
-    )?.payload
 
     turns.push({
       index: turns.length + 1,

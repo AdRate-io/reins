@@ -21,7 +21,8 @@ import type { Event, Trust } from "../events/base.js"
 import type { CoreEvent } from "../events/core.js"
 import { createCoreEvent } from "../events/create.js"
 import { weakerTrust } from "../events/trust.js"
-import { estimateBudgetOf, estimateTotal } from "./estimate.js"
+import { calibrateTokens, estimateThinking } from "./calibration.js"
+import { estimateTotal } from "./estimate.js"
 import { isCompaction, isPinNote, supersededIds } from "./fold.js"
 import {
   foldedToolResults,
@@ -165,23 +166,25 @@ export function budgetTruncate(opts: BudgetTruncateOptions = {}): ProjectionStra
     name: "budget-truncate",
     enforcesTarget: true,
     apply(events, ctx) {
-      // 按真实上下文判：估算 + 固定开销 ≤ 裁剪目标。只比估算会比感知报给模型的用量晚触发（2026-10-30 onset-pause）
-      const target = estimateBudgetOf(ctx.budget)
+      // 触发与回落都按校准后的真实上下文比。只比估算会比感知报给模型的用量晚触发（2026-10-30 onset-pause）；
+      // 也不能把修正折进上限：修正为负时最多减到视图里的思考为止，这个底随裁剪变小，每个切点都要重新封
+      const { contextLimit, reserveTokens, overheadTokens = 0 } = ctx.budget
+      const target = contextLimit - reserveTokens
       const total = estimateTotal(events, ctx.estimate)
-      if (total <= target) return { events: [...events] }
-      // 回落线与触发线同一口径：真实上下文线减去估算不含的固定开销；不高于触发线
-      const cutTarget = Math.min(
-        target,
-        Math.floor(ctx.budget.contextLimit * cutToRatio) - (ctx.budget.overheadTokens ?? 0),
-      )
+      const thinking = estimateThinking(events, ctx.estimate)
+      if (calibrateTokens(total, thinking, overheadTokens) <= target) return { events: [...events] }
+      const cutTarget = Math.min(target, Math.floor(contextLimit * cutToRatio))
 
       const turns = splitTurns(events)
       // 候选：保留 turns[k..]，k 从 1 起（至少裁一轮），到 turns.length-1（至少留最后一轮）
       let chosen: number | null = null
       let lastValid: number | null = null
-      let removedTokens = 0
+      let keptTokens = total
+      let keptThinking = thinking
       for (let k = 1; k < turns.length; k++) {
-        removedTokens += estimateTotal(turns[k - 1] ?? [], ctx.estimate)
+        const dropped = turns[k - 1] ?? []
+        keptTokens -= estimateTotal(dropped, ctx.estimate)
+        keptThinking -= estimateThinking(dropped, ctx.estimate)
         const kept = turns.slice(k).flat()
         const removed = turns.slice(0, k).flat()
         const firstKept = turns[k]
@@ -189,7 +192,12 @@ export function budgetTruncate(opts: BudgetTruncateOptions = {}): ProjectionStra
         if (minSeq(kept) <= maxSeq(removed)) continue
         lastValid = k
         const { survivors, summaryTokens } = plan(removed, ctx, autoKeep, summarize)
-        if (total - removedTokens + summaryTokens + estimateTotal(survivors, ctx.estimate) <= cutTarget) {
+        const after = calibrateTokens(
+          keptTokens + summaryTokens + estimateTotal(survivors, ctx.estimate),
+          keptThinking + estimateThinking(survivors, ctx.estimate),
+          overheadTokens,
+        )
+        if (after <= cutTarget) {
           chosen = k
           break
         }

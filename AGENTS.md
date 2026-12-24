@@ -285,7 +285,7 @@ pnpm changeset    # 改公开行为就加一条；发布前 pnpm changeset versi
 - **没声明 `risk` 的工具 execute 前多落一条 `core.tool_started`**，中断后续跑落"结果未知"不重放；纯计算的测试工具标 `risk: "low"`。
 - **一次没说完的模型响应里的 tool_call 一律不执行；`stopReason: "length"` 只丢最后一块调用；参数是字符串（没解成对象）的调用一律不执行**（踩坑 56 / 74）。
 - **模型给的 toolCallId 撞了或为空会被改写成 `reins_…`**，宿主回填客户端工具结果必须用日志里的 id。
-- **阈值兜底比"估算 + 固定开销（`contextOverheadOf`）"**，`budget_usage.contextEstimate` 必须是注入后送出视图的估算；告诉模型的阈值要用例锁住"报过线 ⟺ 真的动作"（踩坑 40）。
+- **感知、整理请求、阈值兜底都读 `ctx.budget.contextTokens`，不各自重算**；`budget_usage` 的估算必须取注入后送出的视图；估多了往下修正有下限和可信条件（踩坑 40 / 77）。
 - **瞬断重试先看本次尝试落了几条模型输出（落了半截不重试），再看降级层给的 `retryable`，没给才按状态码定**，文案只兜底。
 - **媒体被厂商拒收时先移出一部分再问（不占重试次数），写 `core.media_omitted`**；坏图点了名的只移那张、没点名的先移新来的；`ctx.events` 仍是原图，占位只在交给降级层之前换上，估算送出视图要包 `omissionAwareEstimate`（踩坑 69 / 71）。
 - **`pullInput` 只在调模型前拉**，补跑轮、回填收尾轮、触顶、收尾时不拉；宿主须 await 完认领再迭代（否则重复写），run 结束后仍要再查一次队列；拉到后 `timeline` 整体重绑，别用旧引用。

@@ -10,13 +10,7 @@
  *
  * 全部判据从时间线读，没有跨轮状态：续跑、多 run 的长期会话都成立。
  */
-import {
-  type CoreEventOf,
-  contextOverheadOf,
-  type Event,
-  isCompaction,
-  type TurnContext,
-} from "@reinsjs/core"
+import { type CoreEventOf, type Event, isCompaction, type TurnContext } from "@reinsjs/core"
 import { COMPACT_TOOL_NAME } from "./rules.js"
 
 /**
@@ -104,7 +98,7 @@ export function compactRequestsSinceLastCompaction(timeline: readonly Event[]): 
 // 段判据挪到 shared/segment.ts（pins 的常驻快照共用），这里原样再导出，公开导出不变
 export { modelActedSinceLastCompaction, timelineSoFar } from "../shared/segment.js"
 
-/** 本轮真实上下文占窗口的比例：投影估算 + 校准出的固定开销，与感知读数、阈值兜底同一把尺 */
+/** 本轮真实上下文占窗口的比例，与感知读数、阈值兜底同一个数（`ctx.budget.contextTokens`） */
 export function contextUsageRatio(ctx: TurnContext): number {
-  return (ctx.budget.used + contextOverheadOf(ctx.timeline)) / ctx.budget.contextLimit
+  return ctx.budget.contextTokens / ctx.budget.contextLimit
 }

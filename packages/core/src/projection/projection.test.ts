@@ -1,13 +1,9 @@
 import { describe, expect, it } from "vitest"
 import type { Actor, ContentPart, Event } from "../events/base.js"
-import {
-  type CoreEventOf,
-  type CoreEventPayloads,
-  type CoreEventType,
-  contextOverheadOf,
-} from "../events/core.js"
+import type { CoreEventOf, CoreEventPayloads, CoreEventType } from "../events/core.js"
 import { createCoreEvent } from "../events/create.js"
 import { createCoreRegistry } from "../events/registry.js"
+import { contextOverheadOf } from "./calibration.js"
 import { estimateTextTokens, roughTokenEstimate } from "./estimate.js"
 import { DEFAULT_MODEL_INVISIBLE_TYPES, visibilityFilter } from "./filter.js"
 import { foldCompactions } from "./fold.js"
@@ -959,9 +955,9 @@ describe("阈值兜底按校准后的真实上下文判（与感知同一口径�
     const off = project({ timeline, ...opts, budget: { ...opts.budget, overheadTokens: 0 } })
     expect(off.stats.overheadTokens).toBe(0)
     expect(off.emitted).toEqual([])
-    expect(() => project({ timeline, ...opts, budget: { ...opts.budget, overheadTokens: -1 } })).toThrow(
-      RangeError,
-    )
+    expect(() =>
+      project({ timeline, ...opts, budget: { ...opts.budget, overheadTokens: Number.NaN } }),
+    ).toThrow(RangeError)
   })
 
   it("坏用量（NaN / Infinity）算不出开销时回 0，run 起步不因此抛错", () => {

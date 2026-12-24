@@ -7,18 +7,23 @@ import {
   defaultProjectionChain,
   defineTool,
   type Event,
+  estimateThinking,
+  estimateTotal,
   InMemoryBlobStore,
   InMemoryEventLog,
   type LoopConfig,
+  project,
   type RunResult,
   resolveSocketContributions,
+  roughTokenEstimate,
   runLoop,
+  type Socket,
   type TurnContext,
 } from "@reinsjs/core"
 import { callTool, ScriptedLowering, type ScriptedTurn, say, think } from "@reinsjs/core/testing"
 import { describe, expect, it } from "vitest"
 import { branchReplyDraft } from "../branches/index.js"
-import { perception } from "../perception/index.js"
+import { perception, readPerception } from "../perception/index.js"
 import { pins } from "../pins/index.js"
 import { COMPACT_STALLED_PAUSE_CODE, compact, isModelCompaction } from "./compact.js"
 import {
@@ -1718,22 +1723,10 @@ describe("compact：到线请模型整理（OPT-261030-3 / OPT-261031-1）", () 
     expect(sent?.payload.directive).toBeUndefined()
   })
 
-  it("用量按校准后的真实上下文判：估算未过软线、加上固定开销过了 → 请（与感知、阈值兜底同一把尺）", () => {
-    const usage = createCoreEvent(registry, {
-      type: "core.budget_usage",
-      sessionId: SESSION,
-      seq: 1,
-      actor: "system",
-      at: 1,
-      id: "u1",
-      payload: { tokens: { input: 700, output: 5 }, toolCalls: 0, wallMs: 0, contextEstimate: 400 },
-    })
+  it("用量按校准后的真实上下文判：估算 50% 未过软线、校准后 80% 过了 → 请（与感知、阈值兜底同一把尺）", () => {
     const ctx = {
-      timeline: [usage],
-      events: [],
-      budget: { used: 500, contextLimit: 1000 },
+      budget: { used: 500, contextTokens: 800, contextLimit: 1000 },
     } as unknown as TurnContext
-    // 估算 500（50%）+ 开销 300 → 80%
     expect(contextUsageRatio(ctx)).toBeCloseTo(0.8)
   })
 })
@@ -1782,6 +1775,76 @@ describe("perception + compact × runLoop：机械裁剪的说法跟着投影链
     for (const n of r.perceptionNotes) expect(n.payload.text).toContain("mechanically")
     for (const q of r.requests) expect(q.payload.text).toContain("mechanically")
     expect(r.systemPrompt).toContain("mechanically")
+  })
+})
+
+describe("供应商不算历史思考时，感知、整理请求、阈值兜底仍是同一把尺（踩坑 40）", () => {
+  it("报过线 ⟺ 真的动作：请求只在读数首次过 75% / 80% 那轮发，兜底只在校准后过线那轮折；都比真实用量晚不了一轮", async () => {
+    const LIMIT = 20_000
+    const log = new InMemoryEventLog()
+    /** 真实上下文 = 系统提示 1000 + 除思考外的全部；每轮想 2000 token、工具带回 1000 token */
+    const realOf = (events: readonly Event[]) =>
+      1000 + estimateTotal(events, roughTokenEstimate) - estimateThinking(events, roughTokenEstimate)
+    const lowering = new ScriptedLowering(
+      (input, turn) => ({
+        drafts: turn < 24 ? [think("t".repeat(8000)), callTool(`c${turn}`, "page", {})] : [say("完")],
+        outcome: { usage: { input: realOf(input.events), output: 5 } },
+      }),
+      { capabilities: { contextWindow: LIMIT } },
+    )
+    const page = defineTool<Record<string, never>>({
+      name: "page",
+      risk: "low",
+      description: "读一页",
+      inputSchema: { type: "object" },
+      execute: () => "x".repeat(4000),
+    })
+    const noFold = defaultProjectionChain().filter((s) => !s.enforcesTarget)
+    const turns: { ratio: number; reading: string; overLine: boolean; folded: boolean; asked: number }[] = []
+    const probe: Socket = {
+      name: "probe",
+      beforeModel(ctx) {
+        const raw = project({
+          timeline: ctx.timeline,
+          budget: { contextLimit: LIMIT },
+          model: ctx.model,
+          strategies: noFold,
+        })
+        const lastSeq = ctx.timeline.at(-1)?.seq ?? 0
+        turns.push({
+          ratio: contextUsageRatio(ctx),
+          reading: readPerception(ctx, {
+            usage: [0.5, 0.75, 0.8],
+            turns: [],
+            tokens: [],
+            spills: [],
+            remaining: [],
+          }).contextUsage.label,
+          overLine: raw.stats.contextTokens > raw.stats.targetTokens,
+          folded: ctx.events.some((e) => e.type === "core.compaction" && e.seq > lastSeq),
+          asked: ctx.timeline.filter(isCompactRequest).length,
+        })
+        return undefined
+      },
+    }
+    await drain(
+      runLoop(
+        config(lowering, log, { tools: [page], sockets: [probe, perception(), compact()], maxTurns: 40 }),
+      ),
+    )
+    const events = await all(log)
+    // 只算正文的话 14 轮左右才过线；按未校准的估算（每轮 3000）第 5 轮就会被请去整理
+    const firstAsk = turns.findIndex((t) => t.asked > 0) - 1
+    expect(firstAsk).toBeGreaterThan(8)
+    expect(turns[firstAsk]?.ratio).toBeGreaterThanOrEqual(0.75)
+    expect(turns.slice(0, firstAsk).every((t) => t.ratio < 0.75)).toBe(true)
+    expect(events.some((e) => e.type === "core.compaction")).toBe(true)
+    for (const t of turns) {
+      expect(t.folded).toBe(t.overLine)
+      expect(t.ratio).toBeLessThanOrEqual(0.85)
+      const label = t.ratio < 0.5 ? "<50%" : t.ratio < 0.75 ? "50%–75%" : t.ratio < 0.8 ? "75%–80%" : "≥80%"
+      expect(t.reading).toBe(label)
+    }
   })
 })
 

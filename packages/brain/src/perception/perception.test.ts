@@ -215,6 +215,8 @@ function fakeCtx(over: {
       targetTokens: 850,
       autoTruncates: true,
       used: 0,
+      // 没单独给校准值时，视为校准量为 0
+      contextTokens: over.budget?.used ?? 0,
       tokensSpent: 0,
       turns: 0,
       toolCalls: 0,
@@ -456,23 +458,22 @@ describe("perception：用上一请求的真实用量校准上下文使用率（
   })
 
   it("读数用校准值：估算 21% 加上 2500 开销后跨到 50%–70% 档；calibrate:false 回到纯估算", () => {
-    const usage = ev(
-      "core.budget_usage",
-      {
-        tokens: { input: 3000, output: 10, cacheRead: 1000 },
-        toolCalls: 0,
-        wallMs: 1,
-        contextEstimate: 1500,
-      },
-      "system",
-    )
-    const ctx = fakeCtx({ timeline: [usage], budget: { used: 1700, contextLimit: 8000, targetTokens: 6800 } })
+    const ctx = fakeCtx({
+      budget: { used: 1700, contextTokens: 4200, contextLimit: 8000, targetTokens: 6800 },
+    })
     const r = readPerception(ctx, thresholds)
     expect(r.contextOverhead).toBe(2500)
     expect(r.contextUsage).toEqual({ level: 1, label: "50%–70%" })
     const raw = readPerception(ctx, thresholds, undefined, { calibrate: false })
     expect(raw.contextOverhead).toBe(0)
     expect(raw.contextUsage).toEqual({ level: 0, label: "<50%" })
+    // 供应商没把历史思考算进输入：校准往下减，开销为负
+    const less = readPerception(
+      fakeCtx({ budget: { used: 7000, contextTokens: 3000, contextLimit: 8000, targetTokens: 6800 } }),
+      thresholds,
+    )
+    expect(less.contextOverhead).toBe(-4000)
+    expect(less.contextUsage).toEqual({ level: 0, label: "<50%" })
   })
 
   it("余量只看单次 run 四维、取最紧一维；上下文使用率另有 contextUsage 一行，不进余量", () => {

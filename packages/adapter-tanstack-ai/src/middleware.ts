@@ -46,6 +46,7 @@ import {
   type EventLog,
   type EventSchemaRegistry,
   errorMessageOf,
+  estimateThinking,
   estimateTotal,
   type HandoffIntent,
   handoffOpeningDrafts,
@@ -258,8 +259,8 @@ interface TurnState {
    * 再进 batch.events 的话 handoff 会带两份
    */
   batchOpen: boolean
-  /** 本轮送出视图的估算（beforeModel 补丁与注入之后），进 budget_usage.contextEstimate */
-  estimate: number
+  /** 本轮送出视图的估算（beforeModel 补丁与注入之后）：总量进 budget_usage.contextEstimate，其中思考的部分进 thinkingEstimate */
+  estimate: { total: number; thinking: number }
   startedAt: number
   /** 本次模型响应里的 tool_call 数 */
   toolCalls: number
@@ -702,6 +703,7 @@ export function reinsMiddleware(options: ReinsMiddlewareOptions): ReinsChatMiddl
     const turnStartedAt = now()
     const projected = project({
       timeline,
+      model: s.model,
       budget: {
         contextLimit: s.capabilities.contextWindow,
         ...(options.projection?.reserveTokens !== undefined
@@ -742,6 +744,7 @@ export function reinsMiddleware(options: ReinsMiddlewareOptions): ReinsChatMiddl
         targetTokens: projected.stats.targetTokens,
         autoTruncates: projected.stats.autoTruncates,
         used: projected.stats.estimatedTokens,
+        contextTokens: projected.stats.contextTokens,
         tokensSpent: s.tokensSpent,
         turns: s.turns,
         toolCalls: s.toolCallsTotal,
@@ -756,7 +759,7 @@ export function reinsMiddleware(options: ReinsMiddlewareOptions): ReinsChatMiddl
       ctx: turnCtx,
       batch,
       batchOpen: false,
-      estimate: projected.stats.estimatedTokens,
+      estimate: { total: projected.stats.estimatedTokens, thinking: 0 },
       startedAt: turnStartedAt,
       toolCalls: 0,
       modelEvents: [],
@@ -839,10 +842,8 @@ export function reinsMiddleware(options: ReinsMiddlewareOptions): ReinsChatMiddl
     // 会话经 runLoop 跑过、被拒后移出过媒体的，这里同样换成占位（同一份日志两条路径看到一致）；
     // 本路径只读这份记录，不做"被拒后缩减重试"——模型调用由引擎发起
     const omitted = omittedMediaOf(timeline)
-    turn.estimate = estimateTotal(
-      visible,
-      omissionAwareEstimate(omitted, options.projection?.estimate ?? roughTokenEstimate),
-    )
+    const estimate = omissionAwareEstimate(omitted, options.projection?.estimate ?? roughTokenEstimate)
+    turn.estimate = { total: estimateTotal(visible, estimate), thinking: estimateThinking(visible, estimate) }
     s.turn = turn
     s.lastTools = tanstackToolsOf(s, tools)
     const systemPrompts = systemPrompt !== undefined ? [systemPrompt] : s.systemPrompts
@@ -1583,7 +1584,9 @@ export function reinsMiddleware(options: ReinsMiddlewareOptions): ReinsChatMiddl
             tokens,
             toolCalls: s.turn.toolCalls,
             wallMs: now() - s.turn.startedAt,
-            contextEstimate: s.turn.estimate,
+            contextEstimate: s.turn.estimate.total,
+            thinkingEstimate: s.turn.estimate.thinking,
+            model: { provider: s.model.provider, id: s.model.id },
           },
         },
       ])

@@ -70,7 +70,7 @@
 | --- | --- |
 | `events/index.ts` | 汇总导出 base / core / create / id / registry / session-id / trust |
 | `events/base.ts` | 事件公共壳 `EventBase`、`Event<T,P>`、`Actor`、`Trust`、`Provenance`、`ContentPart`（text——可选 `trust` 是片段信任（2026-12-15 可信通道），只写比事件更可信的段 / image / **video / audio**（2026-11-05，mime 前缀 + 可选 `durationSec`）/ **tool_reference**——工具定义引用，带 name / description / inputSchema 快照，L1）、`renderToolReference()`（引用段展开成文本的唯一写法）、各 actor 的默认信任 `DEFAULT_TRUST`；`ImagePart` 是判别联合 `ImageInlinePart`（`data`）| `ImageRefPart`（`blobId`，2026-11-24） |
-| `events/core.ts` | 19 种内置事件的载荷 interface（P1 加 `ToolsBoundPayload`；`UserMessagePayload.meta?` 是写入方的读侧记录、不进模型上下文、可选不升版本；目前只有 brain 委派分支写 `delegateKind` 与可选的 `delegateModel`，老日志里还有已移除的 asTool 写的 `parentToolCallId`）、`CoreEventPayloads` 映射表与可判别联合 `CoreEvent`、`ExtEvent`，以及 `contextTokensOf(usage)`（input + cacheRead + cacheWrite）与 `contextOverheadOf(timeline)`（估算不含的固定开销，非有限值回 0；阈值兜底与感知共用，2026-10-30 从 brain 搬来） |
+| `events/core.ts` | 19 种内置事件的载荷 interface（P1 加 `ToolsBoundPayload`；`UserMessagePayload.meta?` 是写入方的读侧记录、不进模型上下文、可选不升版本；目前只有 brain 委派分支写 `delegateKind` 与可选的 `delegateModel`，老日志里还有已移除的 asTool 写的 `parentToolCallId`）、`CoreEventPayloads` 映射表与可判别联合 `CoreEvent`、`ExtEvent`，以及 `contextTokensOf(usage)`（input + cacheRead + cacheWrite）；`budget_usage` 的 `thinkingEstimate` / `model`（2026-12-25）供往下修正估算时判可信 |
 | `events/create.ts` | `EventDraft`（无 id/seq/at/sessionId 的草稿）与 `createEvent` / `createCoreEvent` 工厂：补齐壳字段、从注册表取 schemaVersion；对 user_message / tool_result 调 `normalizeTrust` 整理成片段信任的落盘形状（会改写事件 trust，片段都没变时载荷原样返回同一对象；载荷形状不对的不碰） |
 | `events/trust.ts` | 片段信任结算（可信通道，真源索引）：`TRUST_RANK`（untrusted < model < principal < system，比较信任一律经它）、`isTrust`、`weakerTrust`、`partTrustOf(e, p)`（文本段合法的 `trust` 优先，否则——含全部非文本片段——随事件）、`normalizeTrust(trust, parts)`（幂等、不截断：事件 trust = min(写入方, 各文本段)，等于它的段去掉 `trust`、高于的显式写，非法值剥掉按继承）、`capTrust(ceiling, parts)`（按写入方资格截断，不写 `trust` 的段继承上限）、`textOfParts`（多段拼一段的唯一口径，段间 `"\n"`）；都不改动入参 |
 | `events/id.ts` | 自实现 `uuidv7`（RFC 9562，只用 `crypto.getRandomValues`，不引依赖） |
@@ -94,16 +94,17 @@
 | 文件 | 职责 |
 | --- | --- |
 | `projection/index.ts` | 汇总导出全部策略与执行器 |
-| `projection/types.ts` | `ProjectionStrategy`（可选 `enforcesTarget`：本策略兑现裁剪线，2026-12-16）/ `ProjectionContext`（只读上下文 + `nextSeq()`）/ `ProjectionStep`（events + emitted）/ `ProjectionStats`（含必填 `autoTruncates`）/ `ProjectionResult` |
+| `projection/types.ts` | `ProjectionStrategy`（可选 `enforcesTarget`：本策略兑现裁剪线，2026-12-16）/ `ProjectionContext`（只读上下文 + `nextSeq()`）/ `ProjectionStep`（events + emitted）/ `ProjectionStats`（含必填 `autoTruncates`；`contextTokens` 是最终视图校准后的真实上下文，2026-12-25）/ `ProjectionResult` |
 | `projection/filter.ts` | 策略 1 可见性过滤：`DEFAULT_MODEL_INVISIBLE_TYPES`（12 种运维事件）+ `ext.*` 缺省剔除（`keepExtEvents` 放开）+ 宿主追加的 `isVisible`；`isModelInvisibleByDefault` 是"缺省不可见"的真源，runLoop / TanStack 的注入过滤也调它 |
 | `projection/fold.ts` | 策略 2 折叠：`covers` / `keptBy` / `isPinNote` / `supersededIds` 幸存判定，`foldCompactions` 把摘要插到**被覆盖区间的位置** |
 | `projection/pins.ts` | 策略 3 钉住重注入：把幸存的被覆盖事件挪到覆盖它的最新可见 compaction 之后（去掉本策略投影仍正确，只是顺序不好读） |
 | `projection/truncate.ts` | 策略 5 预算裁剪兜底（声明 `enforcesTarget: true`）：过触发线才裁、一裁到回落线（`cutToRatio` 缺省 `DEFAULT_CUT_TO_RATIO` 0.6）；`splitTurns` 切轮、三条切点硬规则、`defaultThresholdSummary` 机械摘要（并入旧摘要 + 被裁用户消息的 seq + 被裁工具结果与媒体清单，不摘消息正文），新造 `compaction(decidedBy=threshold)` 经 `emitted` 交出，trust 取 system 与被并入旧摘要里最弱的一档（模块内 `thresholdTrustOf`） |
-| `projection/estimate.ts` | 零依赖 token 粗估：ASCII 4 字一 token、非 ASCII 一字一 token、图片 1600、视频 100 / 秒与音频 32 / 秒（缺 `durationSec` 按 1 Mbps / 64 kbps 折算、30 秒下限）、每事件 +4 固定开销；`estimateTotal`；`estimateBudgetOf(budget)`（目标 − 开销，兜底判据唯一一份） |
+| `projection/estimate.ts` | 零依赖 token 粗估：ASCII 4 字一 token、非 ASCII 一字一 token、图片 1600、视频 100 / 秒与音频 32 / 秒（缺 `durationSec` 按 1 Mbps / 64 kbps 折算、30 秒下限）、每事件 +4 固定开销；`estimateTotal` |
+| `projection/calibration.ts` | 上下文口径（2026-12-25，从 `events/core.ts` 挪来并放开负修正）：`contextOverheadOf(timeline, model?)`（上一请求真实 − 估算；负值要过模块内 `trustsNegative` 三条，不传 model 按 0）、`calibrateTokens(total, thinking, overhead)`（负修正最多减到思考为止）、`estimateThinking`。放在投影层而不是事件层，因为判"请求内容被拒"要用 `loop/retry.ts` 的 `statusFromMessage` |
 | `projection/manifest.ts` | E3c 被折叠工具结果清单：`foldedToolResults` 抽取（入参从 lookup 找、外溢记 blob id）、`digestArgs` 键排序截断、`renderFoldedToolResults` 渲染成 `seq N tool(args) — 大小`，结果里有图片 / 视频 / 音频时写进大小（`1 image (image/png)`，不再是 `0 chars`；`mediaOf` / `describeMedia` 与用户媒体清单共用，2026-12-23）；`foldedUserMedia` / `renderFoldedUserMedia` 列带媒体的被折叠用户消息（`seq N user message — 2 images (…)`，2026-11-24） |
 | `projection/media-omission.ts` | 媒体被厂商拒收后的缩减（2026-12-23）：`omittedMediaOf`（时间线里全部 `core.media_omitted` 的并集）、`mediaPartsOf`（第几个媒体的唯一口径，与 brain `recall` 共用）、`omitMedia`（原位换成 system 信任的占位，写明 seq 与第几个，无可换的返回原对象）、`omissionAwareEstimate`（按占位估）、`MEDIA_KEEP_ON_REJECTION = 10`；内部 `planOmission`（坏图先移点名的、再移新来的；然后移旧留 10 / 全部）与 `acceptedMediaOf` |
-| `projection/project.ts` | 策略链执行器 `project()` + `defaultProjectionChain()`（四步）+ `DEFAULT_RESERVE_RATIO = 0.15` + `resolveReserveTokens`（窗口有限正数、预留有限非负且小于窗口，不合规抛 RangeError；runLoop 起步写日志前也调）+ `chainEnforcesTarget`（链里有没有声明 `enforcesTarget` 的策略，缺省链 true；`project()` 据此填 `stats.autoTruncates`，`resolveSocketContributions` 据此填 `SocketSetup.autoTruncates`，2026-12-16）；入参校验 seq 严格升序，逐策略累计 stats 与 emitted |
-| 测试 | `projection.test.ts` 覆盖粗估、四个策略各自的规则、manifest 渲染、supersedes（B3）四种情形、默认链端到端与拒绝条件 |
+| `projection/project.ts` | 策略链执行器 `project()` + `defaultProjectionChain()`（四步）+ `DEFAULT_RESERVE_RATIO = 0.15` + `resolveReserveTokens`（窗口有限正数、预留有限非负且小于窗口，不合规抛 RangeError；runLoop 起步写日志前也调）+ `chainEnforcesTarget`（链里有没有声明 `enforcesTarget` 的策略，缺省链 true；`project()` 据此填 `stats.autoTruncates`，`resolveSocketContributions` 据此填 `SocketSetup.autoTruncates`，2026-12-16）；入参校验 seq 严格升序，逐策略累计 stats 与 emitted；`ProjectOptions.model` 供往下修正时比对模型 |
+| 测试 | `projection.test.ts` 覆盖粗估、四个策略各自的规则、manifest 渲染、supersedes（B3）四种情形、默认链端到端与拒绝条件；`calibration.test.ts` 覆盖修正方向与封底、用量可信条件、切点重新封底、runLoop 端到端（供应商算 / 不算历史思考、中途换模型） |
 
 ### `lowering/` — 降级层接口（T7）与按信任呈现（可信通道）
 
@@ -162,7 +163,7 @@
 | 文件 | 职责 |
 | --- | --- |
 | `replay/index.ts` | 汇总导出 event-shell / replay / session-search / transcript |
-| `replay/replay.ts` | `replayTurns(timeline, opts)`：按**模型输出类型**（不按 actor）切轮，对每轮请求前的日志前缀重跑 `project`，给出 `visible` / `stats` / `output` / `aftermath` / `usage` / `diverged`；导出 `isModelOutput` |
+| `replay/replay.ts` | `replayTurns(timeline, opts)`：按**模型输出类型**（不按 actor）切轮，对每轮请求前的日志前缀重跑 `project`（带该轮 `budget_usage.model`；没有用量记录的轮次取之前最后一条的），给出 `visible` / `stats` / `output` / `aftermath` / `usage` / `diverged`；导出 `isModelOutput` |
 | `replay/event-shell.ts` | `isEventShell(x)`：对象 + 字符串 type + ≥ 1 的整数 seq（比注册表 `assertBase` 宽得多，只为能按类型分流、按 seq 定位）；`transcriptOf` 与 fork 的 `forkPointOf` / `branchReplyOf` 共用 |
 | `replay/transcript.ts` | `transcriptOf(raw, { registry? })`（2026-12-07，Staffcraft 建议 1）：存储原始行 → `{ rows, skipped }`。四步：壳检查（认不出的计 skipped）与白名单（user_message / model_text / tool_call / tool_result / approval_request / approval_decision / handoff / run_paused / run_ended，以及 kind host + provenance 来源 handoff 的交接开场摘要；其余静默跳过）→ 白名单内过注册表 + 按类型核最小字段（不复用写入侧 `isContentPart`），失败落 `unreadable` → 按连续模型输出分轮（与 `replayTurns` 同口径），同轮调用合一行 `tools`，按 toolCallId 栈配对审批与结果（孤儿结果自成一行）→ 用户消息（actor / source 原样）、回复、交接转出 / 转入、run 结局（error / stopped / paused，done 与 handoff 不出行）。调用状态按序判 denied（最后一条结论是拒绝）→ ok / error（error 带结果首行，截 `TRANSCRIPT_NOTE_MAX` 200）→ awaiting_approval → pending；永不抛错 |
 | `replay/session-search.ts` | 会话关键词搜索（2026-12-12，AdRate 建议 22）：`sessionSearchQueryProblem`（字符串、无首尾空白、非空、无孤立代理、≤ 200 码点、无 C0 控制字符与 DEL）；`queryMatchIndex` / `textMatchesQuery`（只把 A–Z 折成小写再 `indexOf`，长度不变、下标即原文下标）；`searchSnippetOf(text, query, radius = 60)`（按码点前后各取 radius、不切开代理对、越界加 "…"，没匹配取开头）；`sessionSearchLikePattern`（`JSON.stringify(query).slice(1, -1)` 再转义 `\ % _`、两端 `%`）；`searchHitOf(raw, query, { registry? })`（类型在 `SEARCH_EVENT_TYPES` 且单行 `transcriptOf` 出 message / reply / handoff_out、文本匹配）；扫描驱动 `scanSessionSearch(opts, fetch)`（校验入参——会话数 ≤ `SESSION_SEARCH_MAX_SESSIONS` 5000、去重、查询、maxHits / scanBudget、`after` 解码，不合规一律 `StoreError("invalid_argument")`；每批前查中止；逐条确认；`next` 是 `JSON.stringify([at, sessionId, seq])`，超 1024 字符不给）；通用参考实现 `searchSessionEvents(log, opts)`（首次取批时整段读每个会话、JS 预筛、按全序排好，之后按位置切片；会话 id 按码点比较的内部 `compareCodePoints`） |
@@ -220,11 +221,11 @@
 
 ### 五、投影管线（`projection/project.ts`）
 
-1. `project()` 先校验时间线按 seq 严格升序，算出 `reserveTokens`（缺省窗口 15%）、`overheadTokens`（缺省 `contextOverheadOf(timeline)`：上一请求真实上下文 − 当时估算，系统提示 / 工具表等估算不含的部分；负数或非有限数拒绝）、estimate、registry、now、newId。
+1. `project()` 先校验时间线按 seq 严格升序，算出 `reserveTokens`（缺省窗口 15%）、`overheadTokens`（缺省 `contextOverheadOf(timeline, model)`：上一请求真实上下文 − 当时估算；可以为负，非有限数拒绝）、estimate、registry、now、newId。
 2. 逐个策略执行，每个策略拿到新构造的只读 `ProjectionContext`（含完整时间线快照与 `nextSeq()`），返回 `{ events, emitted? }`。
 3. 默认链四步：`visibilityFilter` 剔运维事件与 `ext.*` → `foldCompactions` 按 compaction 隐藏区间并把摘要插到区间位置 → `reinjectPins` 把幸存 pin 挪到摘要之后 → `budgetTruncate` 过触发线时按轮裁前缀到回落线以下并新造阈值 compaction。
-4. 汇总 `stats`：`estimatedTokens`、`targetTokens`（`contextLimit − reserveTokens`，真实上下文口径）、`overheadTokens`、`overBudget`（裁到只剩最后一轮，估算 + 开销仍超）与逐步 before/after 计数；`emitted` 交给循环 append。
-5. 兜底"要不要裁、裁到哪"与 `overBudget` 都按 `estimateBudgetOf(budget)`（= 目标 − 开销）比估算，与感知读数同一口径（2026-10-30：此前只比估算，感知报 ≥85% 兜底却不折）。
+4. 汇总 `stats`：`estimatedTokens`（未校准）、`contextTokens`（`calibrateTokens` 校准后，循环放进 `ctx.budget.contextTokens`）、`targetTokens`（`contextLimit − reserveTokens`，真实上下文口径）、`overheadTokens`、`overBudget`（裁到只剩最后一轮，`contextTokens` 仍超）与逐步 before/after 计数；`emitted` 交给循环 append。
+5. 兜底"要不要裁、裁到哪"与 `overBudget` 都拿校准后的值比，感知与整理请求读同一个 `contextTokens`（2026-10-30：此前只比估算，感知报 ≥85% 兜底却不折）。切点逐轮试时思考的估算同步累减、每个切点重新封底。
 
 ### 六、fork（`loop/fork.ts` + `store/in-memory.ts`）
 
@@ -276,7 +277,7 @@
 
 1. **§7 说 runLoop "约 600 行（M0 收口实测 578 行含注释）"** —— 2026-11-25 实测 `loop/run-loop.ts` **1476 行**（去注释与空行 1148 行），已不是"几百行"：此后加了瞬断重试、`endTurn`、停止收尾、拉取新输入、图片引用等。"无私有状态、可整个复制"仍成立：它用到的辅助函数都从 `@reinsjs/core` 导出，唯一例外是 media-refs 的内部 `prefetchImageRefs` / `judgeImageRef`（`loop/index.ts` 刻意不导出），复制时要连 `media-refs.ts` 一起拷。公开 README 的"a few hundred lines"说法由 README 一侧负责同步。
 2. **§7 的 `TurnContext` 代码块 `budget` 只列 6 个字段** —— 代码有 8 个，多出 `targetTokens`（阈值兜底触发点）与 `lastUsage`（最近一次请求真实用量）。这两个字段在 §9.1 / §9.8 的实现段里有描述，只是 §7 的代码块没同步。
-3. **§4 事件表里 `budget_usage` 载荷写"tokens、toolCalls、wallMs、remaining"** —— 代码还有 B8 加的可选 `contextEstimate`（§7 与 §9.8 正文都提到了，表格未同步）。
+3. **§4 事件表里 `budget_usage` 载荷写"tokens、toolCalls、wallMs、remaining"** —— 代码还有 B8 加的可选 `contextEstimate`、2026-12-25 加的 `thinkingEstimate` 与 `model`（§7 与 §9.8 正文都提到了，表格未同步）。
 4. **§10 的 `Tool` 代码块把 `side` 写成必填** —— 代码里 `side?` 可选，缺省 server；同段的 `ToolSource = inProcess | mcp | openapi` 在 core 里并不存在（工具来源由宿主与 `@reinsjs/tools-mcp` 组装）。
 5. ~~`core.tools_bound` 事件尚未落地~~ —— 2026-09-10 P1 已落地：`events/core.ts` 16 种，`loop/tools-bound.ts` 纯函数，每次 run 起步一条快照、有增删再一条模型可见说明。
 6. **§5 的 `EventLog.append(events: Event[])`** —— 代码签名是 `readonly Event[]`；同理 §8 描述的策略编号（1 过滤 / 2 折叠 / 3 钉住 / 4 感知注入已划掉 / 5 裁剪）在代码注释里原样保留，所以 `truncate.ts` 自称"策略 5"而默认链只有四步，读代码时不必疑惑。
@@ -299,7 +300,8 @@
 - **包一层 `budgetTruncate` 的自定义策略要照抄 `enforcesTarget: true`**（2026-12-16，OPT-261105-1）— brain 的感知、到线请求与 compact 缺省规则只在 `chainEnforcesTarget` 为 true 时对模型说"框架会机械裁剪"，判定只看这一位、不看策略名。漏抄只是少说一句真话（安全方向）；声明了却不裁就是对模型承诺框架不兑现的事，库察觉不了。`targetTokens` 不论有没有兜底都照给，读它的 Socket 要对模型承诺裁剪，必须同时看 `autoTruncates`。
 - **投影输出顺序刻意与 seq 不一致** — 折叠把摘要插在被覆盖区间的位置，新策略不能假设 `events` 按 seq 升序；`ProjectionContext.nextSeq()` 在同一策略的一次 `apply` 内不递增，一次造两条事件会撞 seq。
 - **阈值兜底摘要不摘被裁消息的正文，trust 随并入的旧摘要降档**（2026-12-15，OPT-261214-2 普查第 3 条）— compaction 只有 untrusted 时才包框（兜底摘要缺省是 system，不加框），摘进去的分支回复（untrusted）或模型 / 宿主代写的 user_message 就成了框架的话（原先摘每条用户消息前 120 字，即此提权）；现在只列 seq，原话留在日志、装了 compact 的模型用 `recall` 取回。旧摘要仍逐字并入（`recall` 取不回 compaction，丢了就丢了模型写下的目标与约束），所以新摘要的 trust 取 system 与被并入者里最弱的一档：并入 compact 的摘要（actor model、trust model）后整条是 actor system、trust model，别据 actor 推 trust；这一步在 `plan()` 里、对自定义 `summarize` 同样生效。自定义摘要函数别摘消息正文。可信通道刻意不拆 compaction 的片段信任（长相是 eval 定的，见「信任与呈现」compaction 一条），框架事实随被并入原文整条降档是 fail-closed 方向。
-- **阈值兜底按"估算 + 固定开销"比 `contextLimit − reserveTokens`，开销是 core `contextOverheadOf(timeline)`** — 开销 = 真实 − `budget_usage.contextEstimate`，后者必须是 beforeModel 补丁与注入**之后**真正送出视图的估算，否则注入的快照被算成开销、下一轮再估一遍（runLoop 与 TanStack 适配器各算一处，用例锁住）；`reserveTokens` 实际只给输出留；告诉模型的阈值要有用例锁住"报过线 ⟺ 真的动作"（踩坑 40）。触发后裁到回落线 `cutToRatio`（缺省 0.6）而不是触发线下，测切点合法性的用例要显式 `cutToRatio: 1`。
+- **感知、整理请求、阈值兜底共用 `project()` 算出的 `contextTokens`（`ctx.budget.contextTokens`），别从 `timeline` 重算** — 阈值兜底刚折完那一轮，`ctx.timeline` 里还没有那条折叠，自己重算会拿折叠后的估算减折叠前的差额。修正量 = 上一请求真实 − `budget_usage.contextEstimate`，后者必须是 beforeModel 补丁与注入**之后**真正送出视图的估算，否则注入的快照被算成开销、下一轮再估一遍（runLoop 与 TanStack 适配器各算一处，用例锁住）；`reserveTokens` 实际只给输出留；告诉模型的阈值要有用例锁住"报过线 ⟺ 真的动作"（踩坑 40）。触发后裁到回落线 `cutToRatio`（缺省 0.6）而不是触发线下，测切点合法性的用例要显式 `cutToRatio: 1`。
+- **负的修正（估多了）最多减到视图里的思考为止，且先判那次用量可不可信**（2026-12-25，踩坑 77）— 估少会被供应商以超长拒收、不重试也不缩减，估多只是整理提前，所以两头不对称。别把修正折进上限再比（旧 `estimateBudgetOf` 的写法），那样封不住底；也别改成按比例，读进大文件会跟着打折。可信三条在 `trustsNegative`：模型相同且记录带思考估算；实际不低于正文估算的一半；之后没有请求因内容被拒（401 / 402 / 403 不算，算了会在充值后第一轮就机械裁掉历史）。写 `budget_usage` 的地方必须三个字段同一份视图、同一时刻算（runLoop 含媒体缩减后重算那处、TanStack 适配器）。
 - **瞬断重试的判据是"本次尝试落了几条模型输出"，不是错误多严重** — 落了半截再断一律不重试（降级层给了 `retryable: true` 也越不过）；outcome 形态先看降级层结构化给出的 `LoweringOutcome.retryable`，给了就只按它定；没给才看状态码（408/409/429/5xx），有状态码就只按它定，文案关键词只在没有状态码时兜底且不匹配裸数字——SDK 文案固定 "<status> <body>"，正文里的 "timeout" / "429" 不是信号。**别再往 `TRANSIENT_PATTERNS` 里加自家降级层的报错措辞**：自家的出口一律结构化给 `retryable`，措辞耦合改一句就静默不再重试（2026-12-15 删掉了 "stream ended before …" 与 pi-ai 那条中文正则）。
 - **续跑补齐 pending 之后、起步 input 回填补齐最后几个结果之后，都还会调一次 `onTurnEnd`** — 被审批 / 中止 / 客户端工具打断的那一轮到此才算结束，handoff 意图靠 `unfinishedHandoffArgs(timeline)` 从日志重建（回执之后出现 user_message 即作废；不按补跑轮收窄，TanStack 补跑批不调 onTurnEnd、靠下一轮重建）。例外：补跑或工具批中途被**任何**中止（用户停止、断线、丢租约）打断、批里还有没落结果的调用时不调，直接暂停（否则 Socket 判出 handoff / done 会把 pending 带进非 paused 结局）。回填收尾轮（第一次迭代、`batch.resumed`、不执行工具、不拉 `pullInput`）的判据"input 的 tool_result 补齐了起步全部 pending"只在内存：只拦用户停止，非停止中止照样收尾（投影仍可能先写一条阈值整理）；进程死亡、起步解析输给中止、写 tools_bound 之前被中止的 run 不收尾（否则没有开头标记却以 run_ended 收场），下个 run 多问模型一轮（残余窗口，不从日志重建）。
 - **用户停止的收尾挂在 `pause()` 里，判据是 `signal.reason` 的 `name === "RunStop"`** — 新增任何暂停出口都必须走 `pause()`，否则停止留下 pending、下一个 run 照样补跑；停止原因只认第一个 abort，已因丢租约中止的 run 再 `abort(new RunStop())` 无效。`RunStop("host")` 是宿主收尾遗留调用（如 `handler.stop({ by: "host" })`），文案换"之前的 run 中断了"、不说用户；文案按原因取只走 `stopTextsOf`。停止来源（2026-12-15）由 `pause()` 以 `stopByOf(signal.reason)` 写进 `run_paused.stoppedBy`，读侧只经 `checkRunPaused`：老事件没有这个字段时按宿主收尾那句 note 推 host、其余 user——所以那句 note 仍是落盘判定键，改字前先想清老数据。`RunStop` 构造非法 `by` 抛 RangeError。连接阶段被掐时 fetch 抛的是 `signal.reason` 本身（踩坑 46），宿主已中止的失败一律暂停不记 error。

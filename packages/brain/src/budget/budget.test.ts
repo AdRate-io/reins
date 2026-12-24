@@ -93,6 +93,7 @@ const fakeBudget = (over: Partial<TurnContext["budget"]> = {}): TurnContext["bud
   targetTokens: 170_000,
   autoTruncates: true,
   used: 1000,
+  contextTokens: 1000,
   tokensSpent: 0,
   turns: 0,
   toolCalls: 0,

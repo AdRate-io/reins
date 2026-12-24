@@ -235,6 +235,39 @@ describe("reinsMiddleware：基本流程", () => {
     expect(usage.payload.contextEstimate).toBeGreaterThan(roughTokenEstimate(note))
   })
 
+  it("用量事件带思考估算与模型；供应商不算历史思考时往下修正，请求被 400 拒掉之后退回保守估算（与 runLoop 同口径）", async () => {
+    const budgets: { used: number; contextTokens: number }[] = []
+    const probe: Socket = {
+      beforeModel: (ctx) => {
+        budgets.push({ used: ctx.budget.used, contextTokens: ctx.budget.contextTokens })
+        return undefined
+      },
+    }
+    // 想 1 万 token、实际只报 100：思考没算进输入
+    const f = fixture(
+      (_options, call) => {
+        if (call === 2) throw new Error("400 prompt is too long")
+        return { blocks: [think("t".repeat(40_000), "SIG"), say(`第 ${call + 1} 答`)] }
+      },
+      [probe],
+    )
+    await f.run({ messages: [user("一")] })
+    await f.run({ messages: [user("二")] })
+    const usages = (await all(f.log)).filter(
+      (e): e is CoreEventOf<"core.budget_usage"> => e.type === "core.budget_usage",
+    )
+    expect(usages.map((u) => u.payload.thinkingEstimate)).toEqual([0, 10_004])
+    expect(usages[1]?.payload.model).toEqual({ provider: "scripted", id: "scripted-1" })
+    // 第三次请求前：上一次估算里的 1 万思考没被算进输入，往下修正
+    await f.run({ messages: [user("三")] }).catch(() => undefined)
+    expect((budgets[2]?.used ?? 0) - (budgets[2]?.contextTokens ?? 0)).toBeGreaterThan(9_000)
+    const error = (await all(f.log)).find((e): e is CoreEventOf<"core.error"> => e.type === "core.error")
+    expect(error?.payload).toMatchObject({ category: "tanstack-ai", retryable: false })
+    // 那次被拒了：下一个 run 不再往下减
+    await f.run({ messages: [user("四")] })
+    expect(budgets[3]?.contextTokens).toBe(budgets[3]?.used)
+  })
+
   it("日志里有 media_omitted：模型看到占位而不是原图、contextEstimate 按占位估，与 runLoop 同一份日志看到一致", async () => {
     const seed = async (withRecord: boolean) => {
       const log = new InMemoryEventLog()
