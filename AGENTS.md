@@ -61,7 +61,7 @@ reins（缰绳）是 Boss 与我（AI 技术合伙人）从零建起、现在由
 
 **提交**：`type: 摘要`（`.githooks/commit-msg` 校验，见 `CONTRIBUTING.md`），正文写根因与取向和对应编号（OPT / BUG / 方案名）；结尾署做这次提交的 AI 自己的产品名与实际模型名（如 `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`；Codex 等其他 AI 写自己的名字、模型与所属厂商的 noreply 邮箱，不套用 Claude 的写法）。只在 Boss 要求或发布时推远程。
 
-**发布**（Boss 在真终端操作，要 OTP）：`pnpm changeset version` →（core 升版时手改 `packages/core/src/index.ts` 的 `REINS_VERSION`，否则 `check:dist` 拦下）→ 设 `REINS_PG_URL` 后 `pnpm check:dist` + `pnpm check`（先重建产物，examples 才按新声明检查）→ 提交 → 仓库根 `pnpm -r publish --access public --no-git-checks`（**不能用 `npm publish`**，不重写 `workspace:*`）→ 打 tag / Release → 空目录从官方源真实安装冒烟。examples 是私有包不参与版本。
+**发布**（Boss 在真终端操作，要 OTP）：`pnpm changeset version` →（core 升版时手改 `packages/core/src/index.ts` 的 `REINS_VERSION`，否则 `check:dist` 拦下）→ 设 `REINS_PG_URL` 后 `pnpm check:dist` + `pnpm check`（先重建产物，examples 才按新声明检查）→ 提交 → 仓库根 `pnpm -r publish --access public --no-git-checks`（**不能用 `npm publish`**，不重写 `workspace:*`）→ npm 可能只回"处理中"、几分钟后才上架，别重跑（会 409 `previously staged`）→ 压缩包能下载后，空目录从官方源真实安装冒烟 → 推送、打 tag / Release。examples 是私有包不参与版本。
 
 ---
 
