@@ -8,8 +8,11 @@
 import {
   type CoreEvent,
   type Event,
+  InMemoryBlobStore,
   InMemoryEventLog,
   type LoopConfig,
+  MALFORMED_ARGUMENTS_NOT_EXECUTED_TEXT,
+  type ReadOptions,
   type RunResult,
   RunStop,
   runLoop,
@@ -24,7 +27,9 @@ import { compact } from "./compact/index.js"
 import { haltOnFailure } from "./halt-on-failure/index.js"
 import { handoff } from "./handoff/index.js"
 import { lazyTools, TOOL_FIND_TOOL_NAME } from "./lazy-tools/index.js"
+import { perception } from "./perception/index.js"
 import { pins } from "./pins/index.js"
+import { spill } from "./spill/index.js"
 import { stopAfter } from "./stop-after/index.js"
 
 const SESSION = "s1"
@@ -157,5 +162,100 @@ describe("脑子模块整套同装（README 推荐顺序）", () => {
     expect(events.some((e) => e.type === "core.handoff")).toBe(false)
     // 三次 run 共用一个时钟：同一会话里事件 id 不撞号
     expect(new Set(events.map((e) => e.id)).size).toBe(events.length)
+  })
+})
+
+describe("参数没解成 JSON 对象的调用（Onkeep 建议 6，机制在 core 的 malformed-arguments.test.ts）", () => {
+  const CUT = '{"env":{"name":"pr'
+
+  it("approval() 要问人的工具：不拿半截参数问人，直接回执，run 走到 done", async () => {
+    const log = new InMemoryEventLog()
+    const lowering = new ScriptedLowering([
+      { drafts: [callTool("d1", "deploy", CUT)] },
+      { drafts: [say("我重发")] },
+    ])
+    const { result } = await drain(
+      runLoop(config(lowering, log, { input: "上线", sockets: [approval({ ask: ["deploy"] })] })),
+    )
+    expect(result.status).toBe("done")
+    const events = await all(log)
+    expect(textOf(resultOf(events, "d1"))).toBe(MALFORMED_ARGUMENTS_NOT_EXECUTED_TEXT)
+    expect(events.some((e) => e.type === "core.approval_request")).toBe(false)
+  })
+
+  it("haltOnFailure 把它当一条失败：同批后面的调用被拦下，没有执行", async () => {
+    const log = new InMemoryEventLog()
+    const ran: string[] = []
+    const lowering = new ScriptedLowering([
+      { drafts: [callTool("d1", "deploy", CUT), callTool("d2", "deploy", { env: { name: "prod" } })] },
+      { drafts: [say("我重发")] },
+    ])
+    const deploy = tool("deploy", {
+      risk: "high",
+      execute: () => {
+        ran.push("deploy")
+        return "ok"
+      },
+    })
+    await drain(
+      runLoop(config(lowering, log, { input: "上线", tools: [deploy], sockets: [haltOnFailure()] })),
+    )
+    const events = await all(log)
+    expect(ran).toEqual([])
+    expect(textOf(resultOf(events, "d1"))).toBe(MALFORMED_ARGUMENTS_NOT_EXECUTED_TEXT)
+    expect(textOf(resultOf(events, "d2"))).toContain("Tool call blocked")
+  })
+})
+
+describe("事件对象一次运行内共用（Onkeep 建议 7，机制在 core 的 incremental-read.test.ts）", () => {
+  const deepFreeze = <T>(value: T): T => {
+    if (typeof value === "object" && value !== null && !Object.isFrozen(value)) {
+      Object.freeze(value)
+      for (const v of Object.values(value)) deepFreeze(v)
+    }
+    return value
+  }
+  class FrozenLog extends InMemoryEventLog {
+    override async *read(sessionId: string, opts?: ReadOptions) {
+      for await (const e of super.read(sessionId, opts)) yield deepFreeze(e)
+    }
+  }
+
+  it("推荐默认的模块都不就地改事件：读出的事件深度冻结，跑完一段含钉住、折叠、外溢的会话", async () => {
+    const log = new FrozenLog()
+    const lowering = new ScriptedLowering([
+      { drafts: [callTool("g1", "greet", {}), callTool("p1", "pin", { text: "先跑预发" })] },
+      { drafts: [callTool("b1", "big", {})] },
+      { drafts: [callTool("k1", "compact", { summary: "打过招呼、看过大表。", keep: [] })] },
+      { drafts: [callTool("g2", "greet", {})] },
+      { drafts: [say("好了")] },
+    ])
+    const { result } = await drain(
+      runLoop(
+        config(lowering, log, {
+          input: "开始",
+          blobs: new InMemoryBlobStore(),
+          tools: [...tools(), tool("big", { risk: "low", execute: () => "x".repeat(200_000) })],
+          sockets: [
+            perception(),
+            compact(),
+            pins({ pins: ["上线前先问我"] }),
+            spill(),
+            budget({ limits: { turns: 30 } }),
+            approval({ ask: ["deploy"] }),
+          ],
+        }),
+      ),
+    )
+    expect(result.status).toBe("done")
+    const events = await all(log)
+    // 三种机制都真的发生过，否则这条什么也没证明；冻结后的写入在严格模式下抛错，会落成 core.error 或失败的结果
+    expect(events.some((e) => e.type === "core.compaction")).toBe(true)
+    expect(
+      events.some((e) => e.type === "core.system_note" && e.payload.kind === "pin" && e.actor === "model"),
+    ).toBe(true)
+    expect(textOf(resultOf(events, "b1")).length).toBeLessThan(200_000)
+    expect(events.filter((e) => e.type === "core.error")).toEqual([])
+    expect(events.filter((e) => e.type === "core.tool_result" && e.payload.isError === true)).toEqual([])
   })
 })

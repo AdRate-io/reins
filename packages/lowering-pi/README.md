@@ -49,6 +49,10 @@ pi-ai declares ten dependencies (≈65 MB installed, about 29 MB of which reins 
 
 When a provider rejects a request because of its images, only an answer with status 413 makes the loop take media out and retry on this path. The usual answer, a 400 that names the limit, is recognized only by `@reinsjs/lowering-fetch`, which is what we recommend for new hosts. The same goes for a damaged image: on this path it keeps the session failing, on `lowering-fetch` only that image is taken out. A wrong type label (a PNG sent as `image/jpeg`) is corrected on both.
 
+## Cut-off tool arguments
+
+pi-ai completes a cut-off argument string into a well-formed object before this package sees it, so a call with half its arguments looks like a normal one. The loop drops the last call of a response that hit the length limit, but when a provider cuts a call short and still reports a normal stop, nothing here can tell. Tools that must not run on partial input should check it in `validate`. `@reinsjs/lowering-fetch` keeps the raw text, and the loop never executes such a call.
+
 ## Documentation
 
 `docs/archive/implementation-plans/2026-09-08-技术方案v1.0.md` §11 (loss matrix and landings), `docs/系统全景图_模块盘点/lowering-pi.md`, `spikes/` (upstream behaviour probes) — in Chinese, at the repository root.

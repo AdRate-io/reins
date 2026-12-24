@@ -3,7 +3,7 @@
  *
  * 这是一个导出的普通异步生成器，没有私有状态，用户可以整个复制去改（P3）。它每一轮做的事：
  *
- *   timeline  = readTimeline(log, session, { registry }) ← 时间线是唯一真源（宪法二）；读时按注册表升级（P9）
+ *   timeline  = refreshTimeline()                        ← 时间线是唯一真源（宪法二）；从日志只读新增的，读时按注册表升级（P9）
  *   补齐日志里还没结果的 tool_call                       ← 进程死亡 / 审批恢复 / 客户端工具回填后的续跑
  *   view      = project(timeline)                        ← 过滤 → 折叠 → 钉住 → 预算裁剪
  *   beforeModel 钩子                                     ← 脑子注入 system_note（感知等）、改投影、增删工具
@@ -78,6 +78,7 @@ import {
   HOOK_FAILED_NOT_EXECUTED_TEXT,
   isReplayable,
   isStopped,
+  MALFORMED_ARGUMENTS_NOT_EXECUTED_TEXT,
   MODEL_FAILED_NOT_EXECUTED_TEXT,
   MODEL_INTERRUPTED_NOT_EXECUTED_TEXT,
   OUTPUT_LIMIT_NOT_EXECUTED_TEXT,
@@ -383,9 +384,28 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
     ...(baseSystemPrompt !== undefined ? { systemPrompt: baseSystemPrompt } : {}),
   })
 
+  /** 本 run 已读过的事件（已过注册表）；只经 refreshTimeline 增长 */
+  const seen: Event[] = []
+  /**
+   * 截至此刻的完整时间线。本 run 里读时间线一律走这里：第一次读整条日志，之后只读新增的（2026-12-24，Onkeep 建议 7）。
+   * - 新事件仍从日志读回，不拿 append 的返回值拼：看到的是落盘后的形状，与换进程续跑一致；
+   * - 每次返回新数组：ctx.timeline 等是轮初快照，直接交出 seen 会让先前拿到的数组跟着变长。事件对象则各轮共用；
+   * - 按 seq 再过滤一遍：自写的存储没理会 fromSeq 时，整条时间线不至于重复
+   */
+  const refreshTimeline = async (): Promise<Event[]> => {
+    const last = seen.at(-1)?.seq ?? 0
+    const added = await readTimeline(
+      log,
+      sessionId,
+      last === 0 ? { registry } : { registry, fromSeq: last + 1 },
+    )
+    for (const e of added) if (e.seq > last) seen.push(e)
+    return seen.slice()
+  }
+
   const startedAt = now()
   // 起步先把整条日志过一遍注册表：有读不出来的事件（未登记的 ext.*、未来版本）就在写任何东西之前拒绝（P9 fail-closed）
-  const startTimeline = await readTimeline(log, sessionId, { registry })
+  const startTimeline = await refreshTimeline()
   let lastSeq = startTimeline.at(-1)?.seq ?? 0
   // 回填的工具结果对账 pending 与审批（与 server checkInput 的异同见 checkInputToolResults）：在写任何东西之前拒
   checkInputToolResults(input, startTimeline)
@@ -459,7 +479,7 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
    * "没执行 / 做了一半"的口径随停止来源（`stopTextsOf`：user 与 cascade 用用户停止口径，host 是收拾遗留调用，parent 是派出它的会话停的）
    */
   const settleStopped = async (texts: StopTexts): Promise<Event[]> => {
-    const timeline = await readTimeline(log, sessionId, { registry })
+    const timeline = await refreshTimeline()
     const pending = pendingToolCalls(timeline)
     if (pending.length === 0) return []
     const started = toolStartedAt(timeline)
@@ -500,7 +520,7 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
     // 先签后写（AdRate 建议 8）：状态随 run_paused 一起落进时间线，补发也能交出续跑凭据。
     // pending 以日志为准（而不是本轮内存里的列表），恢复时对账的也是日志；run_paused 本身不改变 pending。
     // lastSeq + 1 就是即将落下的 run_paused 自己的 seq——与此前"写完再算"得到的值逐字相同
-    const timeline = await readTimeline(log, sessionId, { registry })
+    const timeline = await refreshTimeline()
     const pending = pendingToolCalls(timeline)
     // 起步解析输给了中止（BUG-261125-2）：手里只有宿主工具，按这张表签的 configHash / 工具摘要与真实配置对不上，
     // 拿它续跑必撞 config_mismatch（Socket 贡献的工具在等审批时尤其如此）。所以不签新状态：pending 与上一条带状态的
@@ -716,7 +736,7 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
     // 上一轮的批到此一定已摘下（endTurn 里摘）；这里再清一次，防新增的 continue 出口漏摘、把本轮投影与注入收进上一批
     liveBatch = undefined
     const turnStartedAt = now()
-    let timeline: readonly Event[] = await readTimeline(log, sessionId, { registry })
+    let timeline: readonly Event[] = await refreshTimeline()
     /** 本迭代是不是回填收尾轮的候选：只看第一次迭代，用过即清（真正进收尾还要此刻 pending 为空，见下方补跑段的 else） */
     const closingBackfill = closeBackfilledBatch
     closeBackfilledBatch = false
@@ -1260,7 +1280,7 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
     /**
      * 输出触顶（OPT-261125-2）时不执行的那个调用：流结束时还压着的那条，即响应的最后一块。各降级线触顶时都会按半截入参
      * 把它吐出来（形状见 OUTPUT_LIMIT_NOT_EXECUTED_TEXT），pi 版还可能补成合法对象，所以在任何 Socket / 审批 / 校验之前就收尾。
-     * 调用后面还有输出（`[call A, text] + length`）的 A 是完整的，照常走管线——不再按"calls 里最后一个"判
+     * 调用后面还有输出（`[call A, text] + length`）的 A 已经说完，照常走管线（参数是字符串的除外，见 executeToolCalls）——不再按"calls 里最后一个"判
      */
     let truncatedCallId: string | undefined
     if (heldCall !== undefined) {
@@ -1438,11 +1458,7 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
     yield* handoffEvents
     const at = now()
     // 发起者如实记（#52）：触发消息要对照旧会话完整时间线判是不是用户的原话
-    const opening = handoffOpeningDrafts(
-      intent,
-      handoffEvents[0] as Event,
-      await readTimeline(log, sessionId, { registry }),
-    )
+    const opening = handoffOpeningDrafts(intent, handoffEvents[0] as Event, await refreshTimeline())
     const openingEvents = opening.map((d, i) =>
       createEvent(registry, { ...d, sessionId: toSessionId, seq: i + 1, at, id: newId(at) }),
     )
@@ -1794,9 +1810,15 @@ async function* executeToolCalls(
 
   // 输出触顶时最后一个调用（OPT-261125-2）：问模型段已把它与 OUTPUT_LIMIT_NOT_EXECUTED_TEXT 回执同批落下（BUG-261212-3），
   // 结果也已在 batch.results 里；这里只跳过，不走 Socket / 审批 / 校验 / afterTool
-  for (const call of calls) {
-    const { toolCallId, name } = call.payload
+  for (const logged of calls) {
+    const { toolCallId, name } = logged.payload
     if (toolCallId === truncatedCallId) continue
+    // 入参换成副本再交给钩子、validate 与工具：补跑的调用与整个 run 共用的时间线是同一批对象，validate 就地补默认值
+    // （Ajv useDefaults 之类）会改到历史，pause() 据此签出的 pendingDigest 与日志对不上，之后批准必报 pending_mismatch
+    const call: ToolCallEvent = {
+      ...logged,
+      payload: { ...logged.payload, args: structuredClone(logged.payload.args) },
+    }
     const tool = ctx.tools.find((t) => t.name === name)
     /** 含外部原文的失败（入参校验、工具抛错）：缺省 untrusted，原文与框架的话同在一段、不拆（方案 §2） */
     const errorResult = (text: string): ToolResultDraft => ({
@@ -1833,6 +1855,14 @@ async function* executeToolCalls(
     // 多半是 beforeModel 补丁当轮临时加的（补跑先于任何模型轮、补丁没生效），也可能已被撤掉或名字本就是编的，文案按"现在不可用"说（全景图决策「补丁工具不跨暂停」）
     if (!tool && batch.resumed) {
       yield* await settle(framework(toolUnavailableOnResumeText(name)))
+      continue
+    }
+
+    // 参数没解成 JSON 对象（字符串 ⟺ 线上原文，见 lowering/tool-arguments.ts）：多半是半截的，不执行、让模型重发。
+    // 先于 Socket / 审批 / 校验，与输出触顶同一取向；看模型原话，不看 rewrite 之后的。只认字符串：null、数组是完整的 JSON，归 validate 管。
+    // 工具不存在时不拦，下面那句 Unknown tool 更有用
+    if (tool && typeof call.payload.args === "string") {
+      yield* await settle(framework(MALFORMED_ARGUMENTS_NOT_EXECUTED_TEXT))
       continue
     }
 

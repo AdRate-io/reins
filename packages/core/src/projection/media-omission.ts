@@ -85,7 +85,7 @@ function placeholderOf(
   const base = `${type} omitted: ${why}. The original is in the session log at seq ${seq}${which}.`
   const tail =
     stage === "named"
-      ? ""
+      ? " The original is that same file, so bringing it back will not help."
       : reason === "media_invalid"
         ? " It, or another item removed at the same time, is damaged or not a supported format."
         : stage === "all"

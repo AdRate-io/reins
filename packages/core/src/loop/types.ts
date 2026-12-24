@@ -192,9 +192,9 @@ export type MaybePromise<T> = T | Promise<T>
 export interface TurnContext {
   session: SessionInfo
   principal?: Principal
-  /** 当前投影结果，即模型本轮将看到的事件（可读） */
+  /** 当前投影结果，即模型本轮将看到的事件。数组可换（见 BeforeModelPatch），事件对象只读：整个 run 共用，就地改会带到后面各轮 */
   events: Event[]
-  /** 完整时间线快照（脑子模块回看被折叠的事件时用） */
+  /** 完整时间线的轮初快照（脑子模块回看被折叠的事件时用）。事件对象整个 run 共用，不要就地改 */
   timeline: readonly Event[]
   log: EventLog
   blobs?: BlobStore
@@ -431,7 +431,7 @@ export interface PullInputContext {
   /** 将要进行的轮次（本 run 内从 1 起）：拉到的输入就给这一轮的模型看 */
   turn: number
   /**
-   * 本轮拉取之前的时间线（与本轮投影同一次 readTimeline，已过注册表）。只读：这是循环自己的数组，改了会影响本轮投影。
+   * 本轮拉取之前的时间线（与本轮投影同一次读取，已过注册表）。只读：数组就地改了影响本轮投影，事件对象整个 run 共用、改了会带到后面各轮。
    * 宿主可据此按 provenance 查重
    */
   timeline: readonly Event[]

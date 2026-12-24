@@ -198,7 +198,7 @@ const INVALID = (...names: string[]): ScriptedTurn => ({
   },
 })
 const DAMAGED = (seq: number, which = "") =>
-  `[image omitted: the provider could not read it; it is damaged or not a supported format. The original is in the session log at seq ${seq}${which}.]`
+  `[image omitted: the provider could not read it; it is damaged or not a supported format. The original is in the session log at seq ${seq}${which}. The original is that same file, so bringing it back will not help.]`
 
 describe("坏图（media_invalid）", () => {
   it("点名的只移那一张：同一张出现两次一起认出，好图仍发；下一个 run 不再被拒", async () => {

@@ -283,7 +283,7 @@ pnpm changeset    # 改公开行为就加一条；发布前 pnpm changeset versi
 - **每个 run 以 `tools_bound`（带 `marksEnd`）开头、以恰好一条 `run_paused` / `run_ended` 收尾**，工具表有增删时再多一条模型可见说明；起步前已中止的 run 只写 run_paused。断言日志形状的用例都要算进去；新出口必须落终结事件，暂停一律走 `pause()`（用户停止的收尾挂在里面）。
 - **宿主批准过的调用执行后，结果与一条批准说明同批落盘（`announceApprovals`），说明里的 `by` 过标识符白名单**——只在执行段末尾那次 settle 出，没进 execute 的路径不出。
 - **没声明 `risk` 的工具 execute 前多落一条 `core.tool_started`**，中断后续跑落"结果未知"不重放；纯计算的测试工具标 `risk: "low"`。
-- **一次没说完的模型响应里的 tool_call 一律不执行；`stopReason: "length"` 只丢最后一块调用**（踩坑 56）。
+- **一次没说完的模型响应里的 tool_call 一律不执行；`stopReason: "length"` 只丢最后一块调用；参数是字符串（没解成对象）的调用一律不执行**（踩坑 56 / 74）。
 - **模型给的 toolCallId 撞了或为空会被改写成 `reins_…`**，宿主回填客户端工具结果必须用日志里的 id。
 - **阈值兜底比"估算 + 固定开销（`contextOverheadOf`）"**，`budget_usage.contextEstimate` 必须是注入后送出视图的估算；告诉模型的阈值要用例锁住"报过线 ⟺ 真的动作"（踩坑 40）。
 - **瞬断重试先看本次尝试落了几条模型输出（落了半截不重试），再看降级层给的 `retryable`，没给才按状态码定**，文案只兜底。
@@ -304,7 +304,7 @@ pnpm changeset    # 改公开行为就加一条；发布前 pnpm changeset versi
 - **approval 放 sockets 末尾、先 `validate` 再判定；allow 不留事件**；缺省 byRisk 把未声明 risk 的工具当要问人。
 - **Socket 顺序有讲究**：haltOnFailure 最前；stopAfter 在 handoff 之后、compact / budget 之前；sessions 在 compact 之后；lazy 工具的来源要注册在 lazy-tools 之前。
 - **自带工具的模块见到同名外来工具整个不注册**，判定只走 `shared/own-tools.ts`，新模块照此接入。
-- **`ctx.events` / `ctx.timeline` 是轮初快照，同批前面刚写的在 `ctx.batch.events`**（`mergeEvents`，踩坑 62）。
+- **`ctx.events` / `ctx.timeline` 是轮初快照，同批前面刚写的在 `ctx.batch.events`**（`mergeEvents`，踩坑 62）；事件对象整个 run 共用，别就地改。
 - **分支被用户停下的通知必须写明"不是故障、是用户选择停的、意图可能变了"**，删前两句先问用户掉到五到八成，删意图那句 DeepSeek 掉到三分之二；框架不拦 `branch_send`，靠的就是这些感知。
 - **`branch_stop` 是否停稳只由 branches 判**，宿主的 `stop` 立即返回句柄；等不到停稳时 settled 之后调 `afterLate` 只落盘补投。
 - **分支的模型别名只从任务事件 `meta` 取、不看当前 `models` 名册**；宿主停止、路由、恢复都按（类, 模型）取 agent。

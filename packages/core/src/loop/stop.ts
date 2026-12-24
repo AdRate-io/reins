@@ -46,10 +46,18 @@ export const MODEL_INTERRUPTED_NOT_EXECUTED_TEXT =
  * 模型响应以 `stopReason: "length"`（输出触顶）收尾、且响应的**最后一块**是 tool_call 时，它不执行，落这句（OPT-261125-2）。
  * 各降级线在触顶时都会把半截调用吐出来：fetch 三条线的入参是解析失败的原文字符串（还没流出入参时是 `{}`），
  * pi 版经 partial-json 补全成**看似合法的半个对象**（截断的字符串值、缺后面的键）——校验与审批都可能放过，只能在管线之前拦。
- * 这条结果与调用同一次 append 落盘（BUG-261212-3）。后面还有输出的调用（含 `[call, text] + length` 里的 call）已经完整，照常走管线
+ * 这条结果与调用同一次 append 落盘（BUG-261212-3）。后面还有输出的调用（含 `[call, text] + length` 里的 call）已经说完，照常走管线，参数是字符串的除外（`MALFORMED_ARGUMENTS_NOT_EXECUTED_TEXT`）
  */
 export const OUTPUT_LIMIT_NOT_EXECUTED_TEXT =
   "Not executed: the model output hit its length limit while writing this call, so its arguments may be incomplete. If you still need it, call it again and keep the output shorter."
+
+/**
+ * 调用的参数没解成 JSON 对象（`tool_call.args` 是字符串，即线上原文，见 lowering/tool-arguments.ts 的不变式）时不执行，落这句
+ * （2026-12-24，Onkeep 建议 6）。模型写坏了 JSON、或供应商截断了却报正常结束都会这样。先于任何 Socket / 审批 / 校验：
+ * 不拿半截命令问人，也不让没写 `validate` 的工具拿着半截字符串执行
+ */
+export const MALFORMED_ARGUMENTS_NOT_EXECUTED_TEXT =
+  "Not executed: the arguments of this call are not a valid JSON object, so they may be cut off or malformed. If you still need it, call it again with complete arguments."
 
 /**
  * Socket 的 `afterModel` 抛错（run 以 error 收尾）时，这次响应里的调用收尾成这句（OPT-261125-1）：
