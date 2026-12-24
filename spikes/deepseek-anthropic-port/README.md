@@ -14,7 +14,7 @@
 | I2 tool_result 里带图 | ✓ | ✓ | ✗ 同上 |
 | T1 带工具首轮：`stop_reason: tool_use` + 带 signature 的 thinking 块 | ✓（flash 两个 id 这轮 thinking 正文为空、签名在） | ✓ | ✓（正文非空） |
 | T2 原样回放 T1 的 thinking + tool_use，tool_result 里写码 | ✓ | ✓ | ✓ |
-| T3 去掉 thinking 块再发（信息项） | 200、答出码 | 200、答出码 | 200、答出码 |
+| T3 去掉 thinking 块再发（信息项；**只因沿用了端口自己发的 id 才过**，外来 id 会 400，见文末） | 200、答出码 | 200、答出码 | 200、答出码 |
 | T4 篡改 signature（信息项） | 200、答出码 | 200、答出码 | 200、答出码 |
 
 - 所有请求 200；`stop_reason` 除 T1 为 `tool_use` 外均 `end_turn`；`cache_creation_input_tokens` 恒 0、同前缀第二次起 `cache_read_input_tokens` 128 / 256 / 384（128 token 粒度的自动缓存）。
@@ -37,3 +37,19 @@
 
 - 三款 `anthropic-messages` 条目一律 `midConversationSystem: true`、`reasoning: true`；`images`：`deepseek-flash` / `deepseek-v4-flash` 真、`deepseek-v4-pro` 假。窗口、输出上限、价目同 Chat 那份。
 - 表外新型号经 `deepseekAnthropic()` 按"推理、收图、中途 system"起（与 `deepseek()` 同一取向，这条端口上测过的型号中途 system 全都接受）；新型号上线时复跑本探针。
+
+## 历史里的工具调用缺思考块（2026-12-24，BUG-261224-1）
+
+`node spikes/deepseek-anthropic-port/missing-thinking.mjs [--model deepseek-flash] [--repeats 2]`。flash、v4-flash、v4-pro 结果一致：
+
+| 形状 | 结果 |
+| --- | --- |
+| `tool_use` 的 id 是端口自己发的，思考块在 / 去掉 | 200 / 200 |
+| 外来 id，思考块在 | 200 |
+| 外来 id，无思考块（带不带 `tools` 都一样） | **400** `content[].thinking … must be passed back` |
+| 外来 id，无思考块，但关思考 / 结果后面有用户新的话 / 在更早一问里 | 200 |
+| 外来 id，补空思考块（带不带空签名、关思考、更早一问也补） | 200 |
+| 同一次往返里两次调用，只补前一次 / 都补 | **400** / 200 |
+| `redacted_thinking` | 422，端口不认这种块 |
+
+合计约 $0.017。
