@@ -1,9 +1,0 @@
----
-"@reinsjs/core": minor
----
-
-Tool calls whose arguments are not a JSON object are no longer executed, and a run reads only new events after its first read.
-
-- **Malformed or cut-off arguments.** When a call's arguments cannot be parsed into an object, `args` is the raw text (a string). Such a call used to reach `beforeTool`, approval, `validate` and `execute` unless it was the last block of a response that hit the length limit. It now gets an error result (`MALFORMED_ARGUMENTS_NOT_EXECUTED_TEXT`, exported) before any of them, for client tools too; other calls in the batch run as usual and the model gets a turn to send it again. If you repaired string arguments in `beforeTool` or `validate`, that code no longer runs. `null`, arrays and objects of the wrong shape still go to `validate`. With `haltOnFailure()`, the calls after it in the batch are held back, as after any failed call. A call like this left waiting for approval by an earlier version is closed the same way on the next run.
-- **Incremental reads.** `runLoop` reads the whole log once per run and then only what was added (`fromSeq`). On a 20,000-event SQLite session this cut the per-turn overhead from about 57 ms to 6 ms when most of the history is folded. Event objects in `ctx.timeline`, `ctx.events` and `pullInput`'s `timeline` are now shared by all turns of a run: do not modify them in place. Tools are unaffected: `validate` and `execute` get their own copy of the arguments. The log itself is unaffected.
-- **Damaged images.** The placeholder for an image the provider could not read now says that bringing the original back will not help. Models on DeepSeek used to fetch it again in about a third of runs; with the new wording, none of 30 did. The placeholder is rendered on the fly, so existing sessions pick it up and miss the prompt cache once at that point.

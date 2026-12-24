@@ -1,5 +1,13 @@
 # @reinsjs/brain
 
+## 0.18.1
+
+### Patch Changes
+
+- Updated dependencies [37b32e9]
+- Updated dependencies [67d703c]
+  - @reinsjs/core@0.25.0
+
 ## 0.18.0
 
 ### Minor Changes
