@@ -192,7 +192,7 @@ export interface MemoryFs {
   delete(path: string): Promise<void>
   /**
    * 可选：条件写，语义同 core `MemoryStore.writeIf`（当前内容严格等于 `expected` 才动手，null = 不存在；`content` null = 删除；
-   * 返回是否生效）。有它时编辑与单文件改名不会覆盖别的会话刚写下的内容；没有就退回覆盖写
+   * 返回是否生效）。有它时写、删与单文件改名不会盖掉别的会话刚写下的内容；没有就退回直接覆盖
    */
   writeIf?(path: string, expected: string | null, content: string | null): Promise<boolean>
   /** 目录下任意深度的全部文件路径，字典序 */
@@ -323,11 +323,16 @@ async function refuseUnseen(
   if (last === digest) return undefined
   const why =
     last === undefined
-      ? `Nothing was changed: ${path} exists and you have not seen its content in this session. This is the file now; if your change still makes sense, redo it with this content in mind.`
+      ? `Nothing was changed: ${path} exists, and nothing in this session shows that you had seen its current content before sending this command. This is the file now; if your change still makes sense, redo it with this content in mind.`
       : `Nothing was changed: ${path} is no longer the version you last saw, so this command was based on outdated content. The user or another session may have edited it. This is the file now; if your change still makes sense, redo it against this version and keep what others added.`
   const v = formatFileView(path, content, { maxChars: limits.maxViewChars, rangeField: "view_range" })
+  if (v.error !== undefined) return fail(v.error)
+  // 太长放不全时，别人改的可能正好在没显示的部分：不说清，模型照原样重做就把它盖掉了
+  const rest = v.truncated
+    ? " The file is too long to show in full here and the part you have not seen may matter: read the rest before you redo the change."
+    : ""
   return {
-    text: `${why}\n\n${v.text}`,
+    text: `${why}${rest}\n\n${v.text}`,
     isError: true,
     ops: [{ op: "view", path, bytes: byteLength(content), digest }],
   }

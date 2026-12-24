@@ -235,7 +235,7 @@ pnpm changeset    # 改公开行为就加一条；发布前 pnpm changeset versi
 | Responses reasoning：pi 版 vs fetch 版 | pi 版只在请求 effort 时带 `include: ["reasoning.encrypted_content"]`；fetch 版推理模型永远带 |
 | `deferredTools` 能力位：实测过的官方端口 vs 其余 | 只对 Anthropic 官方与 DeepSeek 官方 Anthropic 端口（provider 名 + 官方地址）缺省开，中转站由宿主声明；Chat / Responses / pi 版把 `deferLoading` 的工具直接不发 |
 | DeepSeek `reasoning_content`：`deepseek()` vs `openaiChat()` | 前者缺省开方言、每条历史 assistant 字段必在；后者不带 |
-| 阈值兜底口径 vs `targetTokens` | 兜底比"估算 + 固定开销"；`targetTokens` 仍是真实上下文口径，别把开销减进它 |
+| 阈值兜底口径 vs `targetTokens` | 兜底拿校准后的 `contextTokens`（修正可负、有封底）比；`targetTokens` 仍是真实上下文口径，别把开销减进它 |
 | 进程内 `input` vs HTTP `AgentRequestBody.input` | 进程内收草稿数组（可带 system 信任）；HTTP 只收重建过的内容片段与两种草稿——网络边界写不进信任 |
 | `pullInput`：进程内 run vs handler 名额 | 只有进程内 run 用宿主回调；handler 名额里的 run 从名额信箱拉；`AgentDefinition` 排除它 |
 | run 结束时未拉走的中途消息 | 进程内宿主须自己再查队列；HTTP 投递随名额丢弃（客户端按时间线判未送达重发）；submit 的续一段或落盘 |

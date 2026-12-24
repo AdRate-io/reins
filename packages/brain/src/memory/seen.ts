@@ -90,7 +90,11 @@ export function seenMemoryOf(events: readonly unknown[], toolCallId: string): Re
 }
 
 const isMemoryIndexNote = (e: Event): e is CoreEventOf<"core.system_note"> =>
-  isSnapshotPin(e) && pinMetaOf(e as CoreEventOf<"core.system_note">)?.spec === MEMORY_INDEX_PIN_NAME
+  // 原始行没过注册表：payload 可能不是对象，pins 的判定函数直接读它的字段
+  typeof e.payload === "object" &&
+  e.payload !== null &&
+  isSnapshotPin(e) &&
+  pinMetaOf(e as CoreEventOf<"core.system_note">)?.spec === MEMORY_INDEX_PIN_NAME
 
 function indexDigestsOf(e: CoreEventOf<"core.system_note">): Record<string, unknown> {
   return fieldsOf(fieldsOf(e.payload.meta?.memoryIndex).digests)

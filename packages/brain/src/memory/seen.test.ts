@@ -110,7 +110,7 @@ async function seeded(files: Record<string, string>): Promise<InMemoryMemoryStor
   return store
 }
 const STALE = "is no longer the version you last saw"
-const UNSEEN = "you have not seen its content in this session"
+const UNSEEN = "nothing in this session shows that you had seen its current content"
 
 describe("看过之后用户改了文件", () => {
   const ORIGINAL = "one\ntwo\nthree\n"
@@ -178,6 +178,8 @@ describe("看过之后用户改了文件", () => {
     )
     expect(errors(r)).toEqual([false, true, false])
     expect(r.results[1]?.text).toContain("Use view_range")
+    // 用户改的可能在没显示的部分：开头就要说清
+    expect(r.results[1]?.text).toContain("too long to show in full here")
   })
 })
 
@@ -275,6 +277,12 @@ describe("记忆目录", () => {
       memoryIndex: { digests: { [A]: await contentDigest("short a\n") } },
       pin: { source: "host", spec: "memory-index", snapshot: true },
     })
+    expect(errors(r)).toEqual([true])
+  })
+
+  it("正文开头有空行的，目录里显示时去掉了、行号会差：不算看过", async () => {
+    const store = await seeded({ [A]: "\n\n# Title\n- one\n- two\n" })
+    const r = await play(store, [{ calls: [insert(A, 2, "- x")] }], { options })
     expect(errors(r)).toEqual([true])
   })
 
@@ -403,6 +411,23 @@ describe("删除文件夹", () => {
     expect(await store.list("/")).toEqual([])
   })
 
+  it("要删的文件全被别人改了：一个没删，不留 delete 记录", async () => {
+    const inner = await seeded({ [`${D}/a.md`]: "a\n" })
+    const store: MemoryStore = {
+      list: (p) => inner.list(p),
+      read: (p) => inner.read(p),
+      write: (p, c) => inner.write(p, c),
+      delete: (p) => inner.delete(p),
+      writeIf: async (p, e, c) => {
+        await inner.write(p, "edited\n")
+        return inner.writeIf(p, e, c)
+      },
+    }
+    const r = await play(store, [{ calls: [view(`${D}/a.md`)] }, { calls: [del(D)] }])
+    expect(r.results[1]?.text).toContain("0 of 1 files are gone")
+    expect(r.events.some((e) => e.type === "core.memory_op" && e.payload.op === "delete")).toBe(false)
+  })
+
   it("删到一半有文件被改：留下它、删掉其余的，如实说；留下的那份算没看过", async () => {
     const inner = await seeded({ [`${D}/a.md`]: "a\n", [`${D}/b.md`]: "b\n", [`${D}/c.md`]: "c\n" })
     const store: MemoryStore = {
@@ -514,6 +539,7 @@ describe("seenMemoryOf / 摘要（纯函数）", () => {
           },
         }),
         row(6, "core.system_note", { kind: "pin", text: "t", meta: null }),
+        row(7, "core.system_note", null),
       ],
       "c1",
     )

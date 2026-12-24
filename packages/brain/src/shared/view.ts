@@ -43,7 +43,10 @@ export interface FileViewOptions {
   enforceLimit?: boolean
 }
 
-export type FileView = { text: string; error?: undefined } | { error: string; text?: undefined }
+/** `truncated`：因字符上限没显示全（模型自己指定范围而没看全的不算） */
+export type FileView =
+  | { text: string; truncated: boolean; error?: undefined }
+  | { error: string; text?: undefined }
 
 /** 把文件正文渲染成模型看的带行号视图；范围越界给面向模型的错误 */
 export function formatFileView(path: string, content: string, opts: FileViewOptions): FileView {
@@ -90,5 +93,5 @@ export function formatFileView(path: string, content: string, opts: FileViewOpti
   const header = range
     ? `Here's the content of ${path} (lines ${from}-${to} of ${total}) with line numbers:`
     : `Here's the content of ${path} with line numbers:`
-  return { text: `${header}\n${numbered(shown, from)}${note}` }
+  return { text: `${header}\n${numbered(shown, from)}${note}`, truncated: note !== "" }
 }

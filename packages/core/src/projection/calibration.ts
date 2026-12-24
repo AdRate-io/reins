@@ -77,13 +77,35 @@ function trustsNegative(usage: BudgetUsagePayload, model: ModelRef, after: reado
 
 const MODEL_CALL_CATEGORIES: ReadonlySet<string> = new Set(["provider", "lowering", "tanstack-ai"])
 
+/** 各家说"上下文超长"的措辞。只收完整说法：单认 "too long" 会把"等太久"的超时也算进来 */
+const OVERLONG = /\b(?:prompt|input) is too long\b|\bcontext[ _-](?:length|window|limit)|\bmaximum context\b/i
+
+/** 额度、鉴权类的措辞：与上下文大小无关。有的厂商把欠费也报成 400，流内错误则没有状态码，所以不能只看状态码 */
+const ACCOUNT =
+  /insufficient[ _](?:quota|balance|funds)|credit balance|\bbilling\b|authentication|unauthorized|permission|api[ _-]?key/i
+
 /**
- * 请求内容被拒（可能就是上下文超长）。欠费、Key 失效（401 / 402 / 403）不算：与上下文大小无关，算进来的话充值后继续时，
- * 第一次投影就按虚高的估算机械裁掉旧轮次。`detail.toolCallId` 在的是适配器"客户端工具没拦住"，借用同一类别、不是模型请求失败。
+ * 请求内容被拒，可能就是上下文超长。两种误判都有代价：漏认，会话每次都撞同一个超长错误、就此卡住；
+ * 多认，下一个 run 按虚高的估算机械裁掉旧轮次，模型没有自己整理的机会。所以按能确定的程度依次判：
+ * 1. 文案说了超长就算，不看状态码与 retryable：中转站会把它包成 200 或 5xx；
+ * 2. 能确定无关的不算：可重试的；模型已读过请求的（出了半截、记了输入用量，如拒答与内容过滤）；没发出去的（LoweringError）；
+ *    额度与鉴权；
+ * 3. 其余看状态码：400 / 413 / 422 算；取不出、或是说明不了问题的 2xx 外壳，保守算。
+ * `detail.toolCallId` 在的是适配器"客户端工具没拦住"，借用同一类别、不是模型请求失败。
  */
 function rejectsContent(p: ErrorPayload): boolean {
-  if (p.retryable || !MODEL_CALL_CATEGORIES.has(p.category) || p.detail?.toolCallId !== undefined)
-    return false
+  const detail = p.detail
+  if (!MODEL_CALL_CATEGORIES.has(p.category) || detail?.toolCallId !== undefined) return false
+  if (OVERLONG.test(p.message)) return true
+  if (p.retryable || detail?.name === "LoweringError" || ACCOUNT.test(p.message)) return false
+  if (Number(detail?.partialOutput) > 0) return false
+  if (Number((detail?.usage as { input?: unknown } | null | undefined)?.input) > 0) return false
   const status = statusFromMessage(p.message)
-  return status === undefined || status === 400 || status === 413 || status === 422
+  return (
+    status === undefined ||
+    (status >= 200 && status < 300) ||
+    status === 400 ||
+    status === 413 ||
+    status === 422
+  )
 }

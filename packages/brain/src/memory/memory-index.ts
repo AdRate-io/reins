@@ -64,7 +64,10 @@ function firstLineOf(content: string, maxChars: number): string {
   return ""
 }
 
-/** 一个文件的条目。`whole`：模型看完这一条就知道文件的全部内容（带全文的、空的） */
+/**
+ * 一个文件的条目。`whole`：模型看完这一条就知道文件的全部内容（带全文的、空的）。
+ * 正文开头有空行的不算：展示时去掉了首尾空白，模型照着数出来的行号会差几行
+ */
 function entryOf(
   file: MemoryIndexFile,
   limits: Required<MemoryIndexLimits>,
@@ -72,7 +75,7 @@ function entryOf(
   const body = file.content.trim()
   if (body.length === 0) return { block: `${file.path} (empty)`, whole: true }
   if (limits.estimate(body) <= limits.fullFileTokens)
-    return { block: `${file.path} (full)\n${body}`, whole: true }
+    return { block: `${file.path} (full)\n${body}`, whole: !/^\s*\n/.test(file.content) }
   const line = firstLineOf(body, limits.firstLineMaxChars)
   return { block: line ? `${file.path} (first line)\n${line}` : `${file.path} (first line)`, whole: false }
 }

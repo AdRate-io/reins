@@ -142,14 +142,45 @@ describe("contextOverheadOf：估多了，这次用量信不信得过", () => {
     ]) {
       expect(contextOverheadOf([usage(1), error(2, over)], MODEL)).toBe(0)
     }
+    // 说不清的外壳（中转站回 200 + JSON 错误）、用量为空：保守算被拒
+    for (const over of [
+      { message: '200 {"error":"something broke"}' },
+      { message: "something broke", detail: { usage: undefined } },
+      { message: "something broke", detail: { usage: { input: 0, output: 0 } } },
+    ]) {
+      expect(contextOverheadOf([usage(1), error(2, over)], MODEL)).toBe(0)
+    }
     // 被拒在前、用量在后：那次请求已经成功，照新用量算
     expect(contextOverheadOf([error(1), usage(2)], MODEL)).toBe(-133_400)
   })
 
+  it("文案说了上下文超长：不看外壳是 200 还是 5xx、标没标可重试，都按 0", () => {
+    for (const message of [
+      '200 {"error":{"message":"prompt is too long: 210000 tokens > 200000 maximum"}}',
+      "500 Input is too long for requested model.",
+      "502 This model's maximum context length is 131072 tokens",
+      "context_length_exceeded: too many tokens",
+      "Your input exceeds the context window of this model",
+      "input length and max_tokens exceed context limit",
+    ]) {
+      for (const retryable of [true, false]) {
+        expect(contextOverheadOf([usage(1), error(2, { message, retryable })], MODEL)).toBe(0)
+      }
+    }
+  })
+
   it("与上下文大小无关的失败不影响：可重试的、欠费与 Key 失效、工具 / 宿主错误、适配器“客户端工具没拦住”", () => {
     for (const over of [
-      { retryable: true },
+      { message: "400 bad request", retryable: true },
       { message: "503 overloaded", retryable: true },
+      { message: "the model took too long to respond", retryable: true },
+      { message: "400 Your credit balance is too low" },
+      { message: "insufficient_quota: quota exceeded" },
+      { message: '200 {"error":{"type":"authentication_error"}}' },
+      { message: "[missing_api_key] no key", category: "lowering", detail: { name: "LoweringError" } },
+      { message: "[invalid_request] orphan", category: "lowering", detail: { name: "LoweringError" } },
+      { message: "content_filter", detail: { partialOutput: 1 } },
+      { message: "refusal", detail: { usage: { input: 103_100, output: 0 } } },
       { message: "401 invalid key" },
       { message: "402 insufficient balance" },
       { message: "403 forbidden" },
@@ -270,6 +301,33 @@ describe("runLoop 端到端", () => {
       [2, 25],
       [2, 67],
     ])
+  })
+
+  it("Socket 改了送出的视图：思考估算取真正送出的，不取投影的", async () => {
+    const log = new InMemoryEventLog()
+    const dropThinking: Socket = {
+      beforeModel: (ctx) => ({ events: ctx.events.filter((e) => e.type !== "core.model_thinking") }),
+    }
+    const lowering = new ScriptedLowering(
+      [{ drafts: [think("t".repeat(4000)), callTool("c1", "noop", {})] }, { drafts: [say("done")] }],
+      { capabilities: { contextWindow: 20_000 } },
+    )
+    await drain(
+      runLoop({
+        sessionId: "s1",
+        log,
+        lowering,
+        tools: [noop],
+        sockets: [dropThinking],
+        model: MODEL,
+        input: "开始",
+      }),
+    )
+    const estimates: unknown[] = []
+    for await (const e of log.read("s1")) {
+      if (e.type === "core.budget_usage") estimates.push((e.payload as BudgetUsagePayload).thinkingEstimate)
+    }
+    expect(estimates).toEqual([0, 0])
   })
 
   it("中途换模型：换后第一次请求按保守估算", async () => {
