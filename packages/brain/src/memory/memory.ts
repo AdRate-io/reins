@@ -114,9 +114,9 @@ export interface MemoryOptions {
   directories?: readonly string[]
   /**
    * 记忆索引：会话开头与每次整理后，把记忆目录（短文件全文、长文件首行）作为常驻快照放进上下文，模型不必先 view；
-   * 规则随之换成 `MEMORY_INDEX_RULES`（不再要求开工前 view，并要求文件按内容命名、首行一句话说清）。
+   * 规则随之换成 `MEMORY_INDEX_RULES`（不再要求开工前 view，并要求文件按内容命名、长文件的首行单独看就有用）。
    * 段内不刷新：模型自己写记忆的过程就在上下文里，整理后按当时的目录重取。快照名 `MEMORY_INDEX_PIN_NAME`，
-   * 别再用 `pins()` 声明同名快照。缺省不开（没开时工具、规则、行为逐字不变）
+   * 别再用 `pins()` 声明同名快照。缺省不开（没开时没有索引，规则用 `MEMORY_RULES`）
    */
   index?: boolean | MemoryIndexOptions
   /**

@@ -375,6 +375,24 @@ describe("memory({ index }) × runLoop", () => {
     expect(plain.requests[0]?.systemPrompt).toContain(MEMORY_RULES)
   })
 
+  it("规则：合作习惯一条两套可写规则都有；首行怎么写只在开了索引时说", () => {
+    const line = (rules: string, start: string) => rules.split("\n").filter((l) => l.startsWith(start))
+    const habits = line(MEMORY_INDEX_RULES, "- What the user asks for or does once")
+    expect(habits).toHaveLength(1)
+    // 留原话与情形、告诉用户、给更正机会：三样缺一，"这次只要三行"就会悄悄变成默认
+    expect(habits[0]).toMatch(/quote their words and the situation/)
+    expect(habits[0]).toMatch(/tell them in your reply what you noted, giving them a chance to correct it\.$/)
+    expect(line(MEMORY_RULES, "- What the user asks for or does once")).toEqual(habits)
+
+    const organize = line(MEMORY_INDEX_RULES, "- Keep it organized")
+    expect(organize).toHaveLength(1)
+    expect(organize[0]).toMatch(/make that line one short sentence that is useful on its own/)
+    // 旧要求教出来的就是标题，不能再出现
+    expect(MEMORY_INDEX_RULES).not.toMatch(/says what the file is about/)
+    // 没有索引就没有"以后只看得到首行"这回事
+    expect(MEMORY_RULES).not.toMatch(/first line/)
+  })
+
   it("trust: system 时索引按 system 信任落；自定义 rules 原样用", async () => {
     const log = new InMemoryEventLog()
     const lowering = new ScriptedLowering([{ drafts: [say("ok")] }])

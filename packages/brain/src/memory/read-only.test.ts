@@ -133,7 +133,7 @@ describe("memory({ readOnly: true })", () => {
     for (const r of [MEMORY_READONLY_RULES, MEMORY_INDEX_READONLY_RULES]) {
       expect(r.startsWith("## Memory\n")).toBe(true)
       expect(r).toContain("read-only")
-      expect(r).not.toMatch(/Record what|Assume interruption|Keep it organized/)
+      expect(r).not.toMatch(/Record what|What the user asks for|Assume interruption|Keep it organized/)
     }
     expect((await contributions(memory({ readOnly: true, rules: "custom" }), store)).rules).toBe("custom")
     expect((await contributions(memory({ readOnly: true, rules: false }), store)).rules).toBeUndefined()

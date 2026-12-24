@@ -95,7 +95,7 @@
 | `packages/brain/src/memory/memory-index.ts` | 记忆索引的排版与读取：`renderMemoryIndex`（纯函数，可带空的常设目录）、`loadMemoryIndex`（经 `bindMemoryFs` 与工具读同一块存储，只列可达的键与还没有文件的常设目录，16 个一批并发读、放不下即停只计数、单个文件读失败跳过并计数、批间看 signal）、`MEMORY_INDEX_PIN_NAME` 与缺省上限常量 |
 | `packages/brain/src/memory/commands.ts` | 六个 command 的入参 schema（另有只读版 `MEMORY_READONLY_INPUT_SCHEMA` 与 `parseMemoryViewCommand`、`MEMORY_READONLY_TEXT`）、解析与在 `MemoryFs` 上的执行（view / create / str_replace / insert / delete / rename），命名空间与常设目录绑定 `bindMemoryFs`（存储有 `writeIf` 时挂上 `MemoryFs.writeIf`），常设目录补祖先 `expandMemoryDirectories`；str_replace / insert 经 `writeBack`、单文件 rename 经 `renameFileIf` 走条件写，落空回冲突（2026-12-12） |
 | `packages/brain/src/memory/paths.ts` | `MEMORY_ROOT` 与 `resolveMemoryPath`：把 `/memories` 传给 shared 的 `resolveRootedPath`，薄包装；`hasMemorySegment`（键含 `memories` 段 ⇔ 模型经 memory 可写），memory 的 namespace 校验与 skills 共用，登记全景图真源索引 |
-| `packages/brain/src/memory/rules.ts` | `memory` 工具名、工具说明与规则提示 `MEMORY_RULES` / `MEMORY_INDEX_RULES`（共用开头与中间两条，缺省规则逐字未变），只读版 `MEMORY_READONLY_TOOL_DESCRIPTION` / `MEMORY_READONLY_RULES` / `MEMORY_INDEX_READONLY_RULES`（2026-12-15，未经真模型验），索引的开头说明、空目录句、读不出来句 |
+| `packages/brain/src/memory/rules.ts` | `memory` 工具名、工具说明与规则提示 `MEMORY_RULES` / `MEMORY_INDEX_RULES`（共用开头与中间三条：记什么、合作习惯记了就告诉用户、随时可能中断；整理一条各写各的，开索引的那份管首行怎么写），只读版 `MEMORY_READONLY_TOOL_DESCRIPTION` / `MEMORY_READONLY_RULES` / `MEMORY_INDEX_READONLY_RULES`（2026-12-15，未经真模型验），索引的开头说明、空目录句、读不出来句 |
 | `packages/brain/src/memory/memory.test.ts` | memory 的全部用例（路径限定、入参解析、六个命令、命名空间、常设目录、与 runLoop 集成） |
 | `packages/brain/src/memory/read-only.test.ts` | 记忆整块只读（2026-12-15）：独立说明与 schema、validate 报错只提 view、execute 绕过 validate 也不碰存储、规则两版与 `rules` 替换、不发 writeIf 告警、构造期校验、经 runLoop 读得到写不进 |
 | `packages/brain/src/memory/write-if.test.ts` | 记忆条件写（2026-12-12，BUG-261212-7）：两个会话编辑 × 编辑、改名 × 编辑在三种调度（先后 / 并发 / 都到 tool_started 后放行）下结果等价某种串行；没有 `writeIf` 的存储退回覆盖写；单文件 rename 条件写各分支（预检后别人建了目标、源被改撤掉目标、目标也被改不撤、隐含目录仍回已存在）；`bindMemoryFs` 只在有 `writeIf` 时挂上且不丢 this；经循环的冲突文案与不留 `memory_op`、同批两次编辑只有成功那次的 `memory_op` 进 `batch.events`；告警一次且与撞名告警互不干扰 |
@@ -423,6 +423,7 @@
 - **delegate 的任务在 seq 1，重放判定连类一起比**（2026-12-15）— 同一会话、同正文、不同 `to` 的任务不是重放（宿主按类路由，认错会把任务交给另一类 agent）；fork 与 delegate 共用 `branchSessionId` 与缺省形状（`<主会话>/fork/<toolCallId>`），撞 id 检查跨两种调用。
 - **改名后读侧认老工具名 `fork_send`，落盘来源值不改**（2026-12-15）— `SEND_TOOL_NAMES` 一处登记；三个 source 常量（`fork.task` / `fork.message` / `fork.reply`）改了值老会话就认不出分支与追加消息。升级时仍 pending 的 `fork_send` 调用续跑落"Tool not available on resume"、不执行（一次性流程纪律：升级前让会话停稳）。
 - **`memory({ readOnly })` 是三道拦**（2026-12-15）— schema 只有 view、validate 非 view 一律拒、execute 再拦一道（宿主绕过 validate 直接调也不碰存储）；只读时工具可重放、不发 writeIf 告警。共享只读 + 私有可写的挂载表不在这里（OPT-260910-1 搁置）。
+- **`MEMORY_INDEX_RULES` 的首行要求与合作习惯一条，措辞是对照出来的，改字要重跑**（2026-12-24，`spikes/memory-index/first-line.mjs`，第 6 步与 Sonnet 的数字经打乱去臂名的盲判，其余由独立子代理复判）— 首行：六条途中顺口带出的小事，目录里露出中文 DeepSeek 0.9 → 4.2 条（只换首行规则；定稿两条合用 5 次，自动判 3.8 条）、Sonnet 5.6 0 → 4.0 条，英文 DeepSeek 2.3 → 2.6 条；同一主题的长内容没被拆散；答题正确率两边都在 93% 以上、没有差别（首行笼统时模型会自己打开文件），收益是看得见，不是答得更准。合作习惯：DeepSeek 记了并告诉用户 16/44 → 67/69（对照臂只换了首行规则）；"这次只要三行"带偏下次摘要，开索引 7～8/10 → 6/20，没开索引 5/20 → 6/20（没改善，只是用户都知情）。Sonnet 现状本来就不记一次性要求，新文案下 15/15 主动请用户更正；DeepSeek 多半只是告知，明确请更正的 8/69。两条规则有拉扯：首行要写结论、习惯要引原话别写成通用规矩，DeepSeek 常两样都做（引了原话，又写成"默认"），再改字从这里下手。没测过：分支里没有用户可告诉，这句会回给主会话。规则里的例子（报价不含税、发版步骤）不能与探针场景重合，否则测到的是照抄。往已有的笼统文件里追加时两族都不改首行。
 
 ### 刻意不对称（本包相关行）
 
