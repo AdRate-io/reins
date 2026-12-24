@@ -1,3 +1,4 @@
+export * from "./deepseek.js"
 export * from "./errors.js"
 export * from "./image-mime.js"
 export * from "./present.js"

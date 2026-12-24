@@ -11,6 +11,7 @@ import {
   frameSuffixOf,
 } from "@reinsjs/core"
 import { describe, expect, it } from "vitest"
+import { anthropic } from "./factories.js"
 import { declaredLandings, LOSS_MATRIX } from "./loss-matrix.js"
 import { PiAiLowering } from "./pi-lowering.js"
 import { rewriteAnthropicPayload } from "./system-note.js"
@@ -1180,5 +1181,67 @@ describe("PiAiLowering — 模型不收图时图片落占位并声明 lossy", ()
       model: { provider: "gw", id: "m" },
     })
     expect(req.landings[0]).toMatchObject({ kind: "exact", landing: "user" })
+  })
+})
+
+describe("PiAiLowering — DeepSeek 官方 Anthropic 端口：每条 assistant 都有思考块（BUG-261224-1）", () => {
+  const sent = async (baseUrl: string) => {
+    const { fetch, captured } = fakeFetch(anthropicSse)
+    const { model, lowering } = anthropic("deepseek-flash", {
+      apiKey: "k",
+      baseUrl,
+      fetch,
+      midConversationSystem: true,
+    })
+    seq = 0
+    const own = { provider: "anthropic", api: "anthropic-messages", model: "deepseek-flash" }
+    // 别家的签名思考：pi-ai 降成正文，来源与调用不同，单独成一条 assistant
+    const foreign = { provider: "other", api: "anthropic-messages", model: "m", thinkingSignature: "x" }
+    const events = [
+      ev("core.user_message", { content: [{ type: "text", text: "q" }] }),
+      ev("core.model_thinking", { text: "别家的思考" }, { replay: foreign }),
+      ev("core.tool_call", { toolCallId: "toolu_1", name: "get_weather", args: {} }, { replay: {} }),
+      ev("core.tool_result", {
+        toolCallId: "toolu_1",
+        name: "get_weather",
+        content: [{ type: "text", text: "晴" }],
+        isError: false,
+      }),
+      ev("core.model_thinking", { text: "想" }, { replay: { ...own, thinkingSignature: "sig" } }),
+      ev("core.tool_call", { toolCallId: "toolu_2", name: "get_weather", args: {} }, { replay: own }),
+      ev("core.tool_result", {
+        toolCallId: "toolu_2",
+        name: "get_weather",
+        content: [{ type: "text", text: "晴" }],
+        isError: false,
+      }),
+      ev("core.system_note", { kind: "perception", text: "s" }),
+    ]
+    const stream = lowering.stream(lowering.toRequest({ events, model }))
+    while (!(await stream.next()).done);
+    return captured[0]?.body.messages as { role: string; content: Record<string, unknown>[] }[]
+  }
+
+  it("外来的调用与它前面单独成条的正文都补空块、自己的思考原样回放，与说明改写同时生效", async () => {
+    const messages = await sent("https://api.deepseek.com/anthropic")
+    expect(messages.map((m) => m.role)).toEqual([
+      "user",
+      "assistant",
+      "assistant",
+      "user",
+      "assistant",
+      "user",
+      "system",
+    ])
+    const EMPTY = { type: "thinking", thinking: "", signature: "" }
+    expect(messages[1]?.content).toMatchObject([EMPTY, { type: "text" }])
+    expect(messages[2]?.content).toMatchObject([EMPTY, { type: "tool_use" }])
+    expect(messages[4]?.content).toMatchObject([{ type: "thinking", signature: "sig" }, { type: "tool_use" }])
+  })
+
+  it("别的端口不补", async () => {
+    const messages = await sent("https://relay.example.com/anthropic")
+    expect(messages[1]?.content).toMatchObject([{ type: "text" }])
+    expect(messages[2]?.content).toMatchObject([{ type: "tool_use" }])
   })
 })

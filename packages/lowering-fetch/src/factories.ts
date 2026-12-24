@@ -9,8 +9,7 @@
  * 表内模型取内置定义再按选项覆盖；表外模型用保守缺省（128k 窗口、16k 输出、无推理、不收图），宿主按需覆盖。
  * 本包不读环境变量，apiKey 必填、由宿主决定来源（auth:"none" 时可给空串占位）。
  */
-import type { BoundModel } from "@reinsjs/core"
-import { isDeepSeekOfficialBase } from "./capabilities.js"
+import { type BoundModel, isDeepSeekOfficialBase } from "@reinsjs/core"
 import { FetchLowering, type FetchLoweringOptions } from "./lowering.js"
 import {
   type AnthropicDialect,

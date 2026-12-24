@@ -903,7 +903,7 @@ describe("run 输入批遇到 pending 工具调用（输入多条草稿方案）
   })
 })
 
-describe("DeepSeek 官方端口：带 tool_use 的 assistant 必有思考块（BUG-261224-1）", () => {
+describe("DeepSeek 官方端口：每条 assistant 都有思考块（BUG-261224-1）", () => {
   const deepseek: FetchModel = {
     ...opus,
     provider: "deepseek",
@@ -915,7 +915,7 @@ describe("DeepSeek 官方端口：带 tool_use 的 assistant 必有思考块（B
   const assistants = (r: ReturnType<typeof encode>) =>
     r.body.messages.filter((m) => m.role === "assistant").map((m) => m.content)
 
-  it("别家发起的调用：每条都在最前补空思考块，更早的往返也补；没有调用的那条不补", () => {
+  it("别家的历史：每条都在最前补空思考块，更早的往返、只有正文的也补", () => {
     const events = [
       user("q"),
       thinking("想", { ...origin, thinkingSignature: "sig" }),
@@ -931,7 +931,7 @@ describe("DeepSeek 官方端口：带 tool_use 的 assistant 必有思考块（B
     expect(assistants(r)).toMatchObject([
       [EMPTY, { type: "text" }, { type: "tool_use", id: "a" }],
       [EMPTY, { type: "tool_use", id: "b" }],
-      [{ type: "text" }],
+      [EMPTY, { type: "text" }],
     ])
     // 别家的思考照旧如实记成 dropped，补的空块不冒充它
     expect(landingOf(r, events[1] as Event)?.kind).toBe("dropped")

@@ -1,7 +1,7 @@
 /**
  * 按模型声明能力（技术方案 §11）。脑子模块只看这些布尔值，不看模型名。
  */
-import type { LoweringCapabilities } from "@reinsjs/core"
+import { isDeepSeekOfficialBase, type LoweringCapabilities } from "@reinsjs/core"
 import type { FetchModel } from "./models.js"
 
 /**
@@ -28,30 +28,10 @@ const ANTHROPIC_TASK_BUDGET = /^claude-(fable-5|mythos-5|opus-5|opus-4-8|opus-4-
  *   按地址认官方端口，不按 provider 名——同名 provider 指向中转站时没测过，转不转这两个字段不知道。
  * 其余第三方 Anthropic 协议上游缺省关，由宿主实测后经 `anthropic.deferredTools` 声明。
  */
-const DEEPSEEK_OFFICIAL_BASE = /^https:\/\/api\.deepseek\.com(\/|$)/
-
-/**
- * 地址是不是 DeepSeek 官方端口。两处共用（唯一真源）：原生延迟加载的缺省、内置表里 DeepSeek 的 Anthropic 条目套不套用
- * （`definitionOf`）——两者都是"只对实测过的官方端口成立"
- */
-export function isDeepSeekOfficialBase(baseUrl: string): boolean {
-  return DEEPSEEK_OFFICIAL_BASE.test(baseUrl)
-}
-
-function isDeepSeekOfficial(model: FetchModel): boolean {
-  return model.provider === "deepseek" && isDeepSeekOfficialBase(model.baseUrl)
-}
-
 function nativeDeferredByDefault(model: FetchModel): boolean {
-  return model.provider === "anthropic" || isDeepSeekOfficial(model)
-}
-
-/**
- * DeepSeek 官方 Anthropic 端口：当前工具往返里，带 tool_use 的 assistant 没有思考块就 400，除非那个 id 是端口自己发的
- * （BUG-261224-1，spikes/deepseek-anthropic-port/missing-thinking.mjs）。空思考块可过，encoder 据此补一个
- */
-export function requiresThinkingWithToolUse(model: FetchModel): boolean {
-  return isDeepSeekOfficial(model)
+  return (
+    model.provider === "anthropic" || (model.provider === "deepseek" && isDeepSeekOfficialBase(model.baseUrl))
+  )
 }
 
 export function capabilitiesOf(model: FetchModel): LoweringCapabilities {

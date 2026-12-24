@@ -16,10 +16,12 @@ import {
   type LoweringOutcome,
   type LoweringStreamContext,
   type ModelRef,
+  requiresThinkingInHistory,
   type ToRequestInput,
 } from "@reinsjs/core"
 import { type CapabilityOverrides, capabilitiesOf } from "./capabilities.js"
 import { consumeStream } from "./from-stream.js"
+import { fillMissingThinking } from "./missing-thinking.js"
 import { definitionToModel, type ModelDefinition, type PiModel, resolveModel } from "./models.js"
 import {
   type MidSystemCacheBreakpoint,
@@ -193,14 +195,21 @@ function streamFunctionFor(api: string): StreamFunction<Api, StreamOptions> {
   }
 }
 
-/** 把带标记的 system_note 改写成各 API 的 system 消息；返回 undefined 表示请求体不变 */
+/**
+ * 发出前的改写：带标记的 system_note 换成各 API 的 system 消息；Anthropic 线另按端口补空思考块（只在给了 `baseUrl` 时判）。
+ * 返回 undefined 表示请求体不变
+ */
 export function rewritePayload(
   api: string,
   payload: unknown,
-  model: { reasoning: boolean },
+  model: { reasoning: boolean; baseUrl?: string },
   opts: RewriteAnthropicOptions = {},
 ): unknown {
-  if (api === "anthropic-messages") return rewriteAnthropicPayload(payload, opts)
+  if (api === "anthropic-messages") {
+    const rewritten = rewriteAnthropicPayload(payload, opts)
+    if (model.baseUrl === undefined || !requiresThinkingInHistory(model.baseUrl)) return rewritten
+    return fillMissingThinking(rewritten ?? payload)
+  }
   if (api === "openai-responses") return rewriteOpenAIResponsesPayload(payload, model, opts)
   return undefined
 }

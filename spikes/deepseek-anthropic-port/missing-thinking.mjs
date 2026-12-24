@@ -62,6 +62,17 @@ const old = (code, think) => [
   { role: "user", content: "Repeat the code from the file." },
 ]
 
+/** 调用前另有一条只有正文的 assistant（来源不同的内容会拆成两条） */
+const split = (code, before, think) => {
+  const [q, call, result] = trip(FOREIGN(), code, think)
+  return [
+    q,
+    { role: "assistant", content: [...before, { type: "text", text: "Let me look." }] },
+    call,
+    result,
+  ]
+}
+
 /** 真跑一轮，拿端口自己发的 id 与思考块 */
 async function realTurn() {
   const r = await ask([{ role: "user", content: Q }])
@@ -76,6 +87,7 @@ const CELLS = {
     return ask(trip(t.id, c, t.think))
   },
   "端口的 id，去掉思考块": async (c) => ask(trip((await realTurn()).id, c)),
+  "端口的 id，换成空思考块": async (c) => ask(trip((await realTurn()).id, c, [EMPTY])),
   "换成外来 id，思考块在": async (c) => ask(trip(FOREIGN(), c, (await realTurn()).think)),
   "外来 id，无思考块": (c) => ask(trip(FOREIGN(), c)),
   "外来 id，无思考块，关思考": (c) => ask(trip(FOREIGN(), c), { thinking: { type: "disabled" } }),
@@ -102,6 +114,9 @@ const CELLS = {
     ask([...trip(FOREIGN(), "?", [EMPTY]), ...trip(FOREIGN(), c).slice(1)]),
   "两次往返，都补空块": (c) =>
     ask([...trip(FOREIGN(), "?", [EMPTY]), ...trip(FOREIGN(), c, [EMPTY]).slice(1)]),
+  "调用前单独一条正文没补，调用补了": (c) => ask(split(c, [], [EMPTY])),
+  "调用前单独一条正文补了，调用没补": (c) => ask(split(c, [EMPTY], [])),
+  两条都补: (c) => ask(split(c, [EMPTY], [EMPTY])),
 }
 
 const jobs = Object.entries(CELLS).flatMap(([name, run]) =>

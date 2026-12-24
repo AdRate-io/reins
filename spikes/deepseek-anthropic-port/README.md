@@ -19,7 +19,7 @@
 
 - 所有请求 200；`stop_reason` 除 T1 为 `tool_use` 外均 `end_turn`；`cache_creation_input_tokens` 恒 0、同前缀第二次起 `cache_read_input_tokens` 128 / 256 / 384（128 token 粒度的自动缓存）。
 - 响应 `model` 与请求 id 逐字一致（`deepseek-flash` 不被改写成 `deepseek-v4-flash`），回放同源判据不受影响（另见 `spikes/pi-reported-model`）。
-- 签名是 UUID 形状的不透明串，端口不校验：篡改、去掉都照收。对 reins 的意义是跨协议续聊（Chat 线录的思考在这条线上 dropped）不会让请求失败。
+- 签名是 UUID 形状的不透明串，端口不校验：篡改照收。整块去掉则只对它自己发的调用 id 照收，外来的会 400（见文末，2026-12-24 订正），所以 lowering-fetch 会补空思考块。
 - 花费（峰值价估算）：三型号合计约 $0.01。
 
 ## smoke.mjs（库路径，`deepseekAnthropic()` 缺省配置，max_tokens 取条目的 384000，端口照收）
@@ -45,11 +45,14 @@
 | 形状 | 结果 |
 | --- | --- |
 | `tool_use` 的 id 是端口自己发的，思考块在 / 去掉 | 200 / 200 |
+| 端口自己的 id，换成空思考块（只测 flash） | 200 |
 | 外来 id，思考块在 | 200 |
 | 外来 id，无思考块（带不带 `tools` 都一样） | **400** `content[].thinking … must be passed back` |
 | 外来 id，无思考块，但关思考 / 结果后面有用户新的话 / 在更早一问里 | 200 |
 | 外来 id，补空思考块（带不带空签名、关思考、更早一问也补） | 200 |
 | 同一次往返里两次调用，只补前一次 / 都补 | **400** / 200 |
+| 调用前另有一条只有正文的 assistant：只补调用 / 只补正文 / 都补 | **400** / **400** / 200 |
+| 纯聊天历史里的正文也补 | 200 |
 | `redacted_thinking` | 422，端口不认这种块 |
 
-合计约 $0.017。
+最后两类只测 flash 与 v4-pro。端到端（真 `runLoop`，别家调用做到一半切过来）：fetch 版 14/14、pi 版 7/7；修之前 pi 版 0/7。合计约 $0.06。
