@@ -1185,13 +1185,13 @@ describe("PiAiLowering — 模型不收图时图片落占位并声明 lossy", ()
 })
 
 describe("PiAiLowering — DeepSeek 官方 Anthropic 端口：每条 assistant 都有思考块（BUG-261224-1）", () => {
-  const sent = async (baseUrl: string) => {
+  const sent = async (baseUrl: string, midConversationSystem = true) => {
     const { fetch, captured } = fakeFetch(anthropicSse)
     const { model, lowering } = anthropic("deepseek-flash", {
       apiKey: "k",
       baseUrl,
       fetch,
-      midConversationSystem: true,
+      midConversationSystem,
     })
     seq = 0
     const own = { provider: "anthropic", api: "anthropic-messages", model: "deepseek-flash" }
@@ -1237,6 +1237,12 @@ describe("PiAiLowering — DeepSeek 官方 Anthropic 端口：每条 assistant �
     expect(messages[1]?.content).toMatchObject([EMPTY, { type: "text" }])
     expect(messages[2]?.content).toMatchObject([EMPTY, { type: "tool_use" }])
     expect(messages[4]?.content).toMatchObject([{ type: "thinking", signature: "sig" }, { type: "tool_use" }])
+  })
+
+  it("缺省接法（不开中途 system，没有说明要改写）也补", async () => {
+    const messages = await sent("https://api.deepseek.com/anthropic", false)
+    const assistants = messages.filter((m) => m.role === "assistant")
+    expect(assistants.map((m) => m.content[0]?.type)).toEqual(["thinking", "thinking", "thinking"])
   })
 
   it("别的端口不补", async () => {
