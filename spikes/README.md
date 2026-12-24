@@ -79,7 +79,7 @@ S2~S4 是读上游源码与文档得出的结论，无需脚本，见 `docs/arch
 
 ## Cloudflare AI Gateway 作官方模型靶子（2026-09-14 轻测；同日 F0 全量体检 43/43 通过，见 `cf-gateway-fidelity/`）
 
-我们没有 Anthropic / OpenAI 官方账号（Boss 定：有封号风险不申请）。Cloudflare AI Gateway 的 **Unified Billing** 用 Cloudflare 持有的厂商凭证转发原生接口、按厂商原价 + 5% 计费，所以官方端点的验证一律走它。私有值（`CF_AIG_TOKEN`、`CF_ACCOUNT_ID`、`CF_GATEWAY_ID`）在仓库根 `.env.local`（gitignore），公开文档只写用法。
+官方端点的验证一律走 Cloudflare AI Gateway。**2026-12-24 起网关里存了我们自己的 Anthropic / OpenAI Key（BYOK，别名 `default`），花费由厂商直接计**；此前没有厂商账号，走 **Unified Billing**（Cloudflare 持有的厂商凭证，扣 CF 积分），本节更早的实测都是在那条路上做的。凭证的选取顺序（CF 文档）：请求自带的厂商 Key → 网关里存的 `default` Key → Unified Billing，所以脚本只带网关令牌即可，不用改。私有值（`CF_AIG_TOKEN`、`CF_ACCOUNT_ID`、`CF_GATEWAY_ID`）在仓库根 `.env.local`（gitignore），公开文档只写用法。
 
 **怎么调（三条协议都是 provider 透传路径，厂商自己的接口形状原样透传）**
 
@@ -94,11 +94,13 @@ POST https://gateway.ai.cloudflare.com/v1/<account id>/<gateway id>/openai/v1/ch
 **已实测**：三条端点非流式都原样回暗号，用量字段是厂商原生的（Anthropic 的 `cache_creation_input_tokens` / `cache_read_input_tokens` / `cache_creation.ephemeral_5m_input_tokens` 都在）；Anthropic `stream: true` 的 SSE 原样透传，**`data` JSON 里多一个 `"p"` 填充字段**（Anthropic 自己的防缓冲填充），解析器必须忽略未知字段。
 
 **别踩**：
+- 要证明没有扣 CF 积分：请求加头 `cf-aig-no-wholesale: true`（禁止回落到 Unified Billing），还能 200 就是用了存的 Key（2026-12-24 两家实测）。存的 Key 失效或没额度时会不会回落扣积分，CF 文档没写；网关设置里的 "Require provider credentials" 可以整体禁掉回落。
+- `403 {"error":{"message":"Access denied by policy"}}` 是网关 Policies 拦的，不是 Key 的问题：**有了任一策略之后，没匹配上任何策略的请求一律拒绝**，只写一条 Block 等于全拦，要写 Allow。发布后最多 15 分钟全网生效，其间同样的请求时通时拦；花费到了策略上限回的是 429 `Spending limit exceeded`。
 - `api.cloudflare.com/client/v4/accounts/<id>/ai/v1/...` 那条 **REST 路径不适用**——它要带 Workers AI Read 权限的账户级 API token（`Authorization: Bearer`），网关令牌（AI Gateway Run 权限）打它回 `code 10000 Authentication error`；且它的模型名要 `anthropic/…` 前缀，是另一套入口。我们用透传路径就够。
 - 网关令牌是**账户级**的：任一网关名都通（实测 `default` 也能收请求），网关之间隔不开额度；要隔离得另开账户。
 - `cache_control`、thinking 签名、`anthropic-beta`、多轮工具往返的密钥注入——F0 已逐项实证原样透传（见 `cf-gateway-fidelity/README.md`），GitHub cloudflare/ai#408 报的多轮密钥注入失效 6 轮 × 两家未复现。**可当官方靶子。**
-- 账户级限流 `429` 的正文是 CF 信封（`{"success":false,"error":[{"code":2018,"message":"Wholesale Rate limited"}]}`）而不是厂商错误体，多在一次运行的第一个 Opus 请求上连撞两次；三套并行更容易撞，探针按 429 退避重试即可。
-- 模型名打错经网关是 **401 Missing bearer**（网关只对认识的模型注入厂商密钥），不是 404。
+- （Unified Billing 时期实测，换自己的 Key 后未复测）账户级限流 `429` 的正文是 CF 信封（`{"success":false,"error":[{"code":2018,"message":"Wholesale Rate limited"}]}`）而不是厂商错误体，多在一次运行的第一个 Opus 请求上连撞两次；三套并行更容易撞，探针按 429 退避重试即可。
+- （同上，未复测）模型名打错经网关是 **401 Missing bearer**（网关只对认识的模型注入厂商密钥），不是 404。
 - Anthropic 的 `reasoning_extraction` 分类器会把"告诉我你被告知的暗号"放在中途 system 位置判成拒答（200 + `stop_reason: refusal`）——是厂商行为不是网关；暗号法探中途 system 用感知式说明（问上下文用量百分比）。
 - 判据永远是产出内容（暗号法），不是状态码。
 
