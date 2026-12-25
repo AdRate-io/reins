@@ -333,6 +333,38 @@ describe("握手挂住时 close", () => {
     expect(open).toBe(0)
   })
 
+  it("收尾还没完时来了新调用：新调用开自己的握手，不被这次 close 关掉", async () => {
+    const srv = httpServer("modern", (rpc) => (rpc.method === "server/discover" ? never() : undefined))
+    // 关传输要一会儿（stdio 等进程退出就是这样），SDK 等它关完才让握手失败
+    const conn = connect({
+      ...srv.transport,
+      create: () => {
+        const t = srv.transport.create() as { close(): Promise<void> }
+        const close = t.close.bind(t)
+        t.close = async () => {
+          await close()
+          await new Promise((r) => setTimeout(r, 200))
+        }
+        return t
+      },
+    })
+    const first = expect(conn.ready()).rejects.toThrow(/was closed while connecting$/)
+    await until(() => expect(srv.methods).toContain("server/discover"))
+    let closed = false
+    const closing = conn.close().then(() => {
+      closed = true
+    })
+    // 新调用要赶在收尾之前连好，否则这条用例什么也没测到
+    srv.accepts = "both"
+    srv.intercept = () => undefined
+    await conn.ready()
+    expect(closed).toBe(false)
+    await closing
+    await first
+    expect(conn.connected).toBe(true)
+    await conn.close()
+  })
+
   it.each([
     ["旧握手", "silent", 1],
     ["协商探测", "reject", 2],

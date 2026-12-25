@@ -54,22 +54,6 @@ describe("McpConnection.close", () => {
     await conn.close()
   })
 
-  it("close 等收尾期间有新调用：新调用开自己的握手，不被这次 close 关掉", async () => {
-    const fx = fixtureServer()
-    const u = fx.unresponsive
-    u.hang = "handshake"
-    const conn = new McpConnection(u.transport, { clientInfo: INFO })
-    const first = expect(conn.ready()).rejects.toThrow(/was closed while connecting/)
-    await settle()
-    const closing = conn.close()
-    u.hang = "none"
-    await conn.ready()
-    await closing
-    await first
-    expect(conn.connected).toBe(true)
-    await conn.close()
-  })
-
   it("建连失败时 close 不抛：没有连接可关", async () => {
     const fx = fixtureServer()
     fx.down = true
