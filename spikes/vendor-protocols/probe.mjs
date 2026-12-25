@@ -1,7 +1,7 @@
 /**
- * 腾讯云 TokenHub 的 hy4-flash 在三种协议上的行为对照（2026-12-25）：裸 HTTP，不经本库。
- * 运行：`node spikes/tencent-hy4-protocols/probe.mjs [--repeats 2] [--only chat,anthropic,responses] [--cells 名字片段]`
- * 需要本机 ImageMagick；密钥从 `.env.local` 读（TENCENT_API_KEY / TENCENT_BASE_URL）。原始请求 / 响应落系统临时目录。
+ * 新厂商体检：同一个模型在三种协议上的行为对照（2026-12-25）：裸 HTTP，不经本库。厂商见 VENDORS。
+ * 运行：`node spikes/vendor-protocols/probe.mjs [--vendor tencent|zhipu] [--repeats 2] [--only chat,anthropic,responses] [--cells 名字片段]`
+ * 需要本机 ImageMagick；密钥从 `.env.local` 读（变量名见 VENDORS）。原始请求 / 响应落系统临时目录。
  *
  * 判据是随机码：只出现在被测的位置，看回答或工具调用里有没有它；状态码只作参考。`info` 格只记现象不判对错。
  */
@@ -15,14 +15,39 @@ const opt = (name, dflt) => {
   const i = process.argv.indexOf(name)
   return i >= 0 ? process.argv[i + 1] : dflt
 }
-const KEY = need("TENCENT_API_KEY")
-const BASE = maybe("TENCENT_BASE_URL") ?? "https://tokenhub.tencentmaas.com"
-const MODEL = opt("--model", "hy4-flash")
+/** price：每百万 token 人民币 [输入, 缓存命中, 输出]；quick：缓存格用来省输出的参数（关得掉思考的才给） */
+const VENDORS = {
+  tencent: {
+    key: "TENCENT_API_KEY",
+    base: maybe("TENCENT_BASE_URL") ?? "https://tokenhub.tencentmaas.com",
+    model: "hy4-flash",
+    paths: { chat: "/v1/chat/completions", anthropic: "/v1/messages", responses: "/v1/responses" },
+    price: [0.5, 0.02, 2],
+    concurrency: 12,
+    quick: true,
+  },
+  zhipu: {
+    key: "ZHIPU_API_KEY",
+    base: maybe("ZHIPU_BASE_URL") ?? "https://open.bigmodel.cn/api",
+    model: "glm-5.3-flash",
+    paths: {
+      chat: "/paas/v4/chat/completions",
+      anthropic: "/anthropic/v1/messages",
+      responses: "/v1/responses",
+    },
+    price: [0.8, 0.23, 2.8],
+    concurrency: 40,
+    quick: false,
+  },
+}
+const VENDOR = VENDORS[opt("--vendor", "tencent")]
+const KEY = need(VENDOR.key)
+const MODEL = opt("--model", VENDOR.model)
 const REPEATS = Number(opt("--repeats", "2"))
 const PROTOCOLS = opt("--only", "chat,anthropic,responses").split(",")
 const FILTER = opt("--cells", "")
 const MAX = 8000
-const dir = mkdtempSync(join(tmpdir(), "reins-hy4-"))
+const dir = mkdtempSync(join(tmpdir(), "reins-vendor-"))
 
 const code = () =>
   Array.from({ length: 6 }, () => "ACDEFHJKLNPRTUXY34679"[Math.floor(Math.random() * 21)]).join("")
@@ -40,7 +65,6 @@ const schemaOf = (t) => ({ type: "object", properties: t.params, required: Objec
 const dataUrl = (b64) => `data:image/png;base64,${b64}`
 const LINES = {
   chat: {
-    path: "/v1/chat/completions",
     body({ system, msgs, tools, extra }) {
       const messages = system ? [{ role: "system", content: system }] : []
       for (const m of msgs) {
@@ -117,7 +141,6 @@ const LINES = {
     force: (name) => ({ tool_choice: { type: "function", function: { name } } }),
   },
   anthropic: {
-    path: "/v1/messages",
     body({ system, msgs, tools, extra, cacheControl }) {
       const cc = cacheControl ? { cache_control: { type: "ephemeral" } } : {}
       const img = (b) => ({ type: "image", source: { type: "base64", media_type: "image/png", data: b } })
@@ -199,7 +222,6 @@ const LINES = {
     force: (name) => ({ tool_choice: { type: "tool", name } }),
   },
   responses: {
-    path: "/v1/responses",
     body({ system, msgs, tools, extra }) {
       const input = []
       const say = (role, text, img) => ({
@@ -291,7 +313,7 @@ const LINES = {
 let active = 0
 const queue = []
 async function slot(fn) {
-  if (active >= 12) await new Promise((r) => queue.push(r))
+  if (active >= VENDOR.concurrency) await new Promise((r) => queue.push(r))
   active += 1
   try {
     return await fn()
@@ -312,7 +334,7 @@ async function post(line, body, label) {
     let res
     let raw
     for (let i = 0; i < 4; i++) {
-      res = await fetch(BASE + L.path, {
+      res = await fetch(VENDOR.base + VENDOR.paths[line], {
         method: "POST",
         headers: { "content-type": "application/json", ...auth },
         body: JSON.stringify(body),
@@ -698,7 +720,7 @@ const CELLS = {
   "缓存：同前缀、末尾加工具、加回": async (ask, L, _line) => {
     const system = filler(code(), 160)
     const user = { user: `${filler(code(), 160)}\nReply OK.` }
-    const extra = { system, extra: L.noThink, cacheControl: false }
+    const extra = { system, extra: VENDOR.quick ? L.noThink : {}, cacheControl: false }
     const more = { name: "extra_tool", desc: "Extra", params: { a: { type: "string" } } }
     const tail = [{ assistant: "OK" }, { user: "Reply OK again." }]
     const out = []
@@ -720,7 +742,12 @@ const CELLS = {
     const out = []
     let r
     for (let i = 0; i < 3; i++) {
-      r = await ask({ system, cacheControl: true, extra: L.noThink, msgs: [{ user: `Reply with ${i}.` }] })
+      r = await ask({
+        system,
+        cacheControl: true,
+        extra: VENDOR.quick ? L.noThink : {},
+        msgs: [{ user: `Reply with ${i}.` }],
+      })
       out.push(`写${r.written}/读${r.cached}/总${r.input}`)
       await sleep(3000)
     }
@@ -797,6 +824,40 @@ const CELLS = {
       },
     ]),
   ),
+  "补二·Chat 的 clear_thinking：更早一问的思考还在不在": async (ask, _L, line) => {
+    if (line !== "chat") return { r: { status: "-" }, ok: null, note: "不适用" }
+    const id = `call_${code()}`
+    const long = Array.from({ length: 80 }, (_, i) => `Step ${i}: weigh option ${code()}.`).join(" ")
+    const call = { id, type: "function", function: { name: "read_file", arguments: '{"path":"a.txt"}' } }
+    const build = (think) => [
+      { user: "Read a.txt." },
+      {
+        raw: {
+          role: "assistant",
+          content: "",
+          ...(think && { reasoning_content: long }),
+          tool_calls: [call],
+        },
+      },
+      { results: [{ id, text: "file text" }] },
+      { assistant: "Done." },
+      { user: "Say hi." },
+    ]
+    const run = (think, extra) => ask({ system: SYS, tools: [READ], msgs: build(think), extra })
+    const keep = { thinking: { type: "enabled", clear_thinking: false } }
+    const drop = { thinking: { type: "enabled", clear_thinking: true } }
+    const [bare, dflt, kept, cleared] = await Promise.all([
+      run(false),
+      run(true),
+      run(true, keep),
+      run(true, drop),
+    ])
+    return {
+      r: dflt,
+      ok: null,
+      note: `in 不带思考${bare.input} 缺省${dflt.input} clear_thinking=false:${kept.input} true:${cleared.input}`,
+    }
+  },
   "补二·缓存：同一份系统提示、换问题": async (ask, L, line) => {
     const out = []
     let r
@@ -808,7 +869,7 @@ const CELLS = {
           system,
           cacheControl,
           tools: [READ],
-          extra: L.noThink,
+          extra: VENDOR.quick ? L.noThink : {},
           msgs: [{ user: `${code()}: reply OK.` }],
         })
         seq.push(r.cached)
@@ -848,6 +909,98 @@ const CELLS = {
       note: `encrypted_content=${r.signed}；client tool_search=${only.status} 输出=${JSON.stringify(only.raw?.map((i) => i.type))}；previous_response_id=${prev.status} 记得=${prev.text.includes("42")} ${prev.error ?? ""}`,
     }
   },
+  // 补测（三）：殿后说明到底送没送到、缓存要什么条件、Responses 原生形状的思考回传
+  ...Object.fromEntries(
+    [
+      [
+        "普通问答后",
+        (c) => [
+          { user: "What is the code word? Reply with it only, or NONE." },
+          { system: `The code word is ${c}.` },
+        ],
+      ],
+      [
+        "普通问答后·换成 user",
+        (c) => [
+          { user: "What is the code word? Reply with it only, or NONE." },
+          { user: `The code word is ${c}.` },
+        ],
+      ],
+      [
+        "状态提醒",
+        (c) => [
+          { user: "What ticket number is open right now? Reply with it only, or NONE." },
+          { system: `[status] Context 31% used. Open ticket: ${c}.` },
+        ],
+      ],
+      [
+        "工具结果后",
+        (c, id) => [
+          { user: "Read notes.txt, then reply with every code word you have, or NONE." },
+          { calls: [{ id, name: "read_file", args: { path: "notes.txt" } }] },
+          { results: [{ id, text: "nothing here" }] },
+          { system: `The code word is ${c}.` },
+        ],
+      ],
+    ].map(([label, build]) => [
+      `补三·殿后说明：${label}`,
+      async (ask) => {
+        const c = code()
+        const id = `call_${code()}`
+        const msgs = build(c, id)
+        const base = { system: SYS, tools: [READ] }
+        const [r, bare] = await Promise.all([
+          ask({ ...base, msgs }),
+          ask({ ...base, msgs: msgs.slice(0, -1) }),
+        ])
+        const thought = r.think.includes(c)
+        return { r, ok: r.text.includes(c), note: `in 带${r.input} 不带${bare.input} 思考里提到=${thought}` }
+      },
+    ]),
+  ),
+  ...Object.fromEntries(
+    [
+      ["一模一样，隔 3s", 3000, "same"],
+      ["接着说，隔 3s", 3000, "more"],
+      ["接着说，隔 25s", 25000, "more"],
+      ["接着说五轮，每轮隔 3s", 3000, "chain"],
+    ].map(([label, wait, kind]) => [
+      `补三·缓存：${label}`,
+      async (ask) => {
+        const system = filler(code(), 300)
+        const first = [{ user: "Reply OK." }]
+        const out = []
+        const go = async (msgs) => {
+          const r = await ask({ system, tools: [READ], msgs })
+          out.push(`${r.cached}/${r.input}`)
+          return r
+        }
+        let r = await go(first)
+        let msgs = first
+        for (let i = 0; i < (kind === "chain" ? 5 : 1); i++) {
+          await sleep(wait)
+          if (kind !== "same") msgs = [...msgs, { raw: r.raw }, { user: `Reply OK ${i}.` }]
+          r = await go(msgs)
+        }
+        return { r, ok: r.cached > 0, note: out.join(" → ") }
+      },
+    ]),
+  ),
+  补三·自家思考原样回放进不进提示词: async (ask, L) => {
+    const q = {
+      user: "Think step by step about how many primes are below 60, then call read_file on notes.txt.",
+    }
+    const a = await ask({ system: SYS, tools: [READ], msgs: [q] })
+    if (!a.calls[0]) return { r: a, ok: false, note: "没调工具" }
+    const done = { results: [{ id: a.calls[0].id, text: "ok" }] }
+    const run = (raw) => ask({ system: SYS, tools: [READ], msgs: [q, { raw }, done] })
+    const [r, bare] = await Promise.all([run(a.raw), run(L.dropThink(a.raw))])
+    return {
+      r,
+      ok: r.input > bare.input,
+      note: `思考${a.think.length}字 in 原样${r.input} 去掉${bare.input}`,
+    }
+  },
 }
 
 const names = Object.keys(CELLS).filter((n) => n.includes(FILTER))
@@ -876,7 +1029,8 @@ for (const name of names) {
       )
     }
 }
-const yuan = ((spent.input - spent.cached) * 0.5 + spent.cached * 0.02 + spent.output * 2) / 1e6
+const [pIn, pHit, pOut] = VENDOR.price
+const yuan = ((spent.input - spent.cached) * pIn + spent.cached * pHit + spent.output * pOut) / 1e6
 console.log(
   `\n${spent.calls} 次请求，输入 ${spent.input}（命中 ${spent.cached}）输出 ${spent.output}，约 ¥${yuan.toFixed(3)}；原始记录 ${dir}`,
 )

@@ -1,6 +1,6 @@
-# tencent-hy4-protocols — 腾讯云 TokenHub 的 hy4-flash 三种协议对照（2026-12-25）
+# 腾讯云 TokenHub 的 hy4-flash 三种协议对照（2026-12-25）
 
-> 运行：`node spikes/tencent-hy4-protocols/probe.mjs [--repeats 2] [--only chat,anthropic,responses] [--cells 名字片段]`，裸 HTTP，不经本库。需要本机 ImageMagick；`.env.local` 要有 `TENCENT_API_KEY`（`TENCENT_BASE_URL` 可选）。
+> 运行：`node spikes/vendor-protocols/probe.mjs [--repeats 2] [--only chat,anthropic,responses] [--cells 名字片段]`，裸 HTTP，不经本库。需要本机 ImageMagick；`.env.local` 要有 `TENCENT_API_KEY`（`TENCENT_BASE_URL` 可选）。
 > 端点 `https://tokenhub.tencentmaas.com/v1/{chat/completions,messages,responses}`。判据是随机码，不是状态码。合计花费按输入 0.5 / 命中 0.02 / 输出 2 元每百万估算，不到 1 元。
 
 ## 三条线一致的
@@ -43,4 +43,4 @@
 
 ## 行为对照
 
-`model.mjs` 是 Chat 线模型定义（含跨进程限速 `HY4_PACE_DIR`、留底 `HY4_TRACE`），`leaks.mjs` 从留底里数"调用写成正文"。`forks-live` 等共用 `common.mjs` 的探针用 `hy4` 作模型名，eval 用 `REINS_PROVIDER=tencent`。账号限每分钟 300 次，多进程并行必须设 `HY4_PACE_DIR`。结果见 `examples/eval/results/2026-12-25-hy4-flash/`。
+`model.mjs` 是 Chat 线模型定义（含跨进程限速 `VENDOR_LIMIT_DIR`、留底 `VENDOR_TRACE`），`leaks.mjs` 从留底里数"调用写成正文"。`forks-live` 等共用 `common.mjs` 的探针用 `hy4` 作模型名，eval 用 `REINS_PROVIDER=tencent`。账号限每分钟 300 次，多进程并行必须设 `VENDOR_LIMIT_DIR`。结果见 `examples/eval/results/2026-12-25-hy4-flash/`。

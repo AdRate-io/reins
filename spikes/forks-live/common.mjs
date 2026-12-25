@@ -8,7 +8,7 @@ import { estimateTextTokens } from "../../packages/core/dist/index.js"
 import { say } from "../../packages/core/dist/testing/index.js"
 import { anthropicMessages, deepseek } from "../../packages/lowering-fetch/dist/index.js"
 import { cfGatewayBase, maybe } from "../../scripts/local-env.mjs"
-import { HY4_COST, hy4 } from "../tencent-hy4-protocols/model.mjs"
+import { GLM_COST, glm, HY4_COST, hy4 } from "../vendor-protocols/model.mjs"
 
 export const argv = process.argv.slice(2)
 export const flag = (name) => argv.includes(name)
@@ -40,6 +40,8 @@ export const MODELS = {
     deepseek("deepseek-flash", { apiKey: DRY ? "dry" : need("DEEPSEEK_API_KEY"), ...extra }),
   /** 腾讯云 hy4-flash，Chat 线（2026-12-25 起） */
   hy4,
+  /** 智谱 glm-5.3-flash，Chat 线 */
+  glm,
   "cf-sonnet": (extra = {}) =>
     anthropicMessages(SONNET, {
       provider: "anthropic",
@@ -65,6 +67,7 @@ export const MODELS = {
 export const PRICE = {
   deepseek: { input: 0.3, output: 1.2 },
   hy4: { input: HY4_COST.input, output: HY4_COST.output },
+  glm: { input: GLM_COST.input, output: GLM_COST.output },
   "cf-sonnet": { input: 2, output: 10 },
   "relay-sonnet": { input: 2, output: 10 },
 }

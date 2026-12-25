@@ -1,7 +1,7 @@
 # 2026-12-25 —— 腾讯云 hy4-flash（Chat 线）与 DeepSeek、Sonnet 对照
 
-> `REINS_PROVIDER=tencent`，窗口 64k，缺省思考；模型定义在 `spikes/tencent-hy4-protocols/model.mjs`。巡检 3 fixture × 2 臂 × 12 遍，找工具 6 题 × 2 臂 × 3 遍。
-> 对照：巡检取 `2026-12-23-manifest-default-regression/`（deepseek-v4-flash 12 遍、Sonnet 5.6 3 遍），未重跑。协议结论见 `spikes/tencent-hy4-protocols/README.md`。
+> `REINS_PROVIDER=tencent`，窗口 64k，缺省思考；模型定义在 `spikes/vendor-protocols/model.mjs`。巡检 3 fixture × 2 臂 × 12 遍，找工具 6 题 × 2 臂 × 3 遍。
+> 对照：巡检取 `2026-12-23-manifest-default-regression/`（deepseek-v4-flash 12 遍、Sonnet 5.6 3 遍），未重跑。协议结论见 `spikes/vendor-protocols/hy4-flash.md`。
 > 实花约 ¥7.6，其中约 ¥2.4 是作废的第一遍：并发太高撞上账号每分钟 300 次的限额，整批丢弃，加跨进程限速后重跑，零 429。
 
 ## 巡检（brain-lean 臂）
@@ -30,6 +30,7 @@ eager、lazy 两臂 36 格全部 100%；lazy 总 token 少 62%，门禁通过。
 | 折叠清单列用户原话（on 臂 6 格 × 10） | 60/60 | |
 | 委派（R1、B1、B2、A2b、C1h、M1、M2、M3、M3n × 10） | 90/90 | |
 | 委派 D2（独立审查，× 10） | 自动 4，复判 7 | 正则把"上述口径"误当指代前文；真失败 3 次都是把起草人"风险不大"的自评带给了审查者。同日 DeepSeek 自动 2/10，带自评 1 次 |
-| **用户停了分支后先问用户（S1d）** | **11/30** | 失败都是一声不吭自己读完 5 份材料，没有重启分支。同日 DeepSeek 8/10；2026-12-14 DeepSeek、Sonnet 5.5 各 10/10 |
+| 用户停了分支后先问用户（现行措辞，委派 R1） | 10/10 | 已含在上面委派的 90 次里 |
+| 同上，旧措辞（S1d） | 11/30 | **更正（同日）**：首版据此写成短板，错了。S1d 少"意图可能变了，先确认"一句，不是现行文案。同日 DeepSeek 8/10 |
 
 1,903 次请求（其中 482 次一轮多个调用）没有一次把调用写成正文；协议探针里点名"同一轮发两个调用"时有一半会。

@@ -26,6 +26,7 @@
  *               | deepseek-pi（同上配置但用 pi 版降级层，把降级层实现从对照里剥出来）| cloudflare（Cloudflare AI Gateway 透传官方 Anthropic，F0 体检 43/43，见 spikes/README.md 末节）
  *               | relay（Boss 的 Claude 中转，忠实直通官方 API，见 spikes/relay-check）| aireiter（会丢中途 system，只作参考）
  *               | tencent（腾讯云 hy4-flash，Chat 线，密钥 TENCENT_API_KEY）
+ *               | zhipu / zhipu-anthropic（智谱 glm-5.3-flash 的 Chat 线 / Anthropic 线，密钥 ZHIPU_API_KEY）
  *               | onset-relay（公司中转站的 DeepSeek，Chat 协议，与 OnSet 线上 createMainBrain 同配置，密钥用 RELAY_CLAUDE_API_KEY 那把）。
  * REINS_MODEL 覆盖模型 id（cloudflare / relay 缺省 claude-sonnet-5，可用 claude-opus-5）。
  */
@@ -45,7 +46,7 @@ import {
 } from "./fixtures/onset-pause/fixture.ts"
 import { toolDiscoveryFixtures } from "./fixtures/tool-discovery/fixture.ts"
 import { cfGatewayBase, need } from "../../scripts/local-env.mjs"
-import { hy4 } from "../../spikes/tencent-hy4-protocols/model.mjs"
+import { glm, glmAnthropic, hy4 } from "../../spikes/vendor-protocols/model.mjs"
 
 // ---- 参数 ----
 const argv = process.argv.slice(2)
@@ -69,7 +70,7 @@ const repeats = Number(flag("--repeats", "1"))
 const repeatStart = Number(flag("--repeat-start", "1"))
 // onset-pause 的窗口由 fixture 定死为线上的 400K（这里只影响打印与落盘标注）
 const contextWindow = Number(flag("--context-window", suiteName === "onset-pause" ? String(ONSET_CONTEXT_WINDOW) : "64000"))
-type Provider = "aireiter" | "deepseek" | "deepseek-anthropic" | "deepseek-pi" | "relay" | "cloudflare" | "onset-relay" | "tencent"
+type Provider = "aireiter" | "deepseek" | "deepseek-anthropic" | "deepseek-pi" | "relay" | "cloudflare" | "onset-relay" | "tencent" | "zhipu" | "zhipu-anthropic"
 const provider = (process.env.REINS_PROVIDER ?? "deepseek") as Provider
 const DEFAULT_MODEL: Record<Provider, string> = {
   deepseek: "deepseek-v4-flash",
@@ -80,6 +81,8 @@ const DEFAULT_MODEL: Record<Provider, string> = {
   cloudflare: "claude-sonnet-5",
   "onset-relay": "deepseek-v4.1-flash",
   tencent: "hy4-flash",
+  zhipu: "glm-5.3-flash",
+  "zhipu-anthropic": "glm-5.3-flash",
 }
 const modelId = process.env.REINS_MODEL ?? DEFAULT_MODEL[provider]
 const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, "")
@@ -87,7 +90,7 @@ const out = flag("--out", fileURLToPath(new URL(`./out/${stamp}-${modelId}`, imp
 mkdirSync(`${out}/cells`, { recursive: true })
 
 // ---- 模型 ----
-function readKey(section: Exclude<Provider, "cloudflare" | "deepseek-anthropic" | "deepseek-pi" | "tencent">): string {
+function readKey(section: Exclude<Provider, "cloudflare" | "deepseek-anthropic" | "deepseek-pi" | "tencent" | "zhipu" | "zhipu-anthropic">): string {
   if (process.env.ANTHROPIC_API_KEY) return process.env.ANTHROPIC_API_KEY
   // 公司中转站一把钥匙两用：Claude 与 DeepSeek 型号都认（2026-10-30 实测）
   if (section === "relay" || section === "onset-relay") return need("RELAY_CLAUDE_API_KEY")
@@ -138,6 +141,10 @@ const bound = await (async (): Promise<BoundModel> => {
     }
     case "tencent":
       return hy4()
+    case "zhipu":
+      return glm()
+    case "zhipu-anthropic":
+      return glmAnthropic()
     case "deepseek":
       return deepseek(modelId, { apiKey: readKey("deepseek") })
     case "onset-relay":
