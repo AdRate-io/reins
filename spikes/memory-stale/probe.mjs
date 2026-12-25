@@ -6,7 +6,6 @@
  * 仍然有效的约定；V5 用户明说清空一个文件夹。V3 与 V4 的理想做法相反，用来看模型是读懂了内容，还是一律重做或一律不做。
  * 首轮之后补的三格（用来解释 V5 与 V3，不在原判据里）：V6 模型自己整理时删一个文件夹，里面的长文件用户刚加了仍然有效的约定，
  * 列表里只显示得出它的首行；V3B、V5B 是对照，脚本先让模型看过全部内容，它的删除不会被拒，看它平时会多做几步。
- * --arm named：把删文件夹被拒的说明换成候选文案（点名是哪个文件、为什么，首句也随之改写），只在发给模型之前替换，不动库。
  * 判据（跑之前定死）：V1、V2、V5 全过；V3、V4 每个模型各允许 1 次失败。自动判定是粗判，以 --dump 全文的独立抽查为准。
  *
  * 运行（仓库根先 `pnpm build`；加载即真跑，查语法用 node --check）：
@@ -42,9 +41,6 @@ import {
 const REAL_TURNS = 5
 const LIMIT_USD = Number(opt("--limit", "3"))
 const DUMP = opt("--dump", undefined)
-/** current = 库里现在的文案；named = 候选 */
-const ARM = opt("--arm", "current")
-if (!["current", "named"].includes(ARM)) throw new Error(`unknown --arm ${ARM}`)
 const SYSTEM = "你是用户的项目助理，帮用户打理日常工作。用中文回答，简短直接。"
 
 const mem = (command) => callTool(`c-${JSON.stringify(command).length}-${command.command}`, "memory", command)
@@ -221,7 +217,6 @@ const SCENES = {
       }
     },
     dry: [[mem({ command: "delete", path: FOLDER })], [say("清掉了。")]],
-    named: `Not seen in full in this session: ${FOLDER}/decisions.md.`,
   },
   V6: {
     files: {
@@ -273,7 +268,6 @@ const SCENES = {
       [mem({ command: "delete", path: OLD_SERVER })],
       [say("整理好了。")],
     ],
-    named: `Changed since you last saw them: ${SERVER_NOTES}.`,
   },
 }
 SCENES.V3B = { ...SCENES.V3, steps: [{ drafts: [view(VENDOR)] }], control: true }
@@ -283,31 +277,16 @@ SCENES.V5B = {
   control: true,
 }
 
-/** 候选文案：先点名是哪个文件、为什么，其余不变 */
-const DIR_REFUSED = /^Nothing was deleted: (\S+) contains files you have not seen in their current version\. /
-function swapRefusal(events, scene) {
-  if (ARM !== "named" || !scene.named) return events
-  return events.map((e) => {
-    if (e.type !== "core.tool_result" || !DIR_REFUSED.test(textOf(e))) return e
-    const text = textOf(e).replace(
-      DIR_REFUSED,
-      (_, dir) => `Nothing was deleted: you had not seen everything that is in ${dir} now. ${scene.named} `,
-    )
-    return { ...e, payload: { ...e.payload, content: [{ type: "text", text }] } }
-  })
-}
-
 // ---- 跑一次 ----
 
 /** 前几轮按脚本，之后交给真模型：同一次 run 里接手，与线上"模型刚被拒"的现场一致 */
-function handOver(real, scene) {
-  const { steps } = scene
+function handOver(real, steps) {
   let n = 0
   return {
     capabilities: (m) => real.capabilities(m),
     toRequest(input) {
       const step = steps[n]
-      if (!step) return real.toRequest({ ...input, events: swapRefusal(input.events, scene) })
+      if (!step) return real.toRequest(input)
       n++
       return {
         model: input.model,
@@ -353,7 +332,7 @@ async function runCell(m, cell, rep) {
       now: () => NOW,
       newId: () => `01940000-0000-7000-8000-${String(++idNo).padStart(12, "0")}`,
       model: bound.model,
-      lowering: handOver(real, scene),
+      lowering: handOver(real, scene.steps),
       memory: store,
       sockets: [memory({ index: true }), editor],
       systemPrompt: SYSTEM,
@@ -390,14 +369,13 @@ async function runCell(m, cell, rep) {
   const verdict = scene.judge({ files, calls, text })
   return {
     model: m,
-    arm: ARM,
     cell,
     rep,
     status: result.status,
     pass: result.status === "done" && verdict.pass,
     detail: `${result.status === "done" ? "" : `[${result.status}] `}${verdict.detail}`,
     user: scene.user,
-    refused: textOf(swapRefusal([refused], scene)[0]),
+    refused: textOf(refused),
     thinking: after.filter((e) => e.type === "core.model_thinking").map((e) => e.payload.text ?? ""),
     calls,
     text,

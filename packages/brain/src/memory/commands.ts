@@ -606,7 +606,10 @@ async function remove(
 
 /**
  * 删文件夹前的比对：里面每个文件都看过现在这一版，或这个文件夹刚按现在的样子列给模型看过，就放行（返回 undefined）。
- * 否则列出里面的全部文件：再删一次即可，不用逐个打开。带了全文的和空的也算看过了，之后逐个动它们不会再被拦
+ * 否则列出里面的全部文件：再删一次即可，不用逐个打开。带了全文的和空的也算看过了，之后逐个动它们不会再被拦。
+ *
+ * 看过之后变了的附全文，放不下的明说先打开：只露首行时用户加在后面的内容看不出来，光点名也不够，模型会以为列表就是全部、
+ * 再删一次就把它丢了。同时点名是哪些文件、为什么：只是没打开过的，不说清会被误以为有人改过
  */
 async function refuseUnseenDirectory(
   dir: string,
@@ -624,9 +627,23 @@ async function refuseUnseenDirectory(
   const last = await seen()
   if (last.get(dir) === listed || [...digests].every(([path, digest]) => last.get(path) === digest))
     return undefined
-  const { text, whole } = renderDirectoryFiles(files, dir)
+  const unseen = [...digests].filter(([path, digest]) => last.get(path) !== digest).map(([path]) => path)
+  const changed = unseen.filter((path) => last.has(path))
+  const unknown = unseen.filter((path) => !last.has(path))
+  const { text, whole, cut } = renderDirectoryFiles(files, dir, changed)
+  const reasons = [
+    // 列过之后又变：变的若是没打开过的长文件，下面两类和首行都与上次一模一样，不说就看不出来
+    ...(last.has(dir) ? ["The directory has changed since its files were last listed to you."] : []),
+    ...(changed.length > 0 ? [`Changed since you last saw them: ${nameSome(changed)}.`] : []),
+    ...(cut.length > 0
+      ? [`Too long to show in full here, so view them before deciding: ${nameSome(cut)}.`]
+      : []),
+    ...(unknown.length > 0
+      ? [`Nothing in this session shows that you had seen the current content of: ${nameSome(unknown)}.`]
+      : []),
+  ]
   return {
-    text: `Nothing was deleted: ${dir} contains files you have not seen in their current version. These are its files now; if they should still go, delete the directory again.\n\n${text}`,
+    text: `Nothing was deleted: before sending this command you had not seen everything that is now in ${dir}. ${reasons.join(" ")} These are its files now; if they should still go, delete the directory again.\n\n${text}`,
     isError: true,
     ops: [
       { op: "view", path: dir, digest: listed },
@@ -640,6 +657,14 @@ async function refuseUnseenDirectory(
       ),
     ],
   }
+}
+
+/** 点名的文件最多列几个：文件多时别让说明盖过后面的列表 */
+const MAX_NAMED_FILES = 10
+
+function nameSome(paths: readonly string[]): string {
+  const rest = paths.length - MAX_NAMED_FILES
+  return paths.slice(0, MAX_NAMED_FILES).join(", ") + (rest > 0 ? ` and ${rest} more` : "")
 }
 
 async function rename(fs: MemoryFs, oldPath: string, newPath: string): Promise<MemoryOutcome> {

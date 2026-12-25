@@ -118,6 +118,13 @@ function indexBuilder(
       if (!push(entry.block)) omitted++
       else if (entry.whole) whole.push(file)
     },
+    /** 不管多长都放全文；剩下的地方放不下就什么都不放、返回 false，由调用方退回 `addFile` */
+    addWholeFile(file: MemoryIndexFile): boolean {
+      const entry = entryOf(file, { ...full, fullFileTokens: Number.POSITIVE_INFINITY })
+      if (!push(entry.block)) return false
+      if (entry.whole) whole.push(file)
+      return true
+    },
     /** 宿主声明、还没有文件的常设目录：放不下就算了（空目录，省掉不丢信息） */
     addEmptyDirectory(path: string): void {
       push(`${path}/ (empty directory)`)
@@ -152,15 +159,27 @@ export interface RenderedMemoryFiles {
 
 /**
  * 列出一个文件夹里的全部文件，排版与记忆目录相同（内部用：删除文件夹被拒时附给模型看）。
+ * `changed` 里的放全文：只露首行的话，改动多半看不见，模型却会以为自己看过了；整份上限放不下的退回首行，记在 `cut` 里。
  * 上限用缺省值、不跟宿主的 `index` 选项走：没开目录时也要能用
  */
-export function renderDirectoryFiles(files: readonly MemoryIndexFile[], dir: string): RenderedMemoryFiles {
+export function renderDirectoryFiles(
+  files: readonly MemoryIndexFile[],
+  dir: string,
+  changed: readonly string[],
+): RenderedMemoryFiles & { cut: readonly string[] } {
   const b = indexBuilder(
     { fullFileTokens: DEFAULT_MEMORY_INDEX_FULL_FILE_TOKENS, maxTokens: DEFAULT_MEMORY_INDEX_MAX_TOKENS },
     { header: null, dir },
   )
-  for (const f of files) b.addFile(f)
-  return { text: b.text(), whole: b.whole }
+  const cut: string[] = []
+  for (const f of files) {
+    if (changed.includes(f.path)) {
+      if (b.addWholeFile(f)) continue
+      cut.push(f.path)
+    }
+    b.addFile(f)
+  }
+  return { text: b.text(), whole: b.whole, cut }
 }
 
 type IndexEntry = { kind: "file"; path: string } | { kind: "dir"; path: string }

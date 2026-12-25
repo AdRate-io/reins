@@ -369,7 +369,7 @@ describe("删除文件夹", () => {
     expect(r.results[4]).toEqual({
       isError: true,
       text: [
-        `Nothing was deleted: ${D} contains files you have not seen in their current version. These are its files now; if they should still go, delete the directory again.`,
+        `Nothing was deleted: before sending this command you had not seen everything that is now in ${D}. Changed since you last saw them: ${D}/b.md. These are its files now; if they should still go, delete the directory again.`,
         `${D}/a.md (full)\na`,
         `${D}/b.md (full)\nb changed`,
         `${D}/empty.md (empty)`,
@@ -378,6 +378,42 @@ describe("删除文件夹", () => {
     })
     expect(r.results[5]?.isError).toBe(false)
     expect(await store.list("/")).toEqual([])
+  })
+
+  it("点名是哪些文件、为什么：改过的与没看过的分开说，看过没变的不提", async () => {
+    const store = await seedDir()
+    const r = await play(store, [
+      { calls: [view(`${D}/a.md`), view(`${D}/long.md`)] },
+      { user: () => store.write(`${D}/long.md`, `${LONG}用户刚加的一条\n`), calls: [del(D)] },
+      { calls: [del(`${D}/long.md`)] },
+    ])
+    // 附过全文就算看过，单独删它不再被拦
+    expect(errors(r)).toEqual([false, false, true, false])
+    const intro = r.results[2]?.text.split("\n\n")[0]
+    expect(intro).toContain(`Changed since you last saw them: ${D}/long.md. `)
+    expect(intro).toContain(`had seen the current content of: ${D}/b.md, ${D}/empty.md. `)
+    expect(intro).not.toContain(`${D}/a.md`)
+    // 变了的附全文，再长也看得到用户加在末尾的
+    expect(intro).not.toContain("Too long")
+    expect(r.results[2]?.text).toContain(`${D}/long.md (full)\n# 首行\n`)
+    expect(r.results[2]?.text).toContain("用户刚加的一条")
+  })
+
+  it("变了的文件长到放不下全文：退回首行，说清先打开它", async () => {
+    const store = await seedDir()
+    const r = await play(store, [
+      { calls: paths.map(view) },
+      {
+        user: () => store.write(`${D}/long.md`, `${LONG}${"long text ".repeat(4000)}用户刚加的一条\n`),
+        calls: [del(D)],
+      },
+    ])
+    const text = r.results[4]?.text
+    expect(text?.split("\n\n")[0]).toContain(
+      `Changed since you last saw them: ${D}/long.md. Too long to show in full here, so view them before deciding: ${D}/long.md. `,
+    )
+    expect(text).toContain(`${D}/long.md (first line)\n首行`)
+    expect(text).not.toContain("用户刚加的一条")
   })
 
   it("列出之后又有人改了、或多了一个文件：再次被拒", async () => {
@@ -389,6 +425,9 @@ describe("删除文件夹", () => {
         { calls: [del(D)] },
       ])
       expect(errors(r)).toEqual([true, true, false])
+      const again = "The directory has changed since its files were last listed to you."
+      expect(r.results[0]?.text).not.toContain(again)
+      expect(r.results[1]?.text).toContain(again)
     }
   })
 
@@ -406,6 +445,8 @@ describe("删除文件夹", () => {
     for (let i = 0; i < 300; i++)
       await store.write(`${D}/f${String(i).padStart(3, "0")}.md`, "word ".repeat(70))
     const r = await play(store, [{ calls: [del(D)] }, { calls: [del(D)] }])
+    expect(r.results[0]?.text).toContain(`${D}/f009.md and 290 more. `)
+    expect(r.results[0]?.text).not.toContain("Changed since")
     expect(r.results[0]?.text).toMatch(/…and \d+ more files; view `\/memories\/d` to see them\.$/)
     expect(errors(r)).toEqual([true, false])
     expect(await store.list("/")).toEqual([])
