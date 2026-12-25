@@ -1,5 +1,44 @@
 # @reinsjs/brain
 
+## 0.19.0
+
+### Minor Changes
+
+- aab373d: Context size is now corrected downwards too, when the provider reports less than the estimate.
+
+  Some relays drop past thinking from the request, so the estimate kept drifting up and the model was asked to compact far too early. The difference between reported and estimated usage was only applied when positive; it now applies in both directions, with two safeguards on the way down:
+
+  - at most the thinking in the current view is subtracted — text and tool results were really sent;
+  - the last usage must be trustworthy: same model, at least half of the non-thinking estimate, and no request rejected for its content since. A provider that reports no usage (recorded as 0) changes nothing.
+
+  Upward correction is unchanged. The calibrated value is computed once per turn and is available as `ctx.budget.contextTokens`; perception, compaction requests and threshold truncation all read it. `core.budget_usage` gains optional `thinkingEstimate` and `model`.
+
+  **Breaking**
+
+  - `estimateBudgetOf` is removed. Compare `ProjectionStats.contextTokens` with `targetTokens` instead.
+  - `TurnContext.budget.contextTokens` is required: add it if you build a `TurnContext` yourself.
+  - `contextOverheadOf(timeline, model)` can return a negative number when `model` is passed; apply it with `calibrateTokens`. Without `model` it behaves as before.
+  - `budget.overheadTokens` in `project()` accepts negative numbers.
+
+- 96be4e5: `memory()` no longer lets the model overwrite changes it has not seen.
+
+  If the user (or another session) edited a memory file after the model last saw it, `create` over that file, `insert` by line number and `delete` used to work from the outdated copy and silently lose the edit. The tool now checks which version the model last saw — viewed, shown in full in the memory index, or written by itself — and when it is not the current one, changes nothing and returns the current content with the error, so the model can redo the change in its next step. Deleting a directory names the files that changed or were never seen and lists what is in it, changed files in full; deleting it again goes through. The check is derived from the session log, so it holds across restarts, and it has no switch. System prompt and tool description are unchanged.
+
+  `create` and `delete` also go through `MemoryStore.writeIf` now, and `core.memory_op` gains optional `digest` and `baseDigest`. A refused command logs a `memory_op` with `op: "view"`, because its content was shown to the model.
+
+  A `pins()` snapshot may return `{ text, meta }` to record extra data on the note.
+
+  **Breaking**
+
+  - `MemoryOutcome.op` (returned by `executeMemoryCommand`) is now `ops`, an array that can also be present on errors.
+  - With `haltOnFailure()`, a refused memory write counts as a failure, like a conflict already did.
+
+### Patch Changes
+
+- Updated dependencies [aab373d]
+- Updated dependencies [96be4e5]
+  - @reinsjs/core@0.26.0
+
 ## 0.18.2
 
 ### Patch Changes
