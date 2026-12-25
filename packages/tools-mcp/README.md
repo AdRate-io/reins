@@ -103,7 +103,8 @@ instead start the run without that server's tools and warn once; the model then 
 A server that accepts the connection but never answers no longer holds a stop hostage: the run start passes its
 abort signal to the handshake and to `tools/list`, so stopping (or losing the lease) ends the run right away instead of
 waiting out a timeout. Without a stop, the handshake gives up after `connectTimeoutMs` and `tools/list` after 60
-seconds (not configurable: a server that finished the handshake is already up). An abort is not an outage — it does
+seconds (not configurable: a server that finished the handshake is already up). One step has no limit in the MCP SDK:
+a server that answers `initialize` but never accepts the notification after it is waited for until a stop or `close()`. An abort is not an outage — it does
 not trigger the `optional` warning. The handshake is shared by every run waiting on the same connection, so it is
 cancelled only when all of them have given up; a cancelled handshake is not cached, and the next run connects from
 scratch.
@@ -136,8 +137,10 @@ whole call is cut off after at most about twice `callTimeoutMs`.
 
 Call `close()` when you are done with a socket (process shutdown, or the host replaced the configuration). With
 `route`, `evict(key)` retires one credential's connection; see [Several credentials on one server](#several-credentials-on-one-server).
-A handshake still in progress is cancelled rather than waited for, so removing a server that never comes up is quick;
-a run or call waiting on that handshake gets an error.
+A handshake still in progress is cancelled rather than waited for, so removing a server that never comes up does not
+take the whole limit; a run or call waiting on that handshake gets an error (with `optional: true`, a starting run warns
+and goes on without those tools). `close()` resolves once stdio child processes have been shut down, so await it before
+exiting the process, or they may be left running; a child that ignores the closed stdin takes about 2 to 4 seconds.
 
 Hosts that build the agent per request should **cache sockets by configuration**, not rebuild them every time:
 rebuilding forces a fresh MCP handshake per request. `examples/mcp/agent.ts` shows a small cache keyed by the

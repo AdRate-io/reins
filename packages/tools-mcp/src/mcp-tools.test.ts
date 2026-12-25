@@ -552,6 +552,19 @@ describe("mcpTools：起步连不上", () => {
     )
   })
 
+  it("connectTimeoutMs 管到目录连接：起步列表到点报错，不等缺省的 60 秒", async () => {
+    const u = fixtureServer().unresponsive
+    u.hang = "handshake"
+    const socket = mcpTools({ transport: u.transport, connectTimeoutMs: 100 })
+    const lowering = new ScriptedLowering([{ drafts: [say("x")] }])
+    const startedAt = Date.now()
+    await expect(
+      drain(runLoop(cfg(lowering, new InMemoryEventLog(), { sockets: [socket] }))),
+    ).rejects.toThrow(/Failed to connect to MCP server .*timed out/)
+    expect(Date.now() - startedAt).toBeLessThan(5_000)
+    await socket.close()
+  })
+
   it.each(["callTimeoutMs", "connectTimeoutMs"] as const)("构造期拒绝非法 %s", (name) => {
     for (const value of [0, -1, Number.NaN, Number.POSITIVE_INFINITY, 2_147_483_648])
       expect(() => mcpTools({ transport: broken, [name]: value })).toThrow(

@@ -2,7 +2,7 @@
  * McpConnection 的生命周期边界：正在建连时 close 取消握手、连接不漏；中止；握手时限。
  * 其余路径（懒建、复用、断了重建、服务器死掉）由 mcp-tools.test.ts 端到端覆盖，协商那条路在 negotiation.test.ts。
  */
-import { Client } from "@modelcontextprotocol/client"
+import { Client, InMemoryTransport } from "@modelcontextprotocol/client"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { McpConnection } from "./connection.js"
 import { fixtureServer } from "./test-utils.js"
@@ -52,6 +52,43 @@ describe("McpConnection.close", () => {
     expect((await conn.listTools()).map((t) => t.name)).toContain("echo")
     expect(u.creates).toBe(2)
     await conn.close()
+  })
+
+  it("服务回了 initialize、却不收 initialized 通知（SDK 这一步没有超时）：close 照样很快返回", async () => {
+    const [client, server] = InMemoryTransport.createLinkedPair()
+    let hung = false
+    const send = client.send.bind(client)
+    // HTTP 上就是这条 POST 一直没有回应，关掉传输才被掐断
+    let cut: (err: Error) => void = () => {}
+    client.send = (message, options) => {
+      if (!("method" in message) || message.method !== "notifications/initialized")
+        return send(message, options)
+      hung = true
+      return new Promise((_, reject) => {
+        cut = reject
+      })
+    }
+    const close = client.close.bind(client)
+    client.close = async () => {
+      await close()
+      cut(new Error("aborted"))
+    }
+    server.onmessage = (m) => {
+      if (!("id" in m) || !("method" in m)) return
+      const protocolVersion = (m.params as { protocolVersion: string }).protocolVersion
+      const result = { protocolVersion, capabilities: {}, serverInfo: { name: "s", version: "0" } }
+      void server.send({ jsonrpc: "2.0", id: m.id, result })
+    }
+    await server.start()
+    const conn = new McpConnection(
+      { kind: "http", label: "half-open", create: () => client },
+      { clientInfo: INFO },
+    )
+    const failed = expect(conn.ready()).rejects.toThrow(/was closed while connecting/)
+    await settle()
+    expect(hung).toBe(true)
+    await conn.close()
+    await failed
   })
 
   it("建连失败时 close 不抛：没有连接可关", async () => {

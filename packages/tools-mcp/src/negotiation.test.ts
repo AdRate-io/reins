@@ -400,6 +400,49 @@ describe("握手挂住时 close", () => {
   )
 })
 
+describe("close 返回时子进程已经退出（宿主接着就可能退出进程）", () => {
+  const alive = (pid: number) => {
+    try {
+      process.kill(pid, 0)
+      return true
+    } catch {
+      return false
+    }
+  }
+  it.each([
+    ["握手途中直接 close", "none", undefined],
+    ["先被停止取消，再 close", "stop", undefined],
+    ["握手刚超时，再 close", "timeout", 500],
+  ] as const)(
+    "%s：不理会 stdin 关闭的进程也等到它退出",
+    async (_, before, connectTimeoutMs) => {
+      const dir = mkdtempSync(join(tmpdir(), "reins-mcp-"))
+      const file = join(dir, "seen.txt")
+      const script = fileURLToPath(new URL("../test-fixtures/stdio-hanging-probe.mjs", import.meta.url))
+      const pid = () => Number(/^pid (\d+)$/m.exec(readFileSync(file, "utf8"))?.[1])
+      try {
+        const conn = new McpConnection(
+          stdioTransport({ command: process.execPath, args: [script, file, "stubborn"] }),
+          { clientInfo: INFO, ...(connectTimeoutMs ? { connectTimeoutMs } : {}) },
+        )
+        const ac = new AbortController()
+        const failed = expect(conn.ready(ac.signal)).rejects.toThrow()
+        await vi.waitFor(() => expect(readFileSync(file, "utf8")).toContain("pid"), { timeout: 10_000 })
+        if (before === "stop") ac.abort(new Error("stop"))
+        if (before !== "none") await failed
+        // 前提：此刻它还活着，否则测不出 close 等没等
+        expect(alive(pid())).toBe(true)
+        await conn.close()
+        expect(alive(pid())).toBe(false)
+        await failed
+      } finally {
+        rmSync(dir, { recursive: true, force: true })
+      }
+    },
+    30_000,
+  )
+})
+
 describe("中止", () => {
   it("HTTP 探测挂住时中止：及时放手、挂着的请求被掐断，下次从头连", async () => {
     const srv = httpServer("modern", (rpc) => (rpc.method === "server/discover" ? never() : undefined))

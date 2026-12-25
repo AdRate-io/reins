@@ -60,6 +60,11 @@ export class McpConnection {
   private readonly inflight = new Map<Client, number>()
   /** 已作废、等在途归零再关的旧 Client。`close()` 收摊时一并关掉 */
   private readonly retired = new Set<Client>()
+  /**
+   * 正在关的传输。关 stdio 要先等子进程自己退、2 秒后才发 SIGTERM，而握手失败时 SDK 关了传输却不等它；
+   * 不记着，`close()` 就会先返回，宿主随后退出，子进程便没人收
+   */
+  private readonly closing = new Set<Promise<void>>()
   /** 上次协商出新版协议。只决定下次建连先试哪条路，不代表服务器此刻的版本 */
   private modern = false
   private readonly connectTimeoutMs: number
@@ -178,21 +183,25 @@ export class McpConnection {
     }
   }
 
-  /** 2025 版 `initialize` 握手（SDK 缺省，2.6.0 仍是）：signal 与超时传给该请求，中止或到点时 SDK 自己 close 这个 Client */
-  private async connectLegacy(signal: AbortSignal): Promise<Client> {
-    const client = new Client(this.options.clientInfo)
-    await client.connect(this.transport.create() as Transport, { signal, timeout: this.connectTimeoutMs })
-    return client
+  /** 2025 版 `initialize` 握手（SDK 缺省，2.6.0 仍是） */
+  private connectLegacy(signal: AbortSignal): Promise<Client> {
+    return this.connect(new Client(this.options.clientInfo), signal)
   }
 
   /**
-   * 用 SDK 的 `auto` 协商。它的探测阶段不看 signal（中止后要等满请求超时才放手），所以中止时由我们关掉这次的传输。
-   * 超时按请求算：探测一次，stdio 上探测超时后 SDK 还会再试一次旧握手，各用一份。
+   * 用 SDK 的 `auto` 协商。超时按请求算：探测一次，stdio 上探测超时后 SDK 还会再试一次旧握手，各用一份。
    * 不写死版本号：SDK 升级支持更新的版本时自动跟上
    */
-  private async connectNegotiated(signal: AbortSignal): Promise<Client> {
-    const client = new Client(this.options.clientInfo, { versionNegotiation: { mode: "auto" } })
-    const transport = this.transport.create() as Transport
+  private connectNegotiated(signal: AbortSignal): Promise<Client> {
+    return this.connect(new Client(this.options.clientInfo, { versionNegotiation: { mode: "auto" } }), signal)
+  }
+
+  /**
+   * 两种握手共用。中止时由我们关掉这次的传输：SDK 的协商探测、旧握手末尾的 `notifications/initialized` 都不看 signal，
+   * 不关就要等满超时，后者连超时都没有
+   */
+  private async connect(client: Client, signal: AbortSignal): Promise<Client> {
+    const transport = this.trackClosing(this.transport.create() as Transport)
     const onAbort = () => closeQuietly(transport)
     signal.addEventListener("abort", onAbort, { once: true })
     try {
@@ -201,6 +210,22 @@ export class McpConnection {
     } finally {
       signal.removeEventListener("abort", onAbort)
     }
+  }
+
+  /** 不论谁来关（我们、SDK 握手失败或超时后自己关、作废的旧 Client），都记进 `closing` 直到关完 */
+  private trackClosing(transport: Transport): Transport {
+    const close = transport.close.bind(transport)
+    transport.close = () => {
+      const closed = close()
+      const settled = closed
+        .catch(() => {})
+        .then(() => {
+          this.closing.delete(settled)
+        })
+      this.closing.add(settled)
+      return closed
+    }
+    return transport
   }
 
   private connectError(detail: string, cause: unknown): McpToolsError {
@@ -340,6 +365,7 @@ export class McpConnection {
    * 关掉当前连接（宿主热轮换 Socket、进程收尾），连同已作废、还在等在途归零的旧 Client——收摊不等在途调用。
    * 正在建连时调用：取消这次握手，不等服务器回应（起不来的服务可能要等满几份握手超时）；还在等它的调用方拿到失败。
    * 取消后仍等它收尾：被取消的握手不会把 Client 挂回 `this.client`，连接不漏（2026-09-10 审查修的同一个问题）。
+   * 返回时，已经在关的传输都关完了（stdio 子进程不肯自己退时约 2～4 秒），宿主可以放心退出进程。
    * 先取走 `this.client` 再等：等待期间到来的调用方会开新握手，那条新连接不归这次 close 管
    */
   async close(): Promise<void> {
@@ -355,6 +381,7 @@ export class McpConnection {
       await pending.promise.catch(() => {})
     }
     if (client) await client.close()
+    await Promise.all(this.closing)
   }
 }
 

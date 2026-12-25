@@ -105,7 +105,8 @@ handshake()：transport.create() → Client.connect（2025 版 initialize）─�
 - **连接懒建、跨 run 复用、断了在下一次需要时按配方重建一次，不做退避重试** — 服务器死了那次调用是 isError、run 起步 list 失败缺省抛。"断了"含有状态 HTTP 服务器回 404（会话失效，SDK 不触发 onclose）与服务器说不收这个协议版本（`-32022`）：`tools/list` 在同一次调用里重握手，`tools/call` 只作废不重发；作废只清引用，同连接上的在途调用跑完才关旧 Client。
 - **不要把建连改成直接用 SDK 的 `auto`** — 它先发 `server/discover`，HTTP 上旧服务对未知请求回 500 / 网页 / 202 / 不回应时直接报错、不退回旧版，现在能连的服务会连不上（踩坑 73）。先旧握手、被明确拒绝再协商；两次各用新的 Client 与传输。
 - **传给 SDK 的 `toolDefinition` 只有 `name` 与 `inputSchema`，别加 `outputSchema`** — 加了 SDK 就会校验结果，不合格就抛错；而工具已经执行，模型会以为失败而重做。也别去掉它、改靠 SDK 的列表缓存放参数头：缓存里的声明带 `outputSchema`，同样会校验。代价：带了它 SDK 不再自动重试 `-32020`，run 中途服务改了参数头声明，该工具报错到下个 run 重新列表为止（服务器在执行前拒绝，没有副作用）。
-- **协商的探测阶段不看 `signal`，靠关传输放手** — 去掉那个监听，停止与 `close()` 要等满一份 `connectTimeoutMs`。没人中止时照样要等：拒绝 `initialize`、又不回应 `server/discover` 的服务，报错从立即变成一份 `connectTimeoutMs` 之后。只波及本来就连不上的服务，接受；刻意不缩短探测超时，否则启动慢的新版服务会连不上。
+- **协商的探测阶段不看 `signal`，靠关传输放手** — 去掉那个监听，停止与 `close()` 要等满一份 `connectTimeoutMs`；旧握手末尾的 `notifications/initialized` 同样不看 signal，且连超时都没有，所以两种握手共用这个监听（时限仍管不到这一步，OPT-261226-1）。没人中止时照样要等：拒绝 `initialize`、又不回应 `server/discover` 的服务，报错从立即变成一份 `connectTimeoutMs` 之后。只波及本来就连不上的服务，接受；刻意不缩短探测超时，否则启动慢的新版服务会连不上。
+- **`close()` 要等所有正在关的传输关完才返回，靠 `trackClosing` 包住每个传输的 `close`**（2026-12-26，独立审查用真 npx 复现）— SDK 关 stdio 先结束 stdin、2 秒后才发 SIGTERM，而旧握手失败时它调 `close()` 却不等；只等握手失败就返回的话，宿主接着退出，SIGTERM 发不出去，下载途中的 npx 变成孤儿进程。不能只在自己调 `close` 的地方记：超时那条是 SDK 自己关的，再调一次是空操作、立刻返回。
 - **`connectTimeoutMs` 是单个握手请求的，不是整次建连的，也不管 `tools/list`** — 旧握手被拒后协商再用一份；stdio 上探测超时后 SDK 还会再试一次旧握手，又一份，所以最坏 2～3 倍。`tools/list` 仍是 SDK 的 60 秒：握手通了说明程序已经起来，没有样本说明它不够。上限 2_147_483_647（与 `callTimeoutMs` 共用一个校验）：再大 `setTimeout` 溢出成 1 毫秒，宿主想"多等会儿"，得到的是立刻超时。
 - **`callTimeoutMs` 对新版服务最坏约 2 倍** — 服务器要求稍后重试时 SDK 自动续上，单次超时按每轮算；`maxTotalTimeout` 只在两轮之间检查，最后一轮仍有完整的超时。
 - **注解只定缺省：readOnly → low、destructive → high + 要审批、其余 medium**（与 spec 的差异见不对称清单）。
