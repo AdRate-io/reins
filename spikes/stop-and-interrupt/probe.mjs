@@ -35,6 +35,7 @@ import {
 import { callTool, ScriptedLowering } from "../../packages/core/dist/testing/index.js"
 import { anthropicMessages, deepseek } from "../../packages/lowering-fetch/dist/index.js"
 import { cfGatewayBase, maybe, need } from "../../scripts/local-env.mjs"
+import { hy4 } from "../tencent-hy4-protocols/model.mjs"
 
 const dsKey = need("DEEPSEEK_API_KEY")
 // 以下只在跑对应靶子时用到，缺了不在起步时报错（与旧读法一致）
@@ -56,6 +57,7 @@ const SYSTEM =
 
 const MODELS = {
   deepseek: () => deepseek("deepseek-flash", { apiKey: dsKey }),
+  hy4: () => hy4(),
   /** 官方 Claude 经 CF 网关（按厂商原价计费，花费先报数） */
   "cf-sonnet": () =>
     anthropicMessages(process.env.CF_MODEL ?? "claude-sonnet-5-5", {
