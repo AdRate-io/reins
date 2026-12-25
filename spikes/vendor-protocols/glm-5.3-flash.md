@@ -14,7 +14,16 @@
 - 关思考一律 400，只收 `low` / `high` / `max`；强制 `tool_choice` 回 200 但不照做。
 - `clear_thinking` 真假与缺省，输入 token 都一样，更早一问的思考都算进去。
 - 殿后的 system 送到了。用"暗号"问时模型常答没有，换成状态提醒 12/12 读到。
-- **缓存要带固定会话标识**：接着聊七轮，不带 12/36 次大段命中，`user_id` 9/36，`prompt_cache_key` 36/36，请求头 `X-Session-Id` + `session-id` 同时带 36/36（没拆开测）。Anthropic、Responses 线没单独测标识。显式 `cache_control` 不起作用。
+- **缓存要带固定会话标识**，`X-Session-Id` 请求头是唯一三条线都有效的。同一会话接着聊、每轮隔 1.2～1.5 秒、系统提示约 6,000 token 且各会话不同，非首请求大段命中次数（一次性脚本，未入库）：
+
+| 线 | 不带 | `X-Session-Id` | `prompt_cache_key` | 其它 |
+| --- | --- | --- | --- | --- |
+| Chat | 12/36 | 20/20 | 36/36 | `session-id` 头 20/20，`user_id` 9/36 |
+| Anthropic | 2/20 | 20/20 | 5/20 | `metadata.user_id` 8/20，`cache_control` 不起作用 |
+| Responses | 6/20 | 19/20 | 20/20 | |
+
+- **分支要沿用主会话的标识**（Chat 线，主会话先暖两轮）：分支首请求同标识 8/8，换新标识 0/8。30 个分支共用一个标识同时起步、各 4 轮不停顿（15 秒 120 次）：首请求 30/30，之后 71/90，未命中的原因没查。
+- Responses 线的 `developer` 角色：放开头与殿后各 4/4 送达，与 `system` 一样
 
 对本库的含义：Anthropic 线最全，`anthropic.deferredTools: true` 可以声明；会话标识目前要宿主自己包一层 `fetch` 加上，工厂的 `requestOptions` 是固定对象，分不出会话。Responses 线没有加密内容，按代码思考不会回传。
 
