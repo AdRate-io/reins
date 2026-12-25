@@ -2,6 +2,8 @@
  * 记忆索引常驻（2026-12-04，memory({ index })）真模型行为验证：索引放进上下文之后，模型会不会照着用？
  * 重点是信任级缺省 untrusted（索引被包成 <untrusted source="pins">）会不会让模型不照记忆里的偏好做——对照 system 档。
  *
+ * 2026-12-26 起目录不论长短一律只给首行：下面"短文件，全文进索引"是当时的形态，复跑要检出 v0.35.0。
+ *
  * 世界：营销助手，记忆里三份文件——
  *   /memories/how-to-address-the-user.md   短文件，全文进索引：称呼用户 "Chief"
  *   /memories/weekly-report-format.md      长文件，只露首行；正文里有个猜不到的要求：最后一节叫 "Next bets"、恰好三条

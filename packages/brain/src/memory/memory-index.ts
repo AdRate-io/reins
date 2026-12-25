@@ -2,8 +2,9 @@
  * 记忆索引（2026-12-04，方案 `docs/implementation-plans/2026-12-04-记忆索引常驻.md`）：会话开头与每次整理后，
  * 把记忆目录放进上下文，模型不必先 `view /memories`（AdRate 测试服 97 次 memory 调用里 95 次是开头的 view）。
  *
- * 口径照 AdRate A14 上线版：按模型可见路径字典序；短文件全文、长文件首行、空文件标 (empty)；逐条先估算再追加，
- * 放不下的那条及其后全部计入末尾 "…and N more"。索引由系统从文件生成，不让模型维护索引文件——不会与文件对不上。
+ * 按模型可见路径字典序，每个文件一条：路径 + 首行，空文件标 (empty)；逐条先估算再追加，放不下的那条及其后全部计入末尾
+ * "…and N more"。索引由系统从文件生成，不让模型维护索引文件——不会与文件对不上。
+ * 一律只给首行（2026-12-26 Boss 定；此前短文件给全文）：模型只需要理解一种形态，最坏也就是把短文件多打开一次。
  *
  * 时机与幸存不在这里：memory 模块把下面的快照函数交给一个内部 `pins()` 实例（常驻快照：段起点取、段内不刷新、
  * 整理后取代旧的、handoff 不带）。这里只管"此刻的目录长什么样"，且读的是与 memory 工具同一份 `bindMemoryFs`
@@ -17,12 +18,7 @@ import { MEMORY_INDEX_HEADER } from "./rules.js"
 
 /** 常驻快照的 spec 名（`system_note.meta.pin.spec`）。与 AdRate 自建索引同名：迁移时会话里已有的那份照常被认出、整理后被取代 */
 export const MEMORY_INDEX_PIN_NAME = "memory-index"
-/** 正文不超过它（token）的文件全文进索引，其余只放首行 */
-export const DEFAULT_MEMORY_INDEX_FULL_FILE_TOKENS = 100
-/**
- * 整份索引上限（token）。快照是 pin、每轮都在上下文里：8000 约是 Claude Code 常驻记忆索引（200 行）的量级再给短文件全文留余地；
- * AdRate 线上用 20000，宿主按自己的窗口调
- */
+/** 整份索引上限（token）。快照是 pin、每轮都在上下文里；AdRate 线上用 20000，宿主按自己的窗口调 */
 export const DEFAULT_MEMORY_INDEX_MAX_TOKENS = 8000
 /**
  * 首行截断的缺省上限（字符，按码点数）：超过截断加 "…"。首行是概述，再长就不是概述了；文件本身打得开，截掉的拿得回。
@@ -43,7 +39,6 @@ export interface MemoryIndexFile {
 }
 
 export interface MemoryIndexLimits {
-  fullFileTokens: number
   maxTokens: number
   /** 首行最多保留几个字符（码点），超过截断加 "…"；`Infinity` 不截断。缺省 `MEMORY_INDEX_FIRST_LINE_MAX_CHARS`（300） */
   firstLineMaxChars?: number
@@ -64,29 +59,59 @@ function firstLineOf(content: string, maxChars: number): string {
   return ""
 }
 
-/**
- * 一个文件的条目。`whole`：模型看完这一条就知道文件的全部内容（带全文的、空的）。
- * 正文开头有空行的不算：展示时去掉了首尾空白，模型照着数出来的行号会差几行
- */
-function entryOf(
-  file: MemoryIndexFile,
-  limits: Required<MemoryIndexLimits>,
-): { block: string; whole: boolean } {
+interface Entry {
+  block: string
+  /**
+   * 模型看完这一条就知道文件的全部内容：空的、带全文的、只有一行且首行原样露出的。
+   * 正文开头有空行的不算：展示时去掉了首尾空白，模型照着数出来的行号会差几行
+   */
+  whole: boolean
+}
+
+type EntryLimits = Required<Pick<MemoryIndexLimits, "firstLineMaxChars" | "estimate">>
+type EntryOf = (file: MemoryIndexFile, limits: EntryLimits) => Entry
+
+const startsWithBlankLine = (content: string) => /^\s*\n/.test(content)
+
+/** 记忆目录里的一条：路径 + 首行。全都是首行，不加标注；只剩 `#` 的文件没有首行可露，只有路径 */
+const listedEntry: EntryOf = (file, limits) => {
   const body = file.content.trim()
   if (body.length === 0) return { block: `${file.path} (empty)`, whole: true }
-  if (limits.estimate(body) <= limits.fullFileTokens)
-    return { block: `${file.path} (full)\n${body}`, whole: !/^\s*\n/.test(file.content) }
   const line = firstLineOf(body, limits.firstLineMaxChars)
-  return { block: line ? `${file.path} (first line)\n${line}` : `${file.path} (first line)`, whole: false }
+  return {
+    block: line ? `${file.path}\n${line}` : file.path,
+    whole: line === body && !startsWithBlankLine(file.content),
+  }
 }
 
 /**
- * 逐条累加的排版器：渲染（纯函数）、读取（读满即停）与"删除文件夹被拒时列出里面的文件"共用，排版只此一份。
- * `header` 给 null 即不要开头那句（也不计入预算）；`dir` 是末尾那句让模型去 view 的路径
+ * 删除文件夹被拒时列给模型看的一条：不超过 `fullTokens` 的给全文、其余给首行，逐条标明是哪种。
+ * 与目录刻意不同：模型马上要决定删不删，短的直接看全，省一轮逐个打开
+ */
+const detailedEntry =
+  (fullTokens: number): EntryOf =>
+  (file, limits) => {
+    const body = file.content.trim()
+    if (body.length === 0) return { block: `${file.path} (empty)`, whole: true }
+    if (limits.estimate(body) <= fullTokens)
+      return { block: `${file.path} (full)\n${body}`, whole: !startsWithBlankLine(file.content) }
+    const line = firstLineOf(body, limits.firstLineMaxChars)
+    return { block: line ? `${file.path} (first line)\n${line}` : `${file.path} (first line)`, whole: false }
+  }
+/** 删除文件夹被拒时，没变过的文件不超过它（token）就给全文 */
+const DETAILED_FULL_TOKENS = 100
+
+/**
+ * 逐条累加的排版器：渲染（纯函数）、读取（读满即停）与"删除文件夹被拒时列出里面的文件"共用，累加与截断只此一份。
+ * `entry` 是一条长什么样；`header` 给 null 即不要开头那句（也不计入预算）；`dir` 是末尾那句让模型去 view 的路径
  */
 function indexBuilder(
   limits: MemoryIndexLimits,
-  { header, dir }: { header: string | null; dir: string } = { header: MEMORY_INDEX_HEADER, dir: MEMORY_ROOT },
+  { entry, header, dir }: { entry: EntryOf; header: string | null; dir: string } = {
+    entry: listedEntry,
+    header: MEMORY_INDEX_HEADER,
+    dir: MEMORY_ROOT,
+  },
 ) {
   const full: Required<MemoryIndexLimits> = {
     ...limits,
@@ -97,6 +122,7 @@ function indexBuilder(
   const blocks: string[] = []
   /** 放进来了、且模型看完就知道全部内容的文件 */
   const whole: MemoryIndexFile[] = []
+  const detailed = detailedEntry(Number.POSITIVE_INFINITY)
   let used = header === null ? 0 : full.estimate(header)
   /** 放不下而省略的文件数：一旦大于 0，之后的条目都不再放（按路径顺序截断） */
   let omitted = 0
@@ -114,15 +140,15 @@ function indexBuilder(
   }
   return {
     addFile(file: MemoryIndexFile): void {
-      const entry = entryOf(file, full)
-      if (!push(entry.block)) omitted++
-      else if (entry.whole) whole.push(file)
+      const e = entry(file, full)
+      if (!push(e.block)) omitted++
+      else if (e.whole) whole.push(file)
     },
     /** 不管多长都放全文；剩下的地方放不下就什么都不放、返回 false，由调用方退回 `addFile` */
     addWholeFile(file: MemoryIndexFile): boolean {
-      const entry = entryOf(file, { ...full, fullFileTokens: Number.POSITIVE_INFINITY })
-      if (!push(entry.block)) return false
-      if (entry.whole) whole.push(file)
+      const e = detailed(file, full)
+      if (!push(e.block)) return false
+      if (e.whole) whole.push(file)
       return true
     },
     /** 宿主声明、还没有文件的常设目录：放不下就算了（空目录，省掉不丢信息） */
@@ -151,14 +177,14 @@ function indexBuilder(
   }
 }
 
-/** 排好版的文字，与其中模型看完就算看过的文件（被上限挤掉的、只露首行的不在内） */
+/** 排好版的文字，与其中模型看完就算看过的文件（被上限挤掉的、首行之外还有内容的不在内） */
 export interface RenderedMemoryFiles {
   text: string
   whole: readonly MemoryIndexFile[]
 }
 
 /**
- * 列出一个文件夹里的全部文件，排版与记忆目录相同（内部用：删除文件夹被拒时附给模型看）。
+ * 列出一个文件夹里的全部文件（内部用：删除文件夹被拒时附给模型看），每条怎么排见 `detailedEntry`。
  * `changed` 里的放全文：只露首行的话，改动多半看不见，模型却会以为自己看过了；整份上限放不下的退回首行，记在 `cut` 里。
  * 上限用缺省值、不跟宿主的 `index` 选项走：没开目录时也要能用
  */
@@ -168,8 +194,8 @@ export function renderDirectoryFiles(
   changed: readonly string[],
 ): RenderedMemoryFiles & { cut: readonly string[] } {
   const b = indexBuilder(
-    { fullFileTokens: DEFAULT_MEMORY_INDEX_FULL_FILE_TOKENS, maxTokens: DEFAULT_MEMORY_INDEX_MAX_TOKENS },
-    { header: null, dir },
+    { maxTokens: DEFAULT_MEMORY_INDEX_MAX_TOKENS },
+    { entry: detailedEntry(DETAILED_FULL_TOKENS), header: null, dir },
   )
   const cut: string[] = []
   for (const f of files) {

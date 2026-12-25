@@ -41,11 +41,11 @@ import {
 
 type Note = CoreEventOf<"core.system_note">
 const SESSION = "s1"
-const LIMITS = { fullFileTokens: 100, maxTokens: 8000 }
+const LIMITS = { maxTokens: 8000 }
 
-/** 恰好放得下开头说明 + 第一条（短文件全文）的上限：按排版器同一个估算函数算，不手算 */
+/** 恰好放得下开头说明 + 第一条（只有一行的文件）的上限：按排版器同一个估算函数算，不手算 */
 const roomForFirst = (path: string, content: string) =>
-  estimateTextTokens(MEMORY_INDEX_HEADER) + estimateTextTokens(`\n\n${path} (full)\n${content.trim()}`)
+  estimateTextTokens(MEMORY_INDEX_HEADER) + estimateTextTokens(`\n\n${path}\n${content.trim()}`)
 
 function deterministic() {
   let t = 1_800_000_000_000
@@ -124,78 +124,61 @@ function spyStore(inner: InMemoryMemoryStore, fail: { list?: boolean; read?: boo
 // ---------------------------------------------------------------------------
 
 describe("renderMemoryIndex：排版", () => {
-  it("短文件全文、长文件首行（跳空行、去行首 #）、空文件标 (empty)；开头一句说明", () => {
+  it("不论长短一律首行（跳空行、去行首 #）、不加标注；空文件标 (empty)、只剩 # 的只有路径；开头一句说明", () => {
     const long = `\n\n## Weekly report format\n${"Section details. ".repeat(40)}`
     const text = renderMemoryIndex(
       [
         { path: "/memories/address.md", content: "Call the user Chief.\n" },
         { path: "/memories/blank.md", content: "  \n" },
+        { path: "/memories/hash.md", content: "##\n" },
         { path: "/memories/report.md", content: long },
+        { path: "/memories/two-lines.md", content: "Shown.\nNot shown.\n" },
       ],
       LIMITS,
     )
     expect(text).toBe(
       [
         MEMORY_INDEX_HEADER,
-        "/memories/address.md (full)\nCall the user Chief.",
+        "/memories/address.md\nCall the user Chief.",
         "/memories/blank.md (empty)",
-        "/memories/report.md (first line)\nWeekly report format",
+        "/memories/hash.md",
+        "/memories/report.md\nWeekly report format",
+        "/memories/two-lines.md\nShown.",
       ].join("\n\n"),
     )
-  })
-
-  it("全文还是首行按 token 估算分流：中文一字一 token、英文约四字符一 token", () => {
-    const zh60 = "称".repeat(60)
-    const zh150 = `${"称".repeat(20)}\n${"细".repeat(130)}`
-    const en300 = "a".repeat(300)
-    const text = renderMemoryIndex(
-      [
-        { path: "/memories/a.md", content: zh60 },
-        { path: "/memories/b.md", content: zh150 },
-        { path: "/memories/c.md", content: en300 },
-      ],
-      LIMITS,
-    )
-    expect(text).toContain(`/memories/a.md (full)\n${zh60}`)
-    expect(text).toContain(`/memories/b.md (first line)\n${"称".repeat(20)}`)
-    expect(text).toContain(`/memories/c.md (full)\n${en300}`)
-    // fullFileTokens: 0 时有内容的文件一律只放首行
-    expect(
-      renderMemoryIndex([{ path: "/memories/a.md", content: "x" }], { ...LIMITS, fullFileTokens: 0 }),
-    ).toContain("/memories/a.md (first line)\nx")
   })
 
   it("首行超过上限按码点截断加 …；只剩 # 的行当空行", () => {
     const line = "长".repeat(MEMORY_INDEX_FIRST_LINE_MAX_CHARS + 50)
     const text = renderMemoryIndex([{ path: "/memories/a.md", content: `#\n${line}\nmore` }], LIMITS)
-    expect(text).toContain(`/memories/a.md (first line)\n${"长".repeat(MEMORY_INDEX_FIRST_LINE_MAX_CHARS)}…`)
+    expect(text).toContain(`/memories/a.md\n${"长".repeat(MEMORY_INDEX_FIRST_LINE_MAX_CHARS)}…`)
   })
 
   it("firstLineMaxChars：按宿主给的上限截断；Infinity 不截断（AdRate 建议 21）", () => {
     const line = "长".repeat(MEMORY_INDEX_FIRST_LINE_MAX_CHARS + 50)
     const files = [{ path: "/memories/a.md", content: `${line}\nmore` }]
     expect(renderMemoryIndex(files, { ...LIMITS, firstLineMaxChars: 10 })).toContain(
-      `/memories/a.md (first line)\n${"长".repeat(10)}…`,
+      `/memories/a.md\n${"长".repeat(10)}…`,
     )
     // 恰好等于上限不截断；按码点数，代理对算一个字符
     expect(renderMemoryIndex(files, { ...LIMITS, firstLineMaxChars: line.length })).not.toContain("…")
     const emoji = `${"😀".repeat(5)}\n${"x ".repeat(300)}`
     expect(
       renderMemoryIndex([{ path: "/memories/e.md", content: emoji }], { ...LIMITS, firstLineMaxChars: 5 }),
-    ).toContain(`/memories/e.md (first line)\n${"😀".repeat(5)}`)
+    ).toContain(`/memories/e.md\n${"😀".repeat(5)}`)
     expect(
       renderMemoryIndex([{ path: "/memories/e.md", content: emoji }], { ...LIMITS, firstLineMaxChars: 5 }),
     ).not.toContain("…")
     expect(
       renderMemoryIndex([{ path: "/memories/e.md", content: emoji }], { ...LIMITS, firstLineMaxChars: 4 }),
-    ).toContain(`/memories/e.md (first line)\n${"😀".repeat(4)}…`)
+    ).toContain(`/memories/e.md\n${"😀".repeat(4)}…`)
     for (const bad of [0, -3, Number.NaN]) {
       expect(() => renderMemoryIndex(files, { ...LIMITS, firstLineMaxChars: bad })).toThrow(
         `firstLineMaxChars must be an integer >= 1 or Infinity, got ${String(bad)}`,
       )
     }
     const unbounded = renderMemoryIndex(files, { ...LIMITS, firstLineMaxChars: Number.POSITIVE_INFINITY })
-    expect(unbounded).toContain(`/memories/a.md (first line)\n${line}`)
+    expect(unbounded).toContain(`/memories/a.md\n${line}`)
     expect(unbounded).not.toContain("…")
   })
 
@@ -208,7 +191,7 @@ describe("renderMemoryIndex：排版", () => {
     const max = roomForFirst("/memories/a.md", files[0]?.content ?? "")
     const roomForOne = renderMemoryIndex(files, { ...LIMITS, maxTokens: max })
     expect(renderMemoryIndex(files, { ...LIMITS, maxTokens: max - 1 })).toContain("…and 3 more files")
-    expect(roomForOne).toContain("/memories/a.md (full)")
+    expect(roomForOne).toContain("/memories/a.md\n")
     expect(roomForOne).not.toContain("/memories/b.md")
     expect(roomForOne.endsWith("…and 2 more files; view `/memories` to see them.")).toBe(true)
   })
@@ -222,9 +205,7 @@ describe("loadMemoryIndex：读与 memory 工具同一块存储", () => {
     await store.write("/users/12/memories/a.md", "A twelve")
     await store.write("/users/1/memories/bad /x.md", "unreachable")
     const text = await loadMemoryIndex(bindMemoryFs(store, "/users/1"), LIMITS)
-    expect(text).toBe(
-      [MEMORY_INDEX_HEADER, "/memories/a.md (full)\nA one", "/memories/b.md (full)\nB one"].join("\n\n"),
-    )
+    expect(text).toBe([MEMORY_INDEX_HEADER, "/memories/a.md\nA one", "/memories/b.md\nB one"].join("\n\n"))
   })
 
   it("空目录返回 undefined；读满即停：放不下之后的文件只计数、不读", async () => {
@@ -237,7 +218,7 @@ describe("loadMemoryIndex：读与 memory 工具同一块存储", () => {
       ...LIMITS,
       maxTokens: roomForFirst("/memories/f00.md", "x ".repeat(40)),
     })
-    expect(text).toContain("/memories/f00.md (full)")
+    expect(text).toContain("/memories/f00.md\n")
     expect(text?.endsWith("…and 39 more files; view `/memories` to see them.")).toBe(true)
     expect(calls.read).toBe(16) // 第一批读完已放不下，后面两批不读
   })
@@ -300,8 +281,8 @@ describe("loadMemoryIndex：读与 memory 工具同一块存储", () => {
     expect(await loadMemoryIndex(bindMemoryFs(store), LIMITS, { onReadError: (e) => errors.push(e) })).toBe(
       [
         MEMORY_INDEX_HEADER,
-        "/memories/a.md (full)\nA",
-        "/memories/c.md (full)\nC",
+        "/memories/a.md\nA",
+        "/memories/c.md\nC",
         "…and 1 more file; view `/memories` to see them.",
       ].join("\n\n"),
     )
@@ -322,7 +303,7 @@ describe("loadMemoryIndex：读与 memory 工具同一块存储", () => {
     expect(await loadMemoryIndex(bindMemoryFs(store, "", dirs), LIMITS)).toBe(
       [
         MEMORY_INDEX_HEADER,
-        "/memories/personal/style.md (full)\nShort answers.",
+        "/memories/personal/style.md\nShort answers.",
         "/memories/project/notes/ (empty directory)",
       ].join("\n\n"),
     )
@@ -355,9 +336,7 @@ describe("memory({ index }) × runLoop", () => {
     const notes = indexNotes(lowering.requests[0]?.events ?? [])
     expect(notes).toHaveLength(1)
     const note = notes[0] as Note
-    expect(note.payload.text).toBe(
-      `${MEMORY_INDEX_HEADER}\n\n/memories/address.md (full)\nCall the user Chief.`,
-    )
+    expect(note.payload.text).toBe(`${MEMORY_INDEX_HEADER}\n\n/memories/address.md\nCall the user Chief.`)
     expect(note.trust).toBe("untrusted")
     // 降级层呈现：整段进 untrusted 框，来源 pins
     expect(frameSourceOf(note)).toBe("pins")
@@ -373,24 +352,6 @@ describe("memory({ index }) × runLoop", () => {
     await drain(runLoop(config(plain, plainLog, { memory: store, sockets: [memory()] })))
     expect(indexNotes(await all(plainLog))).toEqual([])
     expect(plain.requests[0]?.systemPrompt).toContain(MEMORY_RULES)
-  })
-
-  it("规则：合作习惯一条两套可写规则都有；首行怎么写只在开了索引时说", () => {
-    const line = (rules: string, start: string) => rules.split("\n").filter((l) => l.startsWith(start))
-    const habits = line(MEMORY_INDEX_RULES, "- What the user asks for or does once")
-    expect(habits).toHaveLength(1)
-    // 留原话与情形、告诉用户、给更正机会：三样缺一，"这次只要三行"就会悄悄变成默认
-    expect(habits[0]).toMatch(/quote their words and the situation/)
-    expect(habits[0]).toMatch(/tell them in your reply what you noted, giving them a chance to correct it\.$/)
-    expect(line(MEMORY_RULES, "- What the user asks for or does once")).toEqual(habits)
-
-    const organize = line(MEMORY_INDEX_RULES, "- Keep it organized")
-    expect(organize).toHaveLength(1)
-    expect(organize[0]).toMatch(/make that line one short sentence that is useful on its own/)
-    // 旧要求教出来的就是标题，不能再出现
-    expect(MEMORY_INDEX_RULES).not.toMatch(/says what the file is about/)
-    // 没有索引就没有"以后只看得到首行"这回事
-    expect(MEMORY_RULES).not.toMatch(/first line/)
   })
 
   it("trust: system 时索引按 system 信任落；自定义 rules 原样用", async () => {
@@ -435,7 +396,7 @@ describe("memory({ index }) × runLoop", () => {
     ])
     const refreshed = indexNotes(lowering.requests[3]?.events ?? [])
     expect(refreshed.map((n) => n.payload.text)).toEqual([
-      `${MEMORY_INDEX_HEADER}\n\n/memories/db.md (full)\nUse pg.`,
+      `${MEMORY_INDEX_HEADER}\n\n/memories/db.md\nUse pg.`,
     ])
     const logged = indexNotes(await all(log))
     expect(logged).toHaveLength(2)
@@ -493,7 +454,7 @@ describe("memory({ index }) × runLoop", () => {
     await drain(gen)
     const logged = indexNotes(await all(log2))
     expect(logged.map((n) => n.payload.text)).toEqual([
-      `${MEMORY_INDEX_HEADER}\n\n/memories/a.md (full)\nA`,
+      `${MEMORY_INDEX_HEADER}\n\n/memories/a.md\nA`,
       MEMORY_INDEX_UNAVAILABLE_TEXT,
     ])
     expect(logged[1]?.payload.supersedes).toEqual([logged[0]?.id])
@@ -657,7 +618,7 @@ describe("memory({ index }) × runLoop", () => {
       ),
     )
     expect(seen[0]).toEqual({ sessionId: SESSION, principal: { id: "u1" } })
-    expect(indexNotes(await all(log))[0]?.payload.text).toContain("/memories/a.md (full)\nMine")
+    expect(indexNotes(await all(log))[0]?.payload.text).toContain("/memories/a.md\nMine")
 
     for (const ns of [
       () => "/x/memories",
@@ -833,7 +794,6 @@ describe("memory({ index }) × runLoop", () => {
 
   it("构造期校验 index 选项；规则只在开了 index 且工具注册时进系统提示", async () => {
     expect(() => memory({ index: "yes" as never })).toThrow(/memory.index must be/)
-    expect(() => memory({ index: { fullFileTokens: -1 } })).toThrow(/fullFileTokens/)
     expect(() => memory({ index: { maxTokens: 0 } })).toThrow(/maxTokens/)
     expect(() => memory({ index: { trust: "principal" as never } })).toThrow(/trust/)
     for (const bad of [0, 1.5, -1, Number.NaN, Number.NEGATIVE_INFINITY]) {

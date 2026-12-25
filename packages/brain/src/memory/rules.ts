@@ -1,9 +1,12 @@
 /**
- * memory 模块给模型看的文字（技术方案 §9.6）：工具说明与规则提示。
+ * memory 模块给模型看的文字（技术方案 §9.6）：工具说明与规则提示。规则由 `memoryRules()` 拼，分两半：
+ * - **机制**：记忆目录怎么运作、以后的会话凭什么找到一份记忆。只有本包知道，跟着本包更新
+ * - **做法**：记什么、什么时候记（`MEMORY_GUIDANCE`）。宿主可能另有安排（只许记偏好），
+ *   用 `memory({ guidance })` 换掉或关掉。只为改做法而用 `rules` 整段替换，会把当时的机制文字一起抄走、以后过时
  *
- * 工具名与六个 command 与 Anthropic 的 `memory_20250818` 同名同义，模型对这个形状已有训练：
- * 先看 /memories、把进展写进去、假定随时会被打断。规则提示按 §9.6 的三句经验写：任务开始先查记忆；
- * 只记未来有用的；不记能从代码或文档推出的。这是"经验"不是"指令"：记什么、什么时候记，判断在模型。
+ * 写法是**介绍处境，不下指令**（2026-12-26 Boss 定）：说清它有什么、Harness 怎么配合、对它有什么好处，记什么由模型自己推出来。
+ * 措辞是真模型对照出来的（数字见 brain 盘点「维护警示」），改字要重跑 `spikes/memory-guidance`。
+ * 工具名与六个 command 与 Anthropic 的 `memory_20250818` 同名同义，模型对这个形状已有训练。
  * 作为 Socket 的静态 systemPrompt 片段追加在宿主提示之后，整个 run 逐字不变（§9.1 约束 3）。英文：进的是模型上下文。
  */
 
@@ -19,47 +22,65 @@ export const MEMORY_TOOL_DESCRIPTION = [
   "Every path must start with `/memories`; the root itself cannot be deleted or renamed.",
 ].join(" ")
 
-/** 两份规则共用的开头与中间三条（逐字相同；改这里两份一起变） */
-const RULES_INTRO = `## Memory
-You have a \`${MEMORY_TOOL_NAME}\` tool: a directory \`/memories\` that persists across sessions, while everything else in this conversation is forgotten when it ends.`
-const RULE_WHAT_TO_RECORD =
-  "- Record what a future session would need and could not re-derive: the goal in the user's words, decisions and the reasons behind them, open questions, lessons from mistakes, where things are. Do not store what can be read from the code or documents, transient state, or secrets and credentials."
-/**
- * 合作习惯（2026-12-24）：一次要求是临时的还是长期偏好，当下多半分不出来，所以不逼模型二选一——觉得成立就记，
- * 留下原话与情形，并告诉用户、给他一次更正的机会。没有这条时模型常把"这次只要三行"悄悄记成默认
- */
-const RULE_WORKING_HABITS =
-  "- What the user asks for or does once may show how they like to work with you. Judge from the situation whether it likely holds beyond this task. If you record it, quote their words and the situation it came from instead of rewriting it as a general rule, and tell them in your reply what you noted, giving them a chance to correct it."
-const RULE_ASSUME_INTERRUPTION =
-  "- Assume interruption: this session may end at any moment, and whatever is not yet in memory ends with it. Update memory as you make progress, not only at the end."
+const introOf = (together: string) => `## Memory
+You have a memory directory, \`/memories\`, that is kept across sessions. By adding, revising and deleting files in it with the \`${MEMORY_TOOL_NAME}\` tool${together}, you can draw on what past sessions learned and carry your work on from one session to the next.`
 
-/** 缺省规则（没开索引）：开工前自己 view */
-export const MEMORY_RULES = [
-  RULES_INTRO,
-  "- Before starting a task, `view` `/memories` and read the files that look relevant. Earlier sessions may have left progress, decisions, or lessons there.",
-  RULE_WHAT_TO_RECORD,
-  RULE_WORKING_HABITS,
-  RULE_ASSUME_INTERRUPTION,
-  "- Keep it organized: small files with clear names, rewrite a fact when it changes instead of appending a second version, delete what is no longer true.",
-].join("\n")
+/** 开了目录：可写与只读两版共用 */
+const LISTED =
+  "When a session starts and after each summary, the harness lists every memory file by its first line. From that list you can quickly tell whether there is past experience with the task at hand, and open the files that bear on it for the details, to do the task better. If the harness did not give you the list, you can look in `/memories` yourself."
+/** 没开目录：可写与只读两版共用 */
+const NOT_LISTED =
+  "The harness does not show you what is in there. A look at `/memories` as you start on a task tells you whether there is past experience with it, and opening the files that bear on it gives you the details, to do the task better."
 
 /**
- * 开了索引（`memory({ index })`）时的规则：不再要求开工前 view——索引已在上下文里；
- * 整理一条要求首行单独看就有用（写结论，或写具体有什么、何时打开）：以后的会话在索引里只看得到长文件的首行。
- * 例子刻意不用 `spikes/memory-index/first-line` 场景里的内容，改例子时别与场景重合，否则测到的是照抄
+ * 以后的会话凭首行决定打不打开。那对例子不能删：没有它时首行常写成空标题（"团队约定（踩过坑的，照做）"）。
+ * 例子刻意不用探针场景里的内容，改例子时别与场景重合，否则测到的是照抄
  */
-export const MEMORY_INDEX_RULES = [
-  RULES_INTRO,
-  "- An index of your memory files is shown at the start of the conversation and again after each summary: short files in full, longer ones by their first line. Before starting a task, open the longer files that look relevant. Earlier sessions may have left progress, decisions, or lessons there. If the index says it could not be loaded, `view` `/memories` yourself.",
-  RULE_WHAT_TO_RECORD,
-  RULE_WORKING_HABITS,
-  RULE_ASSUME_INTERRUPTION,
-  "- Keep it organized. Future sessions see only the first line of a longer file until they open it, so make that line one short sentence that is useful on its own: the conclusion itself and when it applies, if it fits (`Quote prices without tax; the finance team adds it later`), otherwise what specifically is inside and when to open it (`How to cut a release: the order of steps, who signs off, how to roll back`). A bare topic such as `Lessons learned` tells them nothing. Put unrelated things in separate files named after what they hold (`how-to-address-the-user.md`, not `notes.md`), and keep what belongs together in one file: the index has room for dozens of files, not hundreds. Rewrite a fact when it changes instead of appending a second version, delete what is no longer true.",
-].join("\n")
+const FOUND_BY_FIRST_LINE =
+  "The first line is how a later you first meets a memory, and what it goes by when deciding whether to open it. The best first lines are useful before the file is even opened: they say the thing itself, not that something is recorded here. `Quotes go out without tax; finance adds it at the end` is useful unopened; `Lessons from quoting` has to be opened to find out. When it does not fit in one sentence, name what specifically is inside. A memory that covers one thing is easier to sum up precisely, and easier to find again."
+/** 没开目录时 `view /memories` 只列路径与大小，先看到的是文件名 */
+const FOUND_BY_NAME =
+  "What a look at the directory shows is file names, so the name is how a later you first meets a memory, and what it goes by when deciding whether to open it. The best names say what specifically is inside: `quotes-exclude-tax.md` is useful unopened; `notes.md` has to be opened to find out. A memory that covers one thing is easier to name precisely, and easier to find again."
+
+/**
+ * 缺省的做法四段：什么值得留、项目里已有去处的不必再抄、合作习惯记了就告诉用户、趁早写。
+ * 宿主想在它的基础上增减，可以取来拼进 `memory({ guidance })`
+ */
+export const MEMORY_GUIDANCE = [
+  "What is most worth keeping is what a later you would want to know and could not find anywhere else: the reason behind a choice, a mistake that cost time, how the user likes to work with you.",
+  "Code, documents, and the places the user and the project have agreed on are there for a later you as well, and other people read and change them too. With another copy in memory, the two soon stop matching.",
+  "Something the user asks for once may show how they like to work with you, or may only be what the moment needs; being there, you are the one who can tell. When you think it will hold and write it down, let them know, so they have a chance to correct it. Keep their words and the situation they came from: that is how a later you knows where it applies.",
+  "A session sometimes ends before you are ready. What is worth keeping is safer written down once it is clear to you than left for the end.",
+].join("\n\n")
+
+/** 不存密钥是安全边界不是做法：做法被换掉或关掉时也留着 */
+const NO_SECRETS =
+  "Memory is read back into session after session, which makes it a poor place for secrets and credentials."
+
+/**
+ * 可写时的规则。`index` 与 `guidance` 和 `memory()` 的同名选项同义；只读版没有做法一段，是下面两个常量。
+ * `guidance`：缺省 `MEMORY_GUIDANCE`；字符串只换做法那一段（自成一段，原样插入）；false 不放
+ */
+export function memoryRules(opts: { index?: boolean; guidance?: string | false } = {}): string {
+  const { index = false, guidance = MEMORY_GUIDANCE } = opts
+  return [
+    introOf(index ? ", together with the overview the harness gives you" : ""),
+    index ? LISTED : NOT_LISTED,
+    index ? FOUND_BY_FIRST_LINE : FOUND_BY_NAME,
+    ...(guidance === false ? [] : [guidance]),
+    NO_SECRETS,
+  ].join("\n\n")
+}
+
+/** 缺省规则（没开索引） */
+export const MEMORY_RULES = memoryRules()
+
+/** 开了索引（`memory({ index })`）时的缺省规则 */
+export const MEMORY_INDEX_RULES = memoryRules({ index: true })
 
 /** 索引开头一句：这是什么、截至何时（段内不刷新，模型自己写的改动不会出现在这里） */
 export const MEMORY_INDEX_HEADER =
-  'Your memory files, as of the start of this conversation or the last summary; changes made since then are not reflected here. Files marked "full" are shown in full; for the others only the first line is shown. Open them with the `memory` tool when relevant.'
+  "Your memory files by first line, as of the start of this conversation or the last summary; changes made since then are not reflected here. Open them with the `memory` tool when relevant."
 
 export const MEMORY_INDEX_EMPTY_TEXT =
   "Your memory directory `/memories` was empty as of the start of this conversation or the last summary."
@@ -68,7 +89,7 @@ export const MEMORY_INDEX_UNAVAILABLE_TEXT =
   "Your memory files could not be loaded this time. If the task may depend on them, `view` `/memories` yourself."
 
 // ---- 只读（`memory({ readOnly: true })`，2026-12-15） ----
-// 给"项目内的旁观者"类子代理：读得到项目记录的记忆、不能改。只讲 view，不列写命令。未经真模型验（只读路径就是 view，风险低）
+// 给"项目内的旁观者"类子代理：读得到项目记录的记忆、不能改。只讲 view，不列写命令
 
 export const MEMORY_READONLY_TOOL_DESCRIPTION = [
   "Read files in the memory directory `/memories`, which holds what has been recorded across sessions. It is read-only in this session.",
@@ -76,17 +97,11 @@ export const MEMORY_READONLY_TOOL_DESCRIPTION = [
   "Every path must start with `/memories`.",
 ].join(" ")
 
-const READONLY_RULES_INTRO = `## Memory
-You have a \`${MEMORY_TOOL_NAME}\` tool: a directory \`/memories\` that holds what has been recorded across sessions, such as decisions and the reasons behind them, rules and lessons. In this session it is read-only: you can \`view\` it but not change it.`
+const READONLY_INTRO = `## Memory
+The memory directory \`/memories\` holds what past sessions recorded, such as decisions and the reasons behind them, rules and lessons. In this session it is read-only: you can open its files with the \`${MEMORY_TOOL_NAME}\` tool but not change them.`
 
-/** 只读、没开索引：开工前自己 view */
-export const MEMORY_READONLY_RULES = [
-  READONLY_RULES_INTRO,
-  "- Before starting a task, `view` `/memories` and read the files that look relevant.",
-].join("\n")
+/** 只读、没开索引 */
+export const MEMORY_READONLY_RULES = [READONLY_INTRO, NOT_LISTED].join("\n\n")
 
-/** 只读、开了索引：看索引、按需打开 */
-export const MEMORY_INDEX_READONLY_RULES = [
-  READONLY_RULES_INTRO,
-  "- An index of the memory files is shown at the start of the conversation and again after each summary: short files in full, longer ones by their first line. Before starting a task, open the longer files that look relevant. If the index says it could not be loaded, `view` `/memories` yourself.",
-].join("\n")
+/** 只读、开了索引 */
+export const MEMORY_INDEX_READONLY_RULES = [READONLY_INTRO, LISTED].join("\n\n")

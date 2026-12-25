@@ -133,7 +133,15 @@ describe("memory({ readOnly: true })", () => {
     for (const r of [MEMORY_READONLY_RULES, MEMORY_INDEX_READONLY_RULES]) {
       expect(r.startsWith("## Memory\n")).toBe(true)
       expect(r).toContain("read-only")
-      expect(r).not.toMatch(/Record what|What the user asks for|Assume interruption|Keep it organized/)
+      // 可写规则里真有这几句，否则下面的断言是空的
+      for (const w of [
+        "worth keeping",
+        "asks for once",
+        "ends before you are ready",
+        "how a later you first",
+      ])
+        expect(MEMORY_RULES).toContain(w)
+      expect(r).not.toMatch(/worth keeping|asks for once|ends before you are ready|how a later you first/)
     }
     expect((await contributions(memory({ readOnly: true, rules: "custom" }), store)).rules).toBe("custom")
     expect((await contributions(memory({ readOnly: true, rules: false }), store)).rules).toBeUndefined()

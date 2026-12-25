@@ -16,7 +16,7 @@
  * 没有 MemoryStore 时按 §5"缺则不注册"：静态贡献是按运行环境算一次的函数（core `StaticContribution`），
  * 工具与规则都不出现，并告警一次 —— 而不是注册一个一用就报错的工具，那会让模型每轮都撞墙。
  *
- * `index`（2026-12-04）：会话开头与每次整理后把记忆目录（短文件全文、长文件首行）放进上下文，规则换成"看索引、按需打开"。
+ * `index`（2026-12-04）：会话开头与每次整理后把记忆目录（每个文件的首行）放进上下文，规则换成"看目录、按需打开"。
  * 是让它看见（感知），打开哪份仍由模型定。时机交给内部的 pins 常驻快照，内容见 memory-index.ts。
  */
 import type { Principal, Socket, SocketSetup, Tool, ToolContext, TurnContext } from "@reinsjs/core"
@@ -37,7 +37,6 @@ import {
 } from "./commands.js"
 import {
   assertFirstLineMaxChars,
-  DEFAULT_MEMORY_INDEX_FULL_FILE_TOKENS,
   DEFAULT_MEMORY_INDEX_MAX_TOKENS,
   MEMORY_INDEX_FIRST_LINE_MAX_CHARS,
   MEMORY_INDEX_PIN_NAME,
@@ -48,13 +47,12 @@ import { hasMemorySegment, MEMORY_ROOT, resolveMemoryPath } from "./paths.js"
 import {
   MEMORY_INDEX_EMPTY_TEXT,
   MEMORY_INDEX_READONLY_RULES,
-  MEMORY_INDEX_RULES,
   MEMORY_INDEX_UNAVAILABLE_TEXT,
   MEMORY_READONLY_RULES,
   MEMORY_READONLY_TOOL_DESCRIPTION,
-  MEMORY_RULES,
   MEMORY_TOOL_DESCRIPTION,
   MEMORY_TOOL_NAME,
+  memoryRules,
 } from "./rules.js"
 import { contentDigest, seenMemoryOf } from "./seen.js"
 
@@ -67,8 +65,6 @@ import { contentDigest, seenMemoryOf } from "./seen.js"
 export type MemoryScope = Pick<ToolContext, "sessionId" | "principal">
 
 export interface MemoryIndexOptions {
-  /** 正文不超过它（token，defaultTextTokens 估）的文件全文进索引，其余只放首行。缺省 100 */
-  fullFileTokens?: number
   /** 整份索引上限（token），放不下的计入末尾 "…and N more files"。缺省 8000 */
   maxTokens?: number
   /**
@@ -78,7 +74,7 @@ export interface MemoryIndexOptions {
    */
   trust?: SnapshotTrust
   /**
-   * 长文件首行最多保留几个字符（码点），超过截断加 "…"。缺省 300；`Infinity` 不截断。
+   * 首行最多保留几个字符（码点），超过截断加 "…"。缺省 300；`Infinity` 不截断。
    * 不截断时注意：索引按路径顺序逐条追加，放不下的那条及其后全部省略——一份整篇只有一行的大文件会挤掉排在它后面的所有文件
    */
   firstLineMaxChars?: number
@@ -115,8 +111,8 @@ export interface MemoryOptions {
    */
   directories?: readonly string[]
   /**
-   * 记忆索引：会话开头与每次整理后，把记忆目录（短文件全文、长文件首行）作为常驻快照放进上下文，模型不必先 view；
-   * 规则随之换成 `MEMORY_INDEX_RULES`（不再要求开工前 view，并要求文件按内容命名、长文件的首行单独看就有用）。
+   * 记忆索引：会话开头与每次整理后，把记忆目录（每个文件的首行）作为常驻快照放进上下文，模型不必先 view；
+   * 规则随之换成 `MEMORY_INDEX_RULES`（讲清目录从哪来、以后的会话凭首行决定打不打开）。
    * 段内不刷新：模型自己写记忆的过程就在上下文里，整理后按当时的目录重取。快照名 `MEMORY_INDEX_PIN_NAME`，
    * 别再用 `pins()` 声明同名快照。缺省不开（没开时没有索引，规则用 `MEMORY_RULES`）
    */
@@ -127,7 +123,16 @@ export interface MemoryOptions {
    * 读得到项目记录的记忆、不能改。缺省 false。共享只读 + 私有可写的挂载表不在这里（OPT-260910-1 仍搁置）
    */
   readOnly?: boolean
-  /** 规则提示：缺省内置英文文案（开了 `index` 用 `MEMORY_INDEX_RULES`，只读用只读版）；传字符串替换；false 则不碰系统提示 */
+  /**
+   * 规则里"记什么、什么时候记"那一段。缺省用内置的 `MEMORY_GUIDANCE`；传字符串只换这一段（自成一段，原样插入）；
+   * false 不放。目录怎么看、首行有什么用这些机制说明不受影响，跟着本包更新；换掉或关掉时仍留一句"不存密钥"。
+   * 要整段自己写用 `rules`，两者不能同时给；只读时没有这一段，也不能给
+   */
+  guidance?: string | false
+  /**
+   * 整段规则提示：缺省内置英文文案（`memoryRules()`，只读用只读版）；传字符串整段替换；false 则不碰系统提示。
+   * 只想改"记什么、什么时候记"用 `guidance`
+   */
   rules?: string | false
   /**
    * 告警出口（各自每个 memory() 实例只告警一次）：没有 MemoryStore；namespace 返回值不合规（给了 `index.onError` 时索引路径上的改由它报，工具路径照旧告警）；工具表里已有别家的 memory 工具
@@ -159,6 +164,7 @@ export function memory(opts: MemoryOptions = {}): Socket {
     throw new RangeError(`memory.readOnly must be a boolean, got ${typeof opts.readOnly}`)
   }
   const readOnly = opts.readOnly === true
+  assertGuidance(opts)
   const directories = expandMemoryDirectories(resolveDirectories(opts.directories))
   const index = resolveIndex(opts.index)
   const hostNamespace = opts.namespace
@@ -326,9 +332,10 @@ export function memory(opts: MemoryOptions = {}): Socket {
         ? index
           ? MEMORY_INDEX_READONLY_RULES
           : MEMORY_READONLY_RULES
-        : index
-          ? MEMORY_INDEX_RULES
-          : MEMORY_RULES)
+        : memoryRules({
+            index: index !== undefined,
+            ...(opts.guidance !== undefined ? { guidance: opts.guidance } : {}),
+          }))
     socket.systemPrompt = (setup) => (available(setup) ? rules : undefined)
   }
 
@@ -357,7 +364,7 @@ export function memory(opts: MemoryOptions = {}): Socket {
         const loadOpts = ctx.signal ? { signal: ctx.signal, onReadError } : { onReadError }
         const loaded = await readMemoryIndex(bindMemoryFs(store, prefix, directories), index, loadOpts)
         if (!loaded) return MEMORY_INDEX_EMPTY_TEXT
-        // 带了全文的文件算看过：各记一份摘要。不能事后拿目录文字反推，正文里可以有空行，"用户删掉了后半段"会被误认成没变
+        // 目录里已露出全部内容的文件（只有一行的、空的）算看过：各记一份摘要。不能事后拿目录文字反推，正文里可以有空行，"用户删掉了后半段"会被误认成没变
         const digests: Record<string, string> = {}
         for (const f of loaded.whole) digests[f.path] = await contentDigest(f.content)
         return { text: loaded.text, meta: { memoryIndex: { digests } } }
@@ -382,6 +389,26 @@ function invalidNamespaceMessage(prefix: unknown): string {
   return `memory.namespace must return "" or a path starting with "/", not ending with "/", with no empty, . or .. segments and no "${MEMORY_ROOT.slice(1)}" segment, got ${JSON.stringify(prefix) ?? String(prefix)}`
 }
 
+/** 构造期校验 `guidance`：与 `rules`、`readOnly` 同给时它不会生效，宿主会以为自己的做法已送达，所以报错而不是忽略 */
+function assertGuidance({ guidance, rules, readOnly }: MemoryOptions): void {
+  if (guidance === undefined) return
+  if (guidance !== false && (typeof guidance !== "string" || guidance.trim() === "")) {
+    throw new RangeError(
+      `memory.guidance must be a non-empty string or false, got ${JSON.stringify(guidance) ?? String(guidance)}`,
+    )
+  }
+  if (rules !== undefined) {
+    throw new RangeError(
+      "memory.guidance must not be combined with memory.rules, got both: rules replaces the whole text, guidance only the part about what to record and when",
+    )
+  }
+  if (readOnly) {
+    throw new RangeError(
+      "memory.guidance must not be combined with memory.readOnly, got both: read-only rules have no part about what to record",
+    )
+  }
+}
+
 /** 构造期校验索引选项；false / undefined 即不开 */
 function resolveIndex(
   raw: unknown,
@@ -391,13 +418,9 @@ function resolveIndex(
     throw new RangeError(`memory.index must be a boolean or an options object, got ${JSON.stringify(raw)}`)
   }
   const o = (raw === true ? {} : raw) as MemoryIndexOptions
-  const fullFileTokens = o.fullFileTokens ?? DEFAULT_MEMORY_INDEX_FULL_FILE_TOKENS
   const maxTokens = o.maxTokens ?? DEFAULT_MEMORY_INDEX_MAX_TOKENS
   const trust = o.trust ?? "untrusted"
   const firstLineMaxChars = o.firstLineMaxChars ?? MEMORY_INDEX_FIRST_LINE_MAX_CHARS
-  if (!Number.isInteger(fullFileTokens) || fullFileTokens < 0) {
-    throw new RangeError(`memory.index.fullFileTokens must be an integer >= 0, got ${String(fullFileTokens)}`)
-  }
   if (!Number.isInteger(maxTokens) || maxTokens < 1) {
     throw new RangeError(`memory.index.maxTokens must be an integer >= 1, got ${String(maxTokens)}`)
   }
@@ -408,7 +431,7 @@ function resolveIndex(
   if (o.onError !== undefined && typeof o.onError !== "function") {
     throw new RangeError(`memory.index.onError must be a function, got ${typeof o.onError}`)
   }
-  const resolved = { fullFileTokens, maxTokens, trust, firstLineMaxChars }
+  const resolved = { maxTokens, trust, firstLineMaxChars }
   return o.onError ? { ...resolved, onError: o.onError } : resolved
 }
 

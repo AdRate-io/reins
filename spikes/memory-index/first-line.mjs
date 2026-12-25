@@ -120,6 +120,7 @@ function rulesOf(arm) {
 
 // ---- 目录与回执 ----
 
+/** 2026-12-26 起目录统一只给首行、`fullFileTokens` 已删：当时的数字是"短的全文、长的首行"下跑的，复跑要检出 v0.35.0 */
 const LIMITS = { fullFileTokens: 100, maxTokens: 8000 }
 const indexOf = (files) =>
   renderMemoryIndex(

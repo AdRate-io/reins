@@ -310,8 +310,9 @@ pnpm changeset    # 改公开行为就加一条；发布前 pnpm changeset versi
 - **分支的模型别名只从任务事件 `meta` 取、不看当前 `models` 名册**；宿主停止、路由、恢复都按（类, 模型）取 agent。
 - **pins 常驻快照只在段起点取**（踩坑 57）；`memory({ index })` 由 memory 内部的 pins 写，宿主别再声明同名快照。
 - **`memories` 段归记忆工具独占**，skills 根带它即构造期拒绝——否则模型能写出 system 信任的技能。
-- **memory 写命令 `replayable: false`，写与删经 `writeIf` 以读到的内容为前提**；覆盖、按行号插入、删除前先比对模型看到的是哪一版（`seenMemoryOf`），不符就不动、附上现在的内容。
-- **`fetch_blob` 按本会话引用授权**；pin 字数两成容差；`skill_read` 40k 字符硬上限（踩坑 22 / 23）。
+- **memory 写命令 `replayable: false`，写与删经 `writeIf`**；覆盖、按行号插入、删除前先比对模型看到的是哪一版（`seenMemoryOf`），不符就不动、附上现在的内容。
+- **记忆规则讲处境、不下指令，经真模型对照**，改字要重跑。
+- **`fetch_blob` 按本会话引用授权**；pin 字数两成容差；`skill_read` 40k 字符上限（踩坑 22 / 23）。
 - **sessions 的回调按发起会话推出主人再判，`principal` 只作参考**；`session_search` 正文由库读出并复核 `canRead`。
 - **AdRate `skills install` 落盘的 SKILL.md 是存根**，接技能目录前先看正文（踩坑 21）。
 

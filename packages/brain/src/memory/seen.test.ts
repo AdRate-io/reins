@@ -15,6 +15,7 @@ import {
 } from "@reinsjs/core"
 import { callTool, ScriptedLowering, say } from "@reinsjs/core/testing"
 import { describe, expect, it } from "vitest"
+import { compact } from "../compact/compact.js"
 import { defaultTextTokens } from "../spill/preview.js"
 import { type MemoryOptions, memory } from "./memory.js"
 import { MEMORY_INDEX_HEADER, MEMORY_TOOL_NAME } from "./rules.js"
@@ -241,20 +242,30 @@ describe("没看过", () => {
 describe("记忆目录", () => {
   const options: MemoryOptions = { index: true }
 
-  it("带全文的、标 (empty) 的算看过，直接 create 成功；只露首行的被拒一次，重做成功", async () => {
-    const store = await seeded({ [A]: "short\n", "/memories/empty.md": "", "/memories/long.md": LONG })
+  it("只有一行的、标 (empty) 的算看过，直接 create 成功；首行之外还有内容的（再短也算）被拒一次，重做成功", async () => {
+    const store = await seeded({ [A]: "short\n", "/memories/empty.md": "", "/memories/two.md": "one\ntwo\n" })
     const r = await play(
       store,
       [
-        { calls: [create(A, "x"), create("/memories/empty.md", "x"), create("/memories/long.md", "x")] },
-        { calls: [create("/memories/long.md", "x")] },
+        { calls: [create(A, "x"), create("/memories/empty.md", "x"), create("/memories/two.md", "x")] },
+        { calls: [create("/memories/two.md", "x")] },
       ],
       { options },
     )
     expect(errors(r)).toEqual([false, false, true, false])
   })
 
-  it("目录里带了全文、之后用户改了：被拒", async () => {
+  it("首行与原文不是一回事的不算看过：去掉了行首 #、被截断", async () => {
+    const store = await seeded({ "/memories/hash.md": "# Title\n", "/memories/cut.md": "x".repeat(301) })
+    const r = await play(
+      store,
+      [{ calls: [create("/memories/hash.md", "x"), create("/memories/cut.md", "x")] }],
+      { options },
+    )
+    expect(errors(r)).toEqual([true, true])
+  })
+
+  it("目录里露出了全部内容、之后用户改了：被拒", async () => {
     const store = await seeded({ [A]: "short\n" })
     const r = await play(store, [{ user: () => store.write(A, "short\nuser\n"), calls: [create(A, "x")] }], {
       options,
@@ -266,7 +277,7 @@ describe("记忆目录", () => {
   it("被 maxTokens 挤掉的不算看过；摘要只进 meta，模型看到的文字不变", async () => {
     const store = await seeded({ [A]: "short a\n", "/memories/b.md": "short b\n" })
     // 开头那句 + 第一个文件刚好放得下
-    const MAX = defaultTextTokens(MEMORY_INDEX_HEADER) + defaultTextTokens(`\n\n${A} (full)\nshort a`)
+    const MAX = defaultTextTokens(MEMORY_INDEX_HEADER) + defaultTextTokens(`\n\n${A}\nshort a`)
     const r = await play(store, [{ calls: [create("/memories/b.md", "x")] }], {
       options: { index: { maxTokens: MAX } },
     })
@@ -281,17 +292,137 @@ describe("记忆目录", () => {
   })
 
   it("正文开头有空行的，目录里显示时去掉了、行号会差：不算看过", async () => {
-    const store = await seeded({ [A]: "\n\n# Title\n- one\n- two\n" })
-    const r = await play(store, [{ calls: [insert(A, 2, "- x")] }], { options })
+    const store = await seeded({ [A]: "\n\nonly line\n" })
+    const r = await play(store, [{ calls: [insert(A, 1, "- x")] }], { options })
     expect(errors(r)).toEqual([true])
   })
 
-  it("正文里有空行、用户删掉了后半段：算变了（不能拿目录文字反推）", async () => {
+  it("用户删掉了首行之外的部分：算没看过（现在的全文与目录里露出的一字不差，不能拿目录文字反推）", async () => {
     const store = await seeded({ [A]: "first half\n\nsecond half\n" })
     const r = await play(store, [{ user: () => store.write(A, "first half\n"), calls: [create(A, "x")] }], {
       options,
     })
     expect(errors(r)).toEqual([true])
+  })
+})
+
+describe("整理之后", () => {
+  const TWO = "Prices without tax\nExcept for orders from Suzhou\n"
+  const compactCall = callTool("k", "compact", { summary: "S", keep: [] })
+  const keepLastTurn = callTool("k", "compact", { summary: "S", keep: [], keepRecentTurns: 1 })
+  /** 每轮发一批调用；`compact` 由模型自己发 */
+  async function run(store: MemoryStore, turns: ReturnType<typeof callTool>[][], options?: MemoryOptions) {
+    const log = new InMemoryEventLog()
+    const lowering = new ScriptedLowering([...turns.map((drafts) => ({ drafts })), { drafts: [say("好")] }])
+    const gen = runLoop({
+      sessionId: SESSION,
+      log,
+      memory: store,
+      lowering,
+      model: { provider: "scripted", id: "scripted" },
+      input: "开始",
+      sockets: [memory({ warn: () => {}, ...options }), compact()],
+      maxTurns: 50,
+    })
+    while (!(await gen.next()).done);
+    const errorOf = new Map<string, boolean>()
+    const seqOf = new Map<string, number>()
+    let folded = 0
+    for await (const e of log.read(SESSION)) {
+      const r = e as CoreEvent
+      if (r.type === "core.tool_result") errorOf.set(r.payload.toolCallId, r.payload.isError === true)
+      if (r.type === "core.tool_call") seqOf.set(r.payload.toolCallId, r.seq)
+      if (r.type === "core.compaction") folded = r.payload.coversSeq[1]
+    }
+    return { get: (id: string) => errorOf.get(id), folded: (id: string) => (seqOf.get(id) ?? 0) <= folded }
+  }
+  const mem = (id: string, input: Input) => callTool(id, MEMORY_TOOL_NAME, input)
+
+  it.each([
+    ["view 过", view(A)],
+    ["自己写下", create(A, TWO)],
+  ])("整理前%s的：不再算看过，整份重写被拒一次、原文不丢，重做成功", async (_, first) => {
+    for (const index of [false, true]) {
+      const store = await seeded(first.command === "view" ? { [A]: TWO } : {})
+      const r = await run(
+        store,
+        [[mem("a", first)], [compactCall], [mem("b", create(A, "Prices without tax\n"))]],
+        { index },
+      )
+      expect([r.get("a"), r.get("k"), r.get("b")]).toEqual([false, false, true])
+      expect(await store.read(A)).toBe(TWO)
+      const again = await run(
+        store,
+        [[mem("a", view(A))], [compactCall], [mem("b", create(A, "x"))], [mem("c", create(A, "x"))]],
+        { index },
+      )
+      expect([again.get("b"), again.get("c")]).toEqual([true, false])
+    }
+  })
+
+  it("整理后又看过的、目录里仍露出全部内容的：照常算看过", async () => {
+    const store = await seeded({ [A]: TWO, "/memories/one.md": "one line\n" })
+    const r = await run(
+      store,
+      [
+        [compactCall],
+        [mem("v", view(A))],
+        [mem("a", create(A, "x")), mem("o", create("/memories/one.md", "x"))],
+      ],
+      { index: true },
+    )
+    expect([r.get("a"), r.get("o")]).toEqual([false, false])
+  })
+
+  it.each([
+    ["str_replace", replace(A, "Suzhou", "Wuxi"), A],
+    ["insert", insert(A, 2, "Third line"), A],
+    ["rename", rename(A, "/memories/b.md"), "/memories/b.md"],
+  ])("只折掉当初的 view、留下后面的 %s：回执里没有全文，不算看过", async (_, edit, path) => {
+    const store = await seeded({ [A]: TWO })
+    const r = await run(store, [
+      [mem("v", view(A))],
+      [mem("e", edit)],
+      [keepLastTurn],
+      [mem("w", create(path, "x"))],
+    ])
+    expect([r.folded("v"), r.folded("e")]).toEqual([true, false])
+    expect([r.get("e"), r.get("k"), r.get("w")]).toEqual([false, false, true])
+    expect(await store.read(path)).not.toBe("x")
+  })
+
+  it("view 落在保留下来的那一轮：还在眼前，照常算看过", async () => {
+    const store = await seeded({ [A]: TWO, "/memories/b.md": TWO })
+    const r = await run(store, [
+      [mem("o", view("/memories/b.md"))],
+      [mem("v", view(A))],
+      [keepLastTurn],
+      [mem("w", create(A, "x"))],
+    ])
+    expect([r.folded("o"), r.folded("v")]).toEqual([true, false])
+    expect([r.get("k"), r.get("w")]).toEqual([false, false])
+  })
+
+  it("与整理同一批发出的重写：写的时候内容还在眼前，不拦", async () => {
+    const store = await seeded({ [A]: TWO })
+    const r = await run(store, [[mem("v", view(A))], [compactCall, mem("a", create(A, "x"))]])
+    expect(r.get("a")).toBe(false)
+  })
+
+  it("旧版目录带过全文、新目录只露首行（升级前开始的会话）：旧的那份不再作数", async () => {
+    const note = (seq: number, digests: Record<string, string>) => ({
+      id: `n${seq}`,
+      seq,
+      type: "core.system_note",
+      payload: {
+        text: "",
+        kind: "pin",
+        meta: { memoryIndex: { digests }, pin: { source: "host", spec: "memory-index", snapshot: true } },
+      },
+    })
+    const old = [note(1, { [A]: "d1" })]
+    expect(seenMemoryOf(old, "none").get(A)).toBe("d1")
+    expect(seenMemoryOf([...old, note(9, {})], "none").has(A)).toBe(false)
   })
 })
 
@@ -378,6 +509,26 @@ describe("删除文件夹", () => {
     })
     expect(r.results[5]?.isError).toBe(false)
     expect(await store.list("/")).toEqual([])
+  })
+
+  it("清单里短的给全文、长的给首行，按 token 估算分：中文一字一 token、英文约四字符一 token", async () => {
+    const zh = "称".repeat(60)
+    const en = "a".repeat(300)
+    const store = await seeded({
+      [`${D}/en.md`]: `${en}\nend`,
+      [`${D}/zh.md`]: `${zh}\n完`,
+      [`${D}/zh-long.md`]: `首行\n${"细".repeat(150)}`,
+    })
+    const text = (await play(store, [{ calls: [del(D)] }])).results[0]?.text
+    expect(text).toContain(`${D}/en.md (full)\n${en}\nend`)
+    expect(text).toContain(`${D}/zh.md (full)\n${zh}\n完`)
+    expect(text).toContain(`${D}/zh-long.md (first line)\n首行\n\n`)
+  })
+
+  it("清单里开头有空行的文件：显示时去掉了、行号会差，接着按行号插入仍被拒", async () => {
+    const store = await seeded({ [`${D}/blank.md`]: "\n\n- one\n- two\n" })
+    const r = await play(store, [{ calls: [del(D)] }, { calls: [insert(`${D}/blank.md`, 1, "- x")] }])
+    expect(errors(r)).toEqual([true, true])
   })
 
   it("点名是哪些文件、为什么：改过的与没看过的分开说，看过没变的不提", async () => {
