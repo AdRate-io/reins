@@ -103,6 +103,11 @@ export interface McpToolsOptions {
    */
   callTimeoutMs?: number
   /**
+   * 建连时单个握手请求的超时毫秒，缺省 60_000。首次连接、断线重建、`route` 各键的连接都用它。
+   * 服务器拒绝旧握手、改走新版协商时，整次建连最长约为它的 2～3 倍。不管 `tools/list`
+   */
+  connectTimeoutMs?: number
+  /**
    * run 起步 `tools/list` 失败时怎么办。缺省 false：抛错，run 在写任何日志之前失败（fail-closed，宿主一定知道）。
    * true：本次 run 不贡献工具、告警一次，模型会从工具变化说明里看到这些工具被移除了
    */
@@ -122,12 +127,12 @@ export interface McpToolsSocket extends Socket {
   readonly transport: McpTransport
   /**
    * 关掉底层连接（含 `route` 连接池里的全部连接，池清空）。进程退出、或宿主按请求重建配置时换掉旧的之前调；
-   * 关掉后再跑 run 会按配方重建。收摊语义：不等在途调用
+   * 关掉后再跑 run 会按配方重建。收摊语义：不等在途调用，进行中的握手直接取消（在等它的 run 或调用拿到失败）
    */
   close(): Promise<void>
   /**
    * 移出 `route` 连接池里某个键的连接（凭据撤销、到期、换了配方）：立即移出（之后路由到该键的调用重新调 `transportFor`），
-   * 等该连接上在途的调用全部结束再关——不掐断可能已到服务器的写请求；返回的 Promise 关完才 resolve（最长约一到两个 `callTimeoutMs`：在途调用可能还要握手、401 重试一次）。
+   * 等该连接上在途的调用全部结束再关——不掐断可能已到服务器的写请求；返回的 Promise 关完才 resolve（最长约一到两个 `callTimeoutMs`：401 会重试一次；在途调用还在握手时，另加握手的时间，见 `connectTimeoutMs`）。
    * 不存在的键、或没配 route → 无操作
    */
   evict(key: string): Promise<void>

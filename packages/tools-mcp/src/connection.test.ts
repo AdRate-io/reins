@@ -1,29 +1,72 @@
 /**
- * McpConnection 的生命周期边界：正在建连时 close 不能让连接漏掉（2026-09-10 审查修）。
- * 其余路径（懒建、复用、断了重建、服务器死掉）由 mcp-tools.test.ts 端到端覆盖。
+ * McpConnection 的生命周期边界：正在建连时 close 取消握手、连接不漏；中止；握手时限。
+ * 其余路径（懒建、复用、断了重建、服务器死掉）由 mcp-tools.test.ts 端到端覆盖，协商那条路在 negotiation.test.ts。
  */
-import { describe, expect, it } from "vitest"
+import { Client } from "@modelcontextprotocol/client"
+import { afterEach, describe, expect, it, vi } from "vitest"
 import { McpConnection } from "./connection.js"
 import { fixtureServer } from "./test-utils.js"
 
 const INFO = { name: "reins-test", version: "0.0.0" }
 
 describe("McpConnection.close", () => {
-  it("建连进行中调用 close：等建连有结果再关，之后不持有连接；再需要时重新建连", async () => {
+  it("建连进行中调用 close：取消这次握手，之后不持有连接；再需要时重新建连", async () => {
     const fx = fixtureServer()
     const conn = new McpConnection(fx.transport, { clientInfo: INFO })
     // 不 await：让 ensure() 停在 connect 里
-    const inflight = conn.listTools().catch(() => "closed-underneath")
+    const inflight = conn.listTools()
+    const failed = expect(inflight).rejects.toThrow(
+      "Failed to connect to MCP server (memory): it was closed while connecting",
+    )
     expect(conn.connected).toBe(false)
     await conn.close()
-    await inflight
-    // 修复前：close 只清了当时还是 undefined 的引用，建连完成后连接被挂回来，这里会是 true
+    await failed
+    // 被取消的握手不能把连接挂回来
     expect(conn.connected).toBe(false)
     expect(fx.connects).toBe(1)
     // 关掉的连接不复用：下一次需要时按配方重建
     const tools = await conn.listTools()
     expect(tools.map((t) => t.name)).toContain("echo")
     expect(fx.connects).toBe(2)
+    await conn.close()
+  })
+
+  it("握手挂住时 close：不等握手超时，带不带 signal 的等待者都收到失败；之后重新建连且成功", async () => {
+    const fx = fixtureServer()
+    const u = fx.unresponsive
+    u.hang = "handshake"
+    const conn = new McpConnection(u.transport, { clientInfo: INFO })
+    const closed = /was closed while connecting/
+    const waiting = [
+      expect(conn.listTools()).rejects.toThrow(closed),
+      expect(conn.ready(new AbortController().signal)).rejects.toThrow(closed),
+    ]
+    await settle()
+    const startedAt = Date.now()
+    await conn.close()
+    expect(Date.now() - startedAt).toBeLessThan(500)
+    await Promise.all(waiting)
+    expect(conn.connected).toBe(false)
+
+    u.hang = "none"
+    expect((await conn.listTools()).map((t) => t.name)).toContain("echo")
+    expect(u.creates).toBe(2)
+    await conn.close()
+  })
+
+  it("close 等收尾期间有新调用：新调用开自己的握手，不被这次 close 关掉", async () => {
+    const fx = fixtureServer()
+    const u = fx.unresponsive
+    u.hang = "handshake"
+    const conn = new McpConnection(u.transport, { clientInfo: INFO })
+    const first = expect(conn.ready()).rejects.toThrow(/was closed while connecting/)
+    await settle()
+    const closing = conn.close()
+    u.hang = "none"
+    await conn.ready()
+    await closing
+    await first
+    expect(conn.connected).toBe(true)
     await conn.close()
   })
 
@@ -148,5 +191,73 @@ describe("McpConnection：中止（BUG-261125-2）", () => {
     ac.abort()
     await expect(conn.listTools(ac.signal)).rejects.toBeDefined()
     expect(fx.unresponsive.creates).toBe(0)
+  })
+})
+
+describe("McpConnection：握手时限", () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it("服务不回应握手：到点报错，原错误里是配置的毫秒数；失败不缓存，下一次重新建连且成功", async () => {
+    const fx = fixtureServer()
+    const u = fx.unresponsive
+    u.hang = "handshake"
+    const conn = new McpConnection(u.transport, { clientInfo: INFO, connectTimeoutMs: 200 })
+    const startedAt = Date.now()
+    const err = (await conn.listTools().catch((e: unknown) => e)) as Error
+    expect(Date.now() - startedAt).toBeLessThan(1_500)
+    expect(err.message).toBe("Failed to connect to MCP server (memory-unresponsive): Request timed out")
+    expect(err.cause).toMatchObject({ data: { timeout: 200 } })
+
+    u.hang = "none"
+    expect((await conn.listTools()).map((t) => t.name)).toContain("echo")
+    expect(u.creates).toBe(2)
+    await conn.close()
+  })
+
+  it("慢启动的服务（300ms 后才回应）：时限 2 秒连得上，100 毫秒连不上", async () => {
+    const attempt = async (connectTimeoutMs: number) => {
+      const u = fixtureServer().unresponsive
+      u.hang = "handshake"
+      const conn = new McpConnection(u.transport, { clientInfo: INFO, connectTimeoutMs })
+      const booted = new Promise<void>((resolve) =>
+        setTimeout(() => {
+          u.release()
+          resolve()
+        }, 300),
+      )
+      const outcome = await conn.ready().then(
+        () => "connected",
+        (e: Error) => e.message,
+      )
+      await booted
+      await conn.close()
+      return outcome
+    }
+    expect(await attempt(2_000)).toBe("connected")
+    expect(await attempt(100)).toMatch(/: Request timed out$/)
+  })
+
+  it("signal 先到：按 signal.reason 放手，不等时限", async () => {
+    const u = fixtureServer().unresponsive
+    u.hang = "handshake"
+    const conn = new McpConnection(u.transport, { clientInfo: INFO, connectTimeoutMs: 5_000 })
+    const ac = new AbortController()
+    const reason = new Error("stop")
+    const ready = conn.ready(ac.signal)
+    await settle()
+    const startedAt = Date.now()
+    ac.abort(reason)
+    await expect(ready).rejects.toBe(reason)
+    expect(Date.now() - startedAt).toBeLessThan(500)
+  })
+
+  it("不设时交给 SDK 的是 60000", async () => {
+    const connect = vi.spyOn(Client.prototype, "connect")
+    const conn = new McpConnection(fixtureServer().transport, { clientInfo: INFO })
+    await conn.ready()
+    expect(connect.mock.calls.map(([, options]) => options?.timeout)).toEqual([60_000])
+    await conn.close()
   })
 })

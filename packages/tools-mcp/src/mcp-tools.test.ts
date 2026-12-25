@@ -552,8 +552,13 @@ describe("mcpTools：起步连不上", () => {
     )
   })
 
-  it("构造期拒绝非法 callTimeoutMs", () => {
-    expect(() => mcpTools({ transport: broken, callTimeoutMs: 0 })).toThrow(RangeError)
+  it.each(["callTimeoutMs", "connectTimeoutMs"] as const)("构造期拒绝非法 %s", (name) => {
+    for (const value of [0, -1, Number.NaN, Number.POSITIVE_INFINITY, 2_147_483_648])
+      expect(() => mcpTools({ transport: broken, [name]: value })).toThrow(
+        `${name} must be a positive number of milliseconds up to 2147483647, got ${value}`,
+      )
+    expect(() => mcpTools({ transport: broken, [name]: "5000" as never })).toThrow(/got string$/)
+    expect(() => mcpTools({ transport: broken, [name]: 2_147_483_647 })).not.toThrow()
   })
 })
 

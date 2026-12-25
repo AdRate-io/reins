@@ -589,6 +589,28 @@ describe("mcpTools route：按调用选凭据", () => {
     expect(s.calls().map((x) => x.auth)).toEqual(["Bearer B"])
   })
 
+  it("新键的握手也受 connectTimeoutMs 约束：模型看到失败结果，tools/call 没发出", async () => {
+    const s = routedServer()
+    const silent = httpTransport({ url: URL_, fetch: () => new Promise<Response>(() => {}) })
+    const socket = socketWith(s, { ...s.byAccount, transportFor: () => silent }, { connectTimeoutMs: 200 })
+    const lowering = new ScriptedLowering([
+      { drafts: [callTool("c1", "echo", { account: "acc-a", text: "1" })] },
+      { drafts: [say("ok")] },
+    ])
+    const startedAt = Date.now()
+    const { events, result } = await drain(
+      runLoop(cfg(lowering, new InMemoryEventLog(), { sockets: [socket] })),
+    )
+    expect(Date.now() - startedAt).toBeLessThan(2_000)
+    expect(result.status).toBe("done")
+    const [failed] = resultsOf(events)
+    expect(failed?.payload.isError).toBe(true)
+    expect(textOf(failed as CoreEventOf<"core.tool_result">)).toBe(
+      "Tool execution failed: Failed to connect to MCP server (http://mcp.local): Request timed out",
+    )
+    expect(s.calls()).toEqual([])
+  })
+
   it("构造期校验；不配 route 时 evict 无操作", async () => {
     const s = routedServer()
     const transport = s.transportOf("catalog")

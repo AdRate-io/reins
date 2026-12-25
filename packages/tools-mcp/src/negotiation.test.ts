@@ -121,7 +121,11 @@ function httpServer(accepts: "modern" | "both", intercept: Intercept = () => und
   return srv
 }
 
-const connect = (transport: McpTransport) => new McpConnection(transport, { clientInfo: INFO })
+const connect = (transport: McpTransport, connectTimeoutMs?: number) =>
+  new McpConnection(transport, {
+    clientInfo: INFO,
+    ...(connectTimeoutMs !== undefined ? { connectTimeoutMs } : {}),
+  })
 
 /** 等到条件成立（请求到达服务器等），最多 2 秒 */
 const until = (check: () => void) => vi.waitFor(check, { timeout: 2_000, interval: 5 })
@@ -280,6 +284,88 @@ describe("建连失败", () => {
     expect(String(err.cause)).toContain("SECRETPATH")
     expect(srv.creates).toBe(2)
   })
+})
+
+describe("握手时限也管协商", () => {
+  it("HTTP 探测挂住：到点结束，两段错误都在", async () => {
+    const srv = httpServer("modern", (rpc) => (rpc.method === "server/discover" ? never() : undefined))
+    const startedAt = Date.now()
+    await expect(connect(srv.transport, 200).ready()).rejects.toThrow(
+      /; retried with version negotiation: .*timed out after 200ms/,
+    )
+    expect(Date.now() - startedAt).toBeLessThan(1_500)
+    expect(srv.methods).toEqual(["initialize", "server/discover"])
+  })
+})
+
+describe("握手挂住时 close", () => {
+  it("HTTP 探测挂住：很快返回，等待者收到失败，传输已关；之后重新建连且成功", async () => {
+    const srv = httpServer("modern", (rpc) => (rpc.method === "server/discover" ? never() : undefined))
+    let open = 0
+    const conn = connect({
+      ...srv.transport,
+      create: () => {
+        const t = srv.transport.create() as { close(): Promise<void> }
+        const close = t.close.bind(t)
+        let counted = true
+        open++
+        t.close = () => {
+          if (counted) open--
+          counted = false
+          return close()
+        }
+        return t
+      },
+    })
+    const failed = expect(conn.ready()).rejects.toThrow(/was closed while connecting$/)
+    await until(() => expect(srv.methods).toContain("server/discover"))
+    const startedAt = Date.now()
+    await conn.close()
+    expect(Date.now() - startedAt).toBeLessThan(500)
+    await failed
+    expect(open).toBe(0)
+    expect(conn.connected).toBe(false)
+
+    srv.intercept = () => undefined
+    await conn.ready()
+    expect(open).toBe(1)
+    await conn.close()
+    expect(open).toBe(0)
+  })
+
+  it.each([
+    ["旧握手", "silent", 1],
+    ["协商探测", "reject", 2],
+  ])(
+    "stdio %s挂住：不等握手超时，不留子进程",
+    async (_, mode, processes) => {
+      const dir = mkdtempSync(join(tmpdir(), "reins-mcp-"))
+      const file = join(dir, "seen.txt")
+      try {
+        const script = fileURLToPath(new URL("../test-fixtures/stdio-hanging-probe.mjs", import.meta.url))
+        const conn = connect(stdioTransport({ command: process.execPath, args: [script, file, mode] }))
+        const failed = expect(conn.ready()).rejects.toThrow(/was closed while connecting$/)
+        const waitingOn = mode === "silent" ? "method initialize" : "method server/discover"
+        await vi.waitFor(() => expect(readFileSync(file, "utf8")).toContain(waitingOn), { timeout: 10_000 })
+        const startedAt = Date.now()
+        await conn.close()
+        expect(Date.now() - startedAt).toBeLessThan(5_000)
+        await failed
+        expect(conn.connected).toBe(false)
+        const pids = () => [...readFileSync(file, "utf8").matchAll(/^pid (\d+)$/gm)].map((m) => Number(m[1]))
+        await vi.waitFor(
+          () => {
+            for (const pid of pids()) expect(() => process.kill(pid, 0)).toThrow(/ESRCH/)
+          },
+          { timeout: 8_000 },
+        )
+        expect(pids()).toHaveLength(processes)
+      } finally {
+        rmSync(dir, { recursive: true, force: true })
+      }
+    },
+    30_000,
+  )
 })
 
 describe("中止", () => {

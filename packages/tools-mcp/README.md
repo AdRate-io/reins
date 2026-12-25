@@ -102,9 +102,24 @@ instead start the run without that server's tools and warn once; the model then 
 
 A server that accepts the connection but never answers no longer holds a stop hostage: the run start passes its
 abort signal to the handshake and to `tools/list`, so stopping (or losing the lease) ends the run right away instead of
-after the SDK's 60-second request timeout. An abort is not an outage — it does not trigger the `optional` warning.
-The handshake is shared by every run waiting on the same connection, so it is cancelled only when all of them have
-given up; a cancelled handshake is not cached, and the next run connects from scratch.
+waiting out a timeout. Without a stop, the handshake gives up after `connectTimeoutMs` and `tools/list` after 60
+seconds (not configurable: a server that finished the handshake is already up). An abort is not an outage — it does
+not trigger the `optional` warning. The handshake is shared by every run waiting on the same connection, so it is
+cancelled only when all of them have given up; a cancelled handshake is not cached, and the next run connects from
+scratch.
+
+Raise `connectTimeoutMs` for a stdio server started with `npx -y some-package`: its first start downloads the package.
+It covers every handshake the socket makes: the first connection, a rebuild after a drop, and each `route` key. The
+limit is per handshake request, so a server that rejects the 2025 handshake and then stalls in the negotiation below
+can take two to three times as long. A longer limit also means longer waits for a server that is really down:
+
+- Servers are connected one after another at run start and failures are not cached, so every run start waits out the
+  full limit for each server that does not answer.
+- Resuming a run, submitting an approval decision or returning a client tool result through the HTTP handler checks
+  the tool table first. That check connects too, and a stop cannot interrupt it. With `optional: true` an unreachable
+  server is then waited for twice: once in the check, once at run start.
+
+Connecting once when the user adds the server, before any run depends on it, gets the download out of the way.
 
 Both generations of the protocol work, with nothing to configure. The 2025 `initialize` handshake goes first; if the
 server explicitly rejects it, the client connects once more and negotiates the 2026-07-28 revision. A server that
@@ -121,6 +136,8 @@ whole call is cut off after at most about twice `callTimeoutMs`.
 
 Call `close()` when you are done with a socket (process shutdown, or the host replaced the configuration). With
 `route`, `evict(key)` retires one credential's connection; see [Several credentials on one server](#several-credentials-on-one-server).
+A handshake still in progress is cancelled rather than waited for, so removing a server that never comes up is quick;
+a run or call waiting on that handshake gets an error.
 
 Hosts that build the agent per request should **cache sockets by configuration**, not rebuild them every time:
 rebuilding forces a fresh MCP handshake per request. `examples/mcp/agent.ts` shows a small cache keyed by the
@@ -412,6 +429,7 @@ rejection. Script: `spikes/mcp-removed-tool-history`.
 | `transport` | — | `httpTransport({ url, headers?, auth?, fetch?, requestInit?, label? })` or `stdioTransport({ command, args?, env?, cwd?, stderr?, label? })` |
 | `prefix` | none | Prepended to tool names shown to the model; the server still sees the original name |
 | `callTimeoutMs` | 60 000 | Per `tools/call` timeout; expiry becomes an error result |
+| `connectTimeoutMs` | 60 000 | Timeout of one handshake request while connecting; see [Connection lifecycle](#connection-lifecycle) for what raising it costs |
 | `optional` | `false` | On `tools/list` failure at run start: throw (default) or contribute no tools and warn once |
 | `override(tool, info)` | — | Per-tool rewrite; return `false` to drop the tool |
 | `route` | — | `{ keyOf(call, ctx), transportFor(key) }`: pick a credential per `tools/call`; `transport` then serves `tools/list` only |

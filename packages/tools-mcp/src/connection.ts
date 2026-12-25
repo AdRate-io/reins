@@ -33,7 +33,12 @@ import { type McpToolInfo, McpToolsError, type McpTransport } from "./types.js"
 
 export interface McpConnectionOptions {
   clientInfo: { name: string; version: string }
+  /** 单个握手请求的超时毫秒，缺省 `DEFAULT_CONNECT_TIMEOUT_MS`；合法性由 `mcpTools` 在构造期校验 */
+  connectTimeoutMs?: number
 }
+
+/** 与 SDK 2.6.0 的请求超时缺省同值，写在本包里：SDK 哪天改了缺省，宿主看到的不变 */
+export const DEFAULT_CONNECT_TIMEOUT_MS = 60_000
 
 /**
  * 一次进行中的握手。同一条连接的握手被并发的调用方共用（跨 run、跨会话），所以不能拿某一个调用方的 signal 直接去掐：
@@ -44,7 +49,7 @@ interface PendingConnect {
   readonly controller: AbortController
   /** 还在等、带 signal 且没被中止的调用方数 */
   waiters: number
-  /** 有不带 signal 的调用方在等（server 预校验、直接调用）：它放不了手，握手就不因中止而取消 */
+  /** 有不带 signal 的调用方在等（server 预校验、直接调用）：它放不了手，握手就不因中止而取消（`close()` 照样取消） */
   pinned: boolean
 }
 
@@ -57,11 +62,14 @@ export class McpConnection {
   private readonly retired = new Set<Client>()
   /** 上次协商出新版协议。只决定下次建连先试哪条路，不代表服务器此刻的版本 */
   private modern = false
+  private readonly connectTimeoutMs: number
 
   constructor(
     readonly transport: McpTransport,
     private readonly options: McpConnectionOptions,
-  ) {}
+  ) {
+    this.connectTimeoutMs = options.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS
+  }
 
   /** 当前是否持有一条活连接（测试与排错用） */
   get connected(): boolean {
@@ -111,18 +119,21 @@ export class McpConnection {
     })
   }
 
-  /** 开一次握手并登记为进行中；结束（成功、失败、被取消）后自己从缓存里摘掉 */
+  /**
+   * 开一次握手并登记为进行中；结束（成功、失败、被取消）后自己从缓存里摘掉。
+   * 被取消的一律以取消原因失败：SDK 会把原因裹成"请求超时"或"传输已关"，还在等的人（`close()` 取消时才有）看不懂
+   */
   private startConnect(): PendingConnect {
     const controller = new AbortController()
+    const { signal } = controller
     const promise = (async () => {
-      const client = await this.handshake(controller.signal)
-      // 握手在取消的同一刻完成：等它的人都已放手、缓存也已摘掉，这条连接没人认领，关掉
-      if (controller.signal.aborted) {
+      const client = await this.handshake(signal).catch((err: unknown) => {
+        throw signal.aborted ? signal.reason : err
+      })
+      // 握手在取消的同一刻完成：缓存已摘掉，这条连接没人认领，关掉
+      if (signal.aborted) {
         closeQuietly(client)
-        throw new McpToolsError(
-          `Connecting to MCP server (${this.transport.label}) was cancelled`,
-          this.transport.label,
-        )
+        throw signal.reason
       }
       // 传输断开（服务器退出、网络断）：清掉引用，下一次 ensure 重建。不在这里自动重连
       client.onclose = () => {
@@ -167,15 +178,16 @@ export class McpConnection {
     }
   }
 
-  /** 2025 版 `initialize` 握手（SDK 缺省，2.6.0 仍是）：signal 传给该请求，中止时 SDK 自己 close 这个 Client */
+  /** 2025 版 `initialize` 握手（SDK 缺省，2.6.0 仍是）：signal 与超时传给该请求，中止或到点时 SDK 自己 close 这个 Client */
   private async connectLegacy(signal: AbortSignal): Promise<Client> {
     const client = new Client(this.options.clientInfo)
-    await client.connect(this.transport.create() as Transport, { signal })
+    await client.connect(this.transport.create() as Transport, { signal, timeout: this.connectTimeoutMs })
     return client
   }
 
   /**
    * 用 SDK 的 `auto` 协商。它的探测阶段不看 signal（中止后要等满请求超时才放手），所以中止时由我们关掉这次的传输。
+   * 超时按请求算：探测一次，stdio 上探测超时后 SDK 还会再试一次旧握手，各用一份。
    * 不写死版本号：SDK 升级支持更新的版本时自动跟上
    */
   private async connectNegotiated(signal: AbortSignal): Promise<Client> {
@@ -184,7 +196,7 @@ export class McpConnection {
     const onAbort = () => closeQuietly(transport)
     signal.addEventListener("abort", onAbort, { once: true })
     try {
-      await client.connect(transport, { signal })
+      await client.connect(transport, { signal, timeout: this.connectTimeoutMs })
       return client
     } finally {
       signal.removeEventListener("abort", onAbort)
@@ -199,7 +211,7 @@ export class McpConnection {
     )
   }
 
-  /** 取消一次没人等的握手：先从缓存摘掉，紧接着到来的调用方开新握手，而不是撞上这次注定失败的 */
+  /** 取消一次握手（没人等了，或连接被关）：先从缓存摘掉，紧接着到来的调用方开新握手，而不是撞上这次注定失败的 */
   private cancelConnect(pending: PendingConnect, reason: unknown): void {
     if (this.connecting === pending) this.connecting = undefined
     pending.controller.abort(reason)
@@ -326,21 +338,22 @@ export class McpConnection {
 
   /**
    * 关掉当前连接（宿主热轮换 Socket、进程收尾），连同已作废、还在等在途归零的旧 Client——收摊不等在途调用。
-   * 正在建连时调用：等这次建连有结果再关——否则 `ensure()` 完成后会把新 Client 挂回 `this.client`，
-   * 连接泄漏、`onclose` 回调悬挂（2026-09-10 审查修）。建连失败本来就没有连接，吞掉那个错误。
+   * 正在建连时调用：取消这次握手，不等服务器回应（起不来的服务可能要等满几份握手超时）；还在等它的调用方拿到失败。
+   * 取消后仍等它收尾：被取消的握手不会把 Client 挂回 `this.client`，连接不漏（2026-09-10 审查修的同一个问题）。
+   * 先取走 `this.client` 再等：等待期间到来的调用方会开新握手，那条新连接不归这次 close 管
    */
   async close(): Promise<void> {
-    if (this.connecting) {
-      try {
-        await this.connecting.promise
-      } catch {
-        // 建连失败：没有连接可关
-      }
-    }
+    const pending = this.connecting
     const client = this.client
     this.client = undefined
     for (const old of this.retired) closeQuietly(old)
     this.retired.clear()
+    if (pending) {
+      const { label } = this.transport
+      const message = `Failed to connect to MCP server (${label}): it was closed while connecting`
+      this.cancelConnect(pending, new McpToolsError(message, label))
+      await pending.promise.catch(() => {})
+    }
     if (client) await client.close()
   }
 }

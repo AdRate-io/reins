@@ -35,9 +35,9 @@ export function mcpTools(options: McpToolsOptions): McpToolsSocket {
   const { transport } = options
   const warn = options.warn ?? ((m: string) => console.warn(m))
   const prefix = options.prefix ?? ""
-  const timeoutMs = options.callTimeoutMs ?? DEFAULT_CALL_TIMEOUT_MS
-  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0)
-    throw new RangeError("callTimeoutMs must be a positive number")
+  const { connectTimeoutMs, callTimeoutMs: timeoutMs = DEFAULT_CALL_TIMEOUT_MS } = options
+  assertTimeout("callTimeoutMs", timeoutMs)
+  if (connectTimeoutMs !== undefined) assertTimeout("connectTimeoutMs", connectTimeoutMs)
   const route = options.route
   if (route) {
     if (typeof route.keyOf !== "function")
@@ -45,7 +45,10 @@ export function mcpTools(options: McpToolsOptions): McpToolsSocket {
     if (typeof route.transportFor !== "function")
       throw new TypeError(`route.transportFor must be a function, got ${kindOf(route.transportFor)}`)
   }
-  const connectionOptions = { clientInfo: options.clientInfo ?? REINS_MCP_CLIENT_INFO }
+  const connectionOptions = {
+    clientInfo: options.clientInfo ?? REINS_MCP_CLIENT_INFO,
+    ...(connectTimeoutMs !== undefined ? { connectTimeoutMs } : {}),
+  }
   const conn = new McpConnection(transport, connectionOptions)
   const pool = route ? new RoutePool(route, connectionOptions) : undefined
   const warned = new Set<string>()
@@ -169,6 +172,16 @@ export function mcpTools(options: McpToolsOptions): McpToolsSocket {
       await pool?.evict(key)
     },
   }
+}
+
+/** 定时器能表示的最大毫秒数：再大 `setTimeout` 会溢出成 1 毫秒，"等久一点"变成立刻超时 */
+const MAX_TIMEOUT_MS = 2_147_483_647
+
+function assertTimeout(name: string, value: unknown): void {
+  if (typeof value === "number" && value > 0 && value <= MAX_TIMEOUT_MS) return
+  throw new RangeError(
+    `${name} must be a positive number of milliseconds up to ${MAX_TIMEOUT_MS}, got ${typeof value === "number" ? value : kindOf(value)}`,
+  )
 }
 
 function notSent() {
