@@ -45,6 +45,11 @@ export interface ModelOptions {
   /** 凭证怎么带；网关自带凭证头时用 "none" 并把头放 headers */
   auth?: FetchModel["auth"]
   headers?: Record<string, string>
+  /**
+   * 用哪个请求头带会话标识。有的厂商靠它把同一会话的请求送到存着缓存的地方，不带就时中时不中。
+   * 缺省：智谱国内官方地址用 "X-Session-Id"（2026-12-25 三条线实测），其余不带。false 关掉
+   */
+  sessionAffinityHeader?: string | false
   /** 铺进请求体的额外字段（max_tokens、temperature、thinking …） */
   requestOptions?: Record<string, unknown>
   fetch?: typeof globalThis.fetch
@@ -117,6 +122,7 @@ export function definitionOf(
       midConversationSystem: opts.midConversationSystem,
       auth: opts.auth,
       headers: opts.headers,
+      sessionAffinityHeader: opts.sessionAffinityHeader,
     }),
     ...(chat ? { chat } : {}),
     ...(anthropic ? { anthropic } : {}),

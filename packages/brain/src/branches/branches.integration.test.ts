@@ -19,12 +19,13 @@ import {
 import { callTool, ScriptedLowering, type ScriptedTurn, say } from "@reinsjs/core/testing"
 import { describe, expect, it } from "vitest"
 import { handoff } from "../handoff/index.js"
-import { type BranchDispatch, branches } from "./branches.js"
+import { type BranchDispatch, type BranchesOptions, branches } from "./branches.js"
 import { branchReplyDraft, branchReplyOf } from "./reply.js"
 import {
   BRANCH_MESSAGE_OPENING,
   BRANCH_REPLY_SOURCE,
   BRANCH_SEND_TOOL_NAME,
+  DELEGATE_TOOL_NAME,
   FORK_NESTED_TEXT,
   FORK_TOOL_NAME,
 } from "./rules.js"
@@ -63,7 +64,11 @@ function bySession(scripts: Record<string, (turn: number, input: ToRequestInput)
 const textOf = (e: Event) => textOfParts((e.payload as { content?: ContentPart[] }).content ?? [])
 
 /** 宿主：进程内串行队列；分支收尾即把回复交给主会话的下一个 run */
-function host(lowering: ScriptedLowering, extra: Partial<LoopConfig> = {}) {
+function host(
+  lowering: ScriptedLowering,
+  extra: Partial<LoopConfig> = {},
+  options: Partial<BranchesOptions> = {},
+) {
   const log = new InMemoryEventLog()
   const dispatched: BranchDispatch[] = []
   const queue: (() => Promise<void>)[] = []
@@ -72,7 +77,7 @@ function host(lowering: ScriptedLowering, extra: Partial<LoopConfig> = {}) {
     log,
     model: MODEL,
     lowering,
-    sockets: [branches({ dispatch: (d) => void enqueue(d) }), handoff()],
+    sockets: [branches({ dispatch: (d) => void enqueue(d), ...options }), handoff()],
     ...extra,
   }
   const enqueue = (d: BranchDispatch) => {
@@ -136,6 +141,34 @@ describe("branches 全链集成", () => {
       { type: "text", text: "summary: A, B" },
     ])
     expect(textOf(reply)).toBe(`Reply from branch "${MAIN}/fork/f1":\nsummary: A, B`)
+  })
+
+  it("rootEventId（会话标识）：fork 分支与主会话相同、delegate 分支不同", async () => {
+    const lowering = bySession({
+      [MAIN]: (turn) =>
+        [
+          {
+            drafts: [
+              callTool("f1", FORK_TOOL_NAME, { task: "summarize" }),
+              callTool("d1", DELEGATE_TOOL_NAME, { task: "review", to: "reviewer" }),
+            ],
+          },
+          { drafts: [say("started")] },
+        ][turn] as ScriptedTurn,
+      [`${MAIN}/fork/f1`]: () => ({ drafts: [say("forked")] }),
+      [`${MAIN}/fork/d1`]: () => ({ drafts: [say("delegated")] }),
+    })
+    const { log, def, flush } = host(lowering, {}, { kinds: { reviewer: "reviews docs" } })
+    await drain(runLoop({ ...def, sessionId: MAIN, input: "go" }))
+    await flush()
+    const rootsOf = (sid: string) =>
+      lowering.requests.filter((r) => r.events[0]?.sessionId === sid).map((r) => r.rootEventId)
+    const root = (await all(log, MAIN))[0]?.id
+    expect(rootsOf(MAIN)).toEqual([root, root])
+    expect(rootsOf(`${MAIN}/fork/f1`)).toEqual([root])
+    const delegated = (await all(log, `${MAIN}/fork/d1`))[0]?.id
+    expect(rootsOf(`${MAIN}/fork/d1`)).toEqual([delegated])
+    expect(delegated).not.toBe(root)
   })
 
   it("branch_send 往返：分支提问 → 主会话 branch_send 作答 → 分支接着完成", async () => {

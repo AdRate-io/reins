@@ -111,13 +111,13 @@
 | 文件 | 职责 |
 | --- | --- |
 | `lowering/index.ts` | 汇总导出 deepseek / errors / image-mime / present / thinking-history / tool-arguments / types |
-| `lowering/types.ts` | `Lowering`（capabilities / toRequest / stream）、`ModelRef`、`ToolSpec`（含 `deferLoading?`：向厂商声明但不载入上下文，L1）、`LoweringCapabilities`（含 `deferredTools`：有无 `defer_loading` / `tool_reference` 的原生落点）、有损矩阵 `LossMatrix` 与落点 `LandingRecord`、`lossesOf()`、`LoweringOutcome`（含 `retryable?`：失败可否重试由降级层结构化给出，2026-12-15）、`BoundModel` |
+| `lowering/types.ts` | `Lowering`（capabilities / toRequest / stream）、`ModelRef`、`ToolSpec`（含 `deferLoading?`：向厂商声明但不载入上下文，L1）、`LoweringCapabilities`（含 `deferredTools`：有无 `defer_loading` / `tool_reference` 的原生落点）、有损矩阵 `LossMatrix` 与落点 `LandingRecord`、`lossesOf()`、`LoweringOutcome`（含 `retryable?`：失败可否重试由降级层结构化给出，2026-12-15）、`ToRequestInput`（含 `rootEventId?`：完整日志第一条事件的 id，要会话标识才稳定命中缓存的上游用，2026-12-25）、`BoundModel` |
 | `lowering/errors.ts` | `LoweringError` 与 4 种 code（unsupported_model / unsupported_api / missing_api_key / invalid_request） |
 | `lowering/present.ts` | 按信任决定模型看到的长相（可信通道，全库唯一一处，真源索引）；用户消息经 `presentUserMessage(e, { markers, times })` 在 `presentParts` 产物前加框外的送达时刻片段，`utcMinuteOf(at)` 是时刻写法真源（2026-12-16）：`presentParts(e, parts, position, { markers })`（`position` 为 `"user"` / `"tool_result"`，按最终落点算；连续同档片段成一段按长相表加框，相邻文本先按 `"\n"` 合并、空文本段丢掉、全空不产出框，首尾是图片时各插一段文本标记，产物去掉 `trust` 字段）、`presentNote`（说明内层：principal / system 原样、model relayed 框、untrusted untrusted 框）、`presentCompaction`（只有 untrusted 包框）、`systemNoteFrame(kind?, text)`（说明正文 `<system_note kind="…">` 类别标签的唯一写法，system 角色与 user 位置同一写法；不给 kind 即用户位置 system 片段的 `<system_note>`）、`frameSuffixOf(e)`（事件 id 的 FNV-1a 32 + Murmur3 `fmix32`，8 位小写十六进制）、`frameSourceOf(e)`（tool_result 是 `tool:<name>`；actor model 的 pin 类说明与交接来源的事件是 `you`；其余 provenance.source，再退到 actor；属性值 `& " < >` 转实体、去 `\r\n`）、本框闭合转义（同框文本合并后查 `<\s*/\s*(untrusted\|relayed)-<后缀>`，大小写不敏感，`tool_reference` 的名字、描述与 schema 每个字符串含键深度转义）、落点说明常量 `FRAME_ESCAPED_NOTE` / `NOT_SYSTEM_TRUSTED_NOTE`；类型 `PresentPosition` / `PresentOptions` / `PresentedParts` / `PresentedText`。lowering-fetch、lowering-pi 与 TanStack 适配器都只调这里决定长相 |
 | `lowering/tool-arguments.ts` | 工具入参二次编码解码（OnSet 建议 8）：`decodeToolArgumentsText(raw)` 收线上原文，空白 → `{}`、解成非字符串就用、解成字符串再交下一个函数、没解成对象一律存原文（不变式：`args` 是字符串 ⟺ 线上原文）；`unwrapToolArguments(parsed)` 收已解析值，字符串能再解成普通对象（容忍字面量里的裸控制字符）时换成对象、报 `unwrapped`，其余原样；`toolCallArgumentsMeta` 据此给 `tool_call.payload` 拼 `meta.argumentsUnwrapped: true`。fetch 三条线与 lowering-pi 读侧都调这里 |
 | `lowering/image-mime.ts` | `sniffImageMime(data)`：按开头字节认 png / jpeg / gif / webp，`presentParts` 据此纠正标错的 mime（2026-12-23） |
 | `lowering/deepseek.ts` | DeepSeek 官方端口的判据（2026-12-24）：`isDeepSeekOfficialBase(baseUrl)` 按地址认、`requiresThinkingInHistory(baseUrl)` 要不要给历史 assistant 补空思考块；两条降级线共用 |
-| `lowering/thinking-history.ts` | 思考块与前文的绑定（BUG-261223-1）：`bindsThinkingToHistory(id)` 按型号 id 判会不会核对（排除已知不查的旧型号，未来型号自动算会查）；`checkThinkingHistory(items)` 走一遍请求片段，回前文指纹与不能再送的思考；散列用同步的 cyrb53，因为 `toRequest` 是同步的、只认变没变 |
+| `lowering/thinking-history.ts` | 思考块与前文的绑定（BUG-261223-1）：`bindsThinkingToHistory(id)` 按型号 id 判会不会核对（排除已知不查的旧型号，未来型号自动算会查）；`checkThinkingHistory(items)` 走一遍请求片段，回前文指纹与不能再送的思考；散列用同步的 cyrb53，因为 `toRequest` 是同步的、只认变没变；`digestText` 已导出，fetch 版的会话标识也用它 |
 | 测试 | `image-mime.test.ts` 覆盖四种格式、认不出的、`markers` 开关两条出口、引用形态与入参不动；`tool-arguments.test.ts` 覆盖只多解一层、欠转义换行、没解成对象存原文与原样返回的各种值；`present.test.ts` 覆盖后缀固定向量与稳定性、来源取法、`systemNoteFrame` 两种、长相表逐格（四档 × 两个位置）、混合片段分档加框与合并、首尾图片、空段、`markers: false`、不改入参、闭合转义（空白与大小写变体、不带后缀与错后缀不动、跨段拼出的闭合、`tool_reference` 深度转义）、source 属性转义、`presentNote` / `presentCompaction`（model 摘要逐字节原样）；接口与有损矩阵本身只有类型，行为由 `@reinsjs/lowering-pi` 的 T8 矩阵测试覆盖 |
 
 ### `loop/` — 循环与插座（T9~T11）
@@ -149,6 +149,7 @@
 | `loop/handoff.ts` | `handoffOpeningDrafts(intent, handoffEvent, timeline)`：交接新会话的开场草稿（摘要说明 → `intent.opening` → 触发消息），发起者如实记——摘要记 `intent.by`（缺省 model）；触发消息给了 `intent.triggerEventId` 就**按事件引用**（可信通道）：在旧会话完整历史里找那条 user_message，只复制它的文本片段（落盘形状原样、含各段 trust）与 actor / trust，provenance 是 `HANDOFF_REUSED_SOURCE` + 原事件 id（不与摘要共用来源，见「信任与呈现」source="you" 一条），不带媒体；没给 id、找不到或没有文本片段时记在 `intent.by` 名下、单段、trust 按 actor 缺省。不再按文字反查；`HANDOFF_PROVENANCE_SOURCE` / `HANDOFF_REUSED_SOURCE`。runLoop 与 TanStack 适配器共用 |
 | `loop/fork.ts` | `forkSession(log, { fromSessionId, atSeq, toSessionId? })`：薄封装 `EventLog.fork`，只负责缺省新会话 id；`forkPointOf(timeline, toolCallId)`（2026-12-08，brain forks 用）：toolCallId 匹配的最后一条 tool_call 往前越过连续的模型输出（`isModelOutput`），返回再前一条事件的 seq，找不到或前面没有事件为 undefined，非壳元素跳过 |
 | `loop/media-refs.ts` | 图片引用形态（2026-11-24，AdRate 建议 17）：`isImageRef`（形状真源）、`mediaRefsOf`（本会话图片引用集合，与 fetch_blob 的外溢集合分开）、`blobUsableBy`（归属：本会话的 blob 或已图片引用过）、`checkImageRefs`（写入校验，统一 `imageRefNotFound` 一句、先归属后 mime、存储错误原样抛；`metaOnly` 给 server 预校验，有 `stat` 用 `stat`、不进缓存）、`hydrateImageRefs`（换回内联，只有 not_found 留引用）、`bytesToBase64`（分块 btoa）；内部（`loop/index.ts` 列名导出时不带）：`readBlobs` 并发池（上限 `BLOB_READ_CONCURRENCY` 16、去重、allSettled、返回非对象当 not_found、base64 在池内编）、`prefetchImageRefs` / `judgeImageRef`（校验两步，runLoop 工具结果逐段用） |
+| `loop/root-event-id.test.ts` | 会话标识：等于日志 seq 1 的 id，后续轮次、第二个 run、阈值整理、`beforeModel` 换掉整个视图都不变；`forkSession` 分支相同、新会话不同 |
 | `loop/media-refs-concurrency.test.ts` | 并发读取（AdRate 建议 18）：带延迟的计数存储测在途峰值与耗时 < 2D、去重、按片段顺序报第一个问题、返回 null 当 not_found、同步抛错不冲出池子、metaOnly、换回错误按视野顺序、合批入口、工具结果预读与瞬断只读一次 |
 | `loop/media-refs.test.ts` | 形状、base64 往返、等价、只换视野内、缓存（多轮 + 重试）、取不到三种、三入口统一文案、工具结果覆盖面、fork、外溢 blob 当不了图片、v2 |
 | `loop/output-limit.test.ts` | 输出触顶（OPT-261125-2）：前面完整的照常走管线、最后一个紧挨调用落"触顶没执行"（先于 Socket、与调用同批）且模型下一轮看得见；只有一个且要审批时不问人不暂停；fetch 版（原文字符串）与 pi 版（补全的半个对象）两种形状；非 length 回归；length 无调用；批中途被中止时触顶的照样收尾、续跑只补跑中间那个 |
@@ -230,7 +231,7 @@
 ### 六、fork（`loop/fork.ts` + `store/in-memory.ts`）
 
 1. `forkSession(log, { fromSessionId, atSeq, toSessionId? })` 缺省用 `uuidv7()` 生成目标会话 id。
-2. `EventLog.fork` 复制 `[1, atSeq]`，**保留原 id 与 seq，只换 sessionId**，以维持 `parentId` / `pinsKept` / 清单里的 seq 引用；目标会话必须为空，`atSeq` 越界报 `out_of_range`。
+2. `EventLog.fork` 复制 `[1, atSeq]`，**保留原 id 与 seq，只换 sessionId**，以维持 `parentId` / `pinsKept` / 清单里的 seq 引用；会话标识（`rootEventId`）也靠它让分支与主会话共用厂商缓存，改成重新生成 id 会静默丢掉分支的缓存；目标会话必须为空，`atSeq` 越界报 `out_of_range`。
 3. 若切点落在 `tool_call` 与 `tool_result` 之间，新会话首轮会把那次调用当作 pending 重新执行 —— 有副作用的工具请切在轮边界。
 4. `forkPointOf` 给"发起这次调用的那一轮之前"的切点（brain `fork` 用）：前提是一轮模型输出在日志里连续——runLoop 逐块 append、重试只在零输出时发生、afterModel 与工具阶段事件都在输出之后；TanStack 适配器路径不保证（brain fork 在该路径运行期拒绝）。
 

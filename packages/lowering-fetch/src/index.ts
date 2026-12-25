@@ -67,6 +67,7 @@ export {
   type FetchApi,
   type FetchModel,
   findBuiltin,
+  isZhipuOfficialBase,
   type MidSystemCacheBreakpoint,
   type ResponsesDialect,
   resolveModel,

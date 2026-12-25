@@ -107,6 +107,11 @@ export interface ToRequestInput {
   tools?: readonly ToolSpec[]
   model: ModelRef
   systemPrompt?: string
+  /**
+   * 会话日志第一条事件的 id。fork 复制事件时保留 id，所以主会话与它的 fork 分支相同，新会话不同——
+   * 正好等于"谁和谁共用前缀"。需要会话标识才稳定命中缓存的上游用它；模型看不到。可选：独立调用 toRequest 时可以不给
+   */
+  rootEventId?: string
 }
 
 /** 流式增量，只给 UI 实时显示用；日志里只存 *_end 后的完整事件 */

@@ -1070,6 +1070,8 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
           tools: tools.map((t) => deferredToolSpecOf(t, deferredTools.has(t.name))),
           model,
           ...(systemPrompt !== undefined ? { systemPrompt } : {}),
+          // 取完整日志的第一条，不取视图的：整理、裁剪与 Socket 换视图都会改掉视图第一条
+          ...(timeline[0] !== undefined ? { rootEventId: timeline[0].id } : {}),
         })
         cfg.onLandings?.(lossesOf(request), request)
         const streamCtx: LoweringStreamContext = {

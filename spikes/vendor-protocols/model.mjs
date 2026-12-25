@@ -7,7 +7,6 @@
  * 仍遇 429 就等一会再发。撞限额时"没做错事"的格会假通过，跑完必须看 leaks.mjs 的非 200 数。
  * 设了 VENDOR_TRACE=<file.jsonl> 时逐次留底（状态、结束原因、正文、调用名、用量），给 leaks.mjs 统计。
  */
-import { createHash } from "node:crypto"
 import { appendFileSync, mkdirSync, rmdirSync } from "node:fs"
 import { anthropicMessages, chatCompletions } from "../../packages/lowering-fetch/dist/index.js"
 import { maybe } from "../../scripts/local-env.mjs"
@@ -124,25 +123,6 @@ export function hy4(extra = {}) {
   })
 }
 
-/**
- * 智谱要带固定的会话标识，同一会话才稳定命中缓存（不带约三成，带了 36/36，2026-12-25）。真宿主该用 sessionId；
- * 这里拿不到，取"系统提示 + 第一条用户消息"的摘要代替。Chat 线放 prompt_cache_key，Anthropic 线放请求头
- */
-const sticky = (next) => (input, init) => {
-  const body = JSON.parse(init.body)
-  const first = body.messages.find((m) => m.role === "user")
-  const key = createHash("sha256")
-    .update(JSON.stringify([body.system ?? body.messages[0], first]))
-    .digest("hex")
-    .slice(0, 32)
-  if (String(input).endsWith("/messages")) {
-    const headers = new Headers(init.headers)
-    headers.set("X-Session-Id", key)
-    return next(input, { ...init, headers })
-  }
-  return next(input, { ...init, body: JSON.stringify({ ...body, prompt_cache_key: key }) })
-}
-
 const GLM = {
   provider: "zhipu",
   contextWindow: 1_000_000,
@@ -160,7 +140,7 @@ export function glm(extra = {}) {
     baseUrl: `${glmBase()}/paas/v4`,
     apiKey: glmKey(),
     chat: { reasoningContent: true },
-    fetch: sticky(limitedFetch(byInFlight)),
+    fetch: limitedFetch(byInFlight),
     ...extra,
   })
 }
@@ -172,7 +152,7 @@ export function glmAnthropic(extra = {}) {
     apiKey: glmKey(),
     midConversationSystem: true,
     anthropic: { deferredTools: true },
-    fetch: sticky(limitedFetch(byInFlight)),
+    fetch: limitedFetch(byInFlight),
     ...extra,
   })
 }

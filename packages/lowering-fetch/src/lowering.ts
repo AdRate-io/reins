@@ -6,6 +6,7 @@
  */
 import {
   type CoreEventDraft,
+  digestText,
   type LoweredRequest,
   type Lowering,
   type LoweringCapabilities,
@@ -22,7 +23,13 @@ import { consumeChatStream } from "./chat/from-stream.js"
 import { encodeChatRequest } from "./chat/to-request.js"
 import { DEFAULT_TIMEOUT_MS, HttpError, postJson, requestSignals, touchChunks, touchEach } from "./http.js"
 import { eventsToIr } from "./ir.js"
-import { endpointOf, type FetchApi, type FetchModel, resolveModel } from "./models.js"
+import {
+  endpointOf,
+  type FetchApi,
+  type FetchModel,
+  resolveModel,
+  sessionAffinityHeaderOf,
+} from "./models.js"
 import { rejectedMediaIn } from "./rejection.js"
 import { consumeResponsesStream } from "./responses/from-stream.js"
 import { encodeResponsesRequest } from "./responses/to-request.js"
@@ -30,6 +37,9 @@ import { parseSse } from "./sse.js"
 
 /** Anthropic Messages 的协议版本头，当前唯一稳定值 */
 export const ANTHROPIC_VERSION = "2023-06-01"
+
+/** 会话标识头名的合规形状：不合规的名字到 fetch 才抛，且报错认不出是哪个选项 */
+const HEADER_NAME_RE = /^[A-Za-z0-9-]+$/
 
 export interface FetchLoweringOptions {
   /** 按 provider 取 key；返回 undefined 视为未配置。本包不读环境变量，由宿主决定来源 */
@@ -67,6 +77,8 @@ export interface FetchLoweredPayload {
   body: Record<string, unknown>
   /** 前文指纹（只有会核对前文的 Claude 有）：不发给厂商，stream 时记进这轮思考，供以后判断还能不能回放 */
   historyDigest?: string
+  /** 会话标识（`rootEventId` 的散列；只有要带的模型有）：不在 body 里，stream 时放进 `sessionAffinityHeader` 指定的头 */
+  sessionKey?: string
 }
 
 /** 坏图拒收时把被点名的媒体填上（抛错与流内错误两种出口共用）；定位不到不写字段，core 按"新来的"移 */
@@ -86,6 +98,14 @@ export class FetchLowering implements Lowering<FetchLoweredPayload> {
 
   constructor(private readonly opts: FetchLoweringOptions) {
     this.extraModels = opts.models ?? []
+    for (const { provider, id, sessionAffinityHeader: header } of this.extraModels) {
+      if (header === undefined || header === false) continue
+      if (typeof header !== "string" || !HEADER_NAME_RE.test(header)) {
+        throw new RangeError(
+          `sessionAffinityHeader must be false or a header name matching ${HEADER_NAME_RE.source}, got ${JSON.stringify(header)} (model ${provider}/${id})`,
+        )
+      }
+    }
     this.timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS
   }
 
@@ -112,19 +132,25 @@ export class FetchLowering implements Lowering<FetchLoweredPayload> {
       ...(input.systemPrompt !== undefined ? { systemPrompt: input.systemPrompt } : {}),
       ...(requestOptions ? { requestOptions } : {}),
     }
+    // 散列而不直接发 id：宿主可以自己指定事件 id，里面可能有中文（放进请求头 fetch 会抛错）或业务信息
+    const session =
+      input.rootEventId !== undefined && sessionAffinityHeaderOf(model) !== undefined
+        ? { sessionKey: digestText(input.rootEventId) }
+        : {}
     switch (model.api) {
       case "openai-chat": {
         const { body, landings } = encodeChatRequest(encodeInput)
-        return { model: input.model, capabilities, landings, payload: { api: model.api, body } }
+        return { model: input.model, capabilities, landings, payload: { api: model.api, body, ...session } }
       }
       case "anthropic-messages": {
         const { body, landings, historyDigest } = encodeAnthropicRequest(encodeInput)
-        const payload = { api: model.api, body, ...(historyDigest !== undefined ? { historyDigest } : {}) }
+        const digest = historyDigest !== undefined ? { historyDigest } : {}
+        const payload = { api: model.api, body, ...digest, ...session }
         return { model: input.model, capabilities, landings, payload }
       }
       case "openai-responses": {
         const { body, landings } = encodeResponsesRequest(encodeInput)
-        return { model: input.model, capabilities, landings, payload: { api: model.api, body } }
+        return { model: input.model, capabilities, landings, payload: { api: model.api, body, ...session } }
       }
       default:
         throw new LoweringError("unsupported_api", `unsupported wire protocol ${model.api}`, {
@@ -139,6 +165,15 @@ export class FetchLowering implements Lowering<FetchLoweredPayload> {
   ): AsyncGenerator<CoreEventDraft, LoweringOutcome> {
     const model = resolveModel(req.model, this.extraModels)
     const headers = this.headersFor(model)
+    const affinity = sessionAffinityHeaderOf(model)
+    // 宿主自己设了同名头就用宿主的。比较不分大小写：只差大小写的两个键会被 fetch 并成一个 "a, b"，两边的值都坏掉
+    if (
+      affinity !== undefined &&
+      req.payload.sessionKey !== undefined &&
+      !Object.keys(headers).some((k) => k.toLowerCase() === affinity.toLowerCase())
+    ) {
+      headers[affinity] = req.payload.sessionKey
+    }
     // 时限只管"到响应头"与"流里两帧之间的空档"，不限流的总时长（见 DEFAULT_TIMEOUT_MS）
     const signals = requestSignals(ctx.signal, this.timeoutMs)
     let res: Response

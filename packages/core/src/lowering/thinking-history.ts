@@ -77,8 +77,11 @@ function stableJson(value: unknown): string {
   )
 }
 
-/** 53 位同步散列（cyrb53）。只用来认"变没变"，不防伪造：Web Crypto 的 digest 是异步的，而 toRequest 是同步的 */
-function digestText(text: string): string {
+/**
+ * 53 位同步散列（cyrb53），输出 base36。只用来认"变没变"，不防伪造：Web Crypto 的 digest 是异步的，而 toRequest 是同步的。
+ * 也用于会话标识（lowering-fetch 的 `sessionKey`）
+ */
+export function digestText(text: string): string {
   let a = 0xdeadbeef
   let b = 0x41c6ce57
   for (let i = 0; i < text.length; i++) {

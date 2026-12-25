@@ -67,6 +67,7 @@ No `node:*`, no `process`, no `Buffer` — the same `dist/index.js` runs on Node
 | `baseUrl` | protocol root; `/chat/completions` (OpenAI: `…/v1`, DeepSeek: the bare host), `/messages` (Anthropic: `…/v1`) or `/responses` (OpenAI: `…/v1`) is appended |
 | `contextWindow`, `maxOutputTokens`, `reasoning`, `images`, `cost`, `midConversationSystem` | override the built-in table; unknown models start from conservative defaults (128k / 16k / no reasoning / no images); `contextWindow` is also how you cap how large a request gets (compaction requests, auto-folding and `perception()` follow it) |
 | `video`, `audio` | whether the model takes video / audio content parts (default `false` everywhere, including the built-in table). See "Video and audio" below before turning them on |
+| `sessionAffinityHeader` | name of a request header that carries a stable conversation key, for providers that only hit their prompt cache reliably when requests of one conversation are tied together. Default: `"X-Session-Id"` at Zhipu's own endpoint (`https://open.bigmodel.cn…`, measured 2026-12-25 on all three protocols), off everywhere else; `false` turns it off. See "Zhipu GLM" below |
 | `chat.reasoningContent` | DeepSeek dialect: replay `reasoning_content` (on by default in `deepseek()`, see below) |
 | `chat.liftToolImages` | when the model takes images, move images in tool results into a `user` message right after the batch of `tool` messages (default `true`); set `false` for an upstream that rejects that shape and images become a placeholder again |
 | `anthropic.betas` | values for the `anthropic-beta` header; sent only when set (mid-conversation system needs none) |
@@ -132,6 +133,21 @@ Declared in `LOSS_MATRIX["openai-responses"]`, cell for cell comparable with `@r
 - Tool results are `function_call_output` items matched by `call_id`: a string when text-only, an array of `input_text` / `input_image` blocks when the result has images and the model accepts them (all text first, so text that followed an image — such as the closing tag of a trust frame — moves ahead of it, `lossy`); `isError` has no flag on this protocol and is expressed as a `[tool error]` prefix (`lossy`).
 - Usage: `input_tokens` includes cached and cache-write tokens, so `input` is `input_tokens − cached_tokens − cache_write_tokens`, with the two mapped to `cacheRead` / `cacheWrite`. `status: "incomplete"` with `max_output_tokens` is `length`; with `content_filter` a non-retryable `error`; `response.failed` and `error` frames are errors carrying the provider's code and message. Automatic prefix caching is best-effort on OpenAI's side; pass `prompt_cache_key` in `requestOptions` to improve hit rates.
 - Built-in table: the gpt-5 family (5.5 / 5.4 / 5.4-mini / 5.2 / 5.1 / 5 / 5-mini / 5-nano), o3 / o4-mini and gpt-4.1 / 4.1-mini / 4o-mini on Responses; the same OpenAI ids also exist as Chat Completions entries, which `openaiChat()` picks by protocol. A bare `{ provider: "openai", id }` on a `FetchLowering` you construct yourself resolves to Responses.
+
+## Zhipu GLM
+
+There is no factory for it; use the generic one for the protocol you want and declare what the model can do:
+
+| protocol | factory | `baseUrl` |
+| --- | --- | --- |
+| Chat Completions | `chatCompletions` (with `chat: { reasoningContent: true }`) | `https://open.bigmodel.cn/api/paas/v4` |
+| Anthropic Messages | `anthropicMessages` | `https://open.bigmodel.cn/api/anthropic/v1` |
+| Responses | `openaiResponses` | `https://open.bigmodel.cn/api/v1` |
+
+Its prompt cache hits only now and then unless every request of a conversation carries the same key, so at this address the layer sends `X-Session-Id` by itself. The key is a hash of the id of the first event in the session log: it stays the same across runs and after compaction, a forked session shares it with its parent (they share the prefix), and a new session gets its own. The request body is not touched. It needs a `@reinsjs/core` that passes `rootEventId` to `toRequest` — upgrade both packages together.
+
+- The international endpoint (`https://api.z.ai/api`) has not been measured; set `sessionAffinityHeader: "X-Session-Id"` yourself to try it there.
+- A header of the same name in `headers` wins, whatever its case. If you add one in a custom `fetch` instead, use `Headers.set`, not object spread: two keys that differ only in case are merged into one broken `"a, b"` value.
 
 ## Video and audio
 

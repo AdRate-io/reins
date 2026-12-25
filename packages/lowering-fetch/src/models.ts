@@ -50,6 +50,11 @@ export interface FetchModel {
    * "none" 表示凭证在 headers 里（如 Cloudflare AI Gateway 的 cf-aig-authorization），不再向 apiKey 回调要 key。
    */
   auth?: "bearer" | "x-api-key" | "none"
+  /**
+   * 用哪个请求头带会话标识。有的厂商靠它把同一会话的请求送到存着缓存的地方，不带就时中时不中。
+   * 缺省：智谱国内官方地址用 "X-Session-Id"（2026-12-25 三条线实测），其余不带。false 关掉
+   */
+  sessionAffinityHeader?: string | false
   /** Chat Completions 方言，只收已验证的扩展（Boss 定：严格按 OpenAI 规范，方言等真有人用再加） */
   chat?: ChatDialect
   /** Anthropic Messages 线的请求整形选项（beta 头、缓存断点处置） */
@@ -120,6 +125,19 @@ export interface AnthropicDialect {
    * `nativeDeferredByDefault`）。关着时 deferLoading 的工具不发、引用段展开成文本
    */
   deferredTools?: boolean
+}
+
+const ZHIPU_OFFICIAL_BASE = /^https:\/\/open\.bigmodel\.cn(\/|$)/
+
+/** 智谱国内官方地址的判据，按地址认、不按 provider 名（与 core `isDeepSeekOfficialBase` 同一取向）；国际站 api.z.ai 没测过，不算 */
+export function isZhipuOfficialBase(baseUrl: string): boolean {
+  return ZHIPU_OFFICIAL_BASE.test(baseUrl)
+}
+
+/** 这个模型用哪个头带会话标识；undefined = 不带 */
+export function sessionAffinityHeaderOf(model: FetchModel): string | undefined {
+  const header = model.sessionAffinityHeader ?? (isZhipuOfficialBase(model.baseUrl) ? "X-Session-Id" : false)
+  return header === false ? undefined : header
 }
 
 const DEEPSEEK_BASE = "https://api.deepseek.com"
