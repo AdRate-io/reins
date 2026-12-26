@@ -308,10 +308,10 @@ pnpm changeset    # 改公开行为就加一条；发布前 pnpm changeset versi
 - **分支被用户停下的通知必须写明"不是故障、是用户选择停的、意图可能变了"**，删前两句先问用户掉到五到八成，删意图那句 DeepSeek 掉到三分之二；框架不拦 `branch_send`，靠的就是这些感知。
 - **`branch_stop` 是否停稳只由 branches 判**，宿主的 `stop` 立即返回句柄；等不到停稳时 settled 之后调 `afterLate` 只落盘补投。
 - **分支的模型别名只从任务事件 `meta` 取、不看当前 `models` 名册**；宿主停止、路由、恢复都按（类, 模型）取 agent。
-- **pins 常驻快照只在段起点取**（踩坑 57）；`memory({ index })` 由 memory 内部的 pins 写，宿主别再声明同名快照。
+- **pins 常驻快照只在段起点取**（踩坑 57），记忆索引占用同名，宿主别再声明；笔记编号只问 `pinIdOf`，撤掉记在回执的 `supersedes`。
 - **`memories` 段归记忆工具独占**，skills 根带它即构造期拒绝——否则模型能写出 system 信任的技能。
 - **memory 写命令 `replayable: false`，写与删经 `writeIf`**；覆盖、按行号插入、删除前先比对模型看到的是哪一版（`seenMemoryOf`），不符就不动、附上现在的内容。
-- **记忆规则讲处境、不下指令，经真模型对照**，改字要重跑。
+- **记忆与钉住的规则讲处境，经真模型对照**，改字要重跑。
 - **`fetch_blob` 按本会话引用授权**；pin 字数两成容差；`skill_read` 40k 字符上限（踩坑 22 / 23）。
 - **sessions 的回调按发起会话推出主人再判，`principal` 只作参考**；`session_search` 正文由库读出并复核 `canRead`。
 - **AdRate `skills install` 落盘的 SKILL.md 是存根**，接技能目录前先看正文（踩坑 21）。

@@ -95,7 +95,7 @@ The suffix is derived from the event id, so content cannot close its own frame; 
 
 A `system_note` goes out with the `system` / `developer` role only when the upstream accepts mid-conversation system, the note is not a `directive`, and the note's `trust` is `system`. Any other note — a pin the model wrote, a handoff summary, a memory index (untrusted by default) — goes out as user text `<system_note kind="…">` around its framed body, recorded `lossy(user-role)`.
 
-In either role the note's body is wrapped in the same `<system_note kind="…">` tag, so the model can tell what kind of note it is (`perception` for a context reading, `pin` for a pinned note, `request` for something the harness asks the model to do, `host` for anything else from you) — the role only says how the note travels. Notes logged before 2026-12 may carry `kind: "budget"` for the compaction request; they are sent as logged.
+In either role the note's body is wrapped in the same `<system_note kind="…">` tag, so the model can tell what kind of note it is (`perception` for a context reading, `pin` for a pinned note, `request` for something the harness asks the model to do, `host` for anything else from you) — the role only says how the note travels. A note the model pinned itself also shows its id, `<system_note kind="pin" id="1">`, with or without trust frames; the model uses it to replace or remove the note. Notes logged before 2026-12 may carry `kind: "budget"` for the compaction request; they are sent as logged.
 
 ## How events land on Chat Completions
 
