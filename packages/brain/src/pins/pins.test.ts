@@ -7,6 +7,7 @@ import {
   defineTool,
   type Event,
   type EventDraft,
+  forkSession,
   InMemoryEventLog,
   type LoopConfig,
   type RunResult,
@@ -19,8 +20,8 @@ import {
 import { callTool, ScriptedLowering, say } from "@reinsjs/core/testing"
 import { describe, expect, it } from "vitest"
 import { compact } from "../compact/index.js"
-import { findModelPin, lastHostPin, parsePinArgs, pinMetaOf, pins } from "./pins.js"
-import { PIN_RULES } from "./rules.js"
+import { lastHostPin, parsePinArgs, pinInputSchema, pinMetaOf, pins } from "./pins.js"
+import { PIN_RULES, PIN_TOOL_DESCRIPTION } from "./rules.js"
 
 const registry = createCoreRegistry()
 const MODEL = { provider: "scripted", id: "scripted" }
@@ -207,9 +208,10 @@ describe("pins × runLoop：模型的 pin 工具", () => {
     expect(note.payload).toEqual({
       kind: "pin",
       text: "Keep the old tables.",
+      pinId: 1,
       meta: { pin: { source: "model" } },
     })
-    expect(textOf(resultOf(logged, "p1"))).toMatch(/^Pinned\./)
+    expect(textOf(resultOf(logged, "p1"))).toBe("Pinned, id 1.")
     expect(types(lowering.requests[1]?.events ?? [])).toEqual([
       "user_message",
       "system_note",
@@ -219,70 +221,173 @@ describe("pins × runLoop：模型的 pin 工具", () => {
     ])
   })
 
-  it("replaces：替换自己钉的（新 note 取代旧 id）；同文再钉不重复；找不到 / 指向宿主 pin 是错误", async () => {
+  it("replaces：换掉自己钉的（新笔记取代旧的、拿新编号）；同文再钉不重复；没有这个编号是错误", async () => {
     const log = new InMemoryEventLog()
     const lowering = new ScriptedLowering([
       { drafts: [doPin("p1", { text: "Keep the old tables." })] },
       { drafts: [doPin("p2", { text: "Keep the old tables." })] },
-      {
-        drafts: [
-          doPin("p3", { text: "Keep the old tables until 2026-10.", replaces: "Keep the old tables." }),
-        ],
-      },
-      { drafts: [doPin("p4", { text: "x", replaces: "nothing like this" })] },
-      { drafts: [doPin("p5", { text: "x", replaces: "Never touch the production database." })] },
+      { drafts: [doPin("p3", { text: "Keep the old tables until 2026-10.", replaces: 1 })] },
+      { drafts: [doPin("p4", { text: "x", replaces: 12 })] },
+      { drafts: [doPin("p5", { text: "Keep the old tables until 2026-10.", replaces: 2 })] },
       { drafts: [say("好")] },
     ])
     await drain(runLoop(config(lowering, log)))
     const logged = await all(log)
     const notes = notesOf(logged)
-    expect(notes.map((n) => n.payload.text)).toEqual([
-      "Never touch the production database.",
-      "Keep the old tables.",
-      "Keep the old tables until 2026-10.",
+    expect(notes.map((n) => [n.payload.text, n.payload.pinId])).toEqual([
+      ["Never touch the production database.", undefined],
+      ["Keep the old tables.", 1],
+      ["Keep the old tables until 2026-10.", 2],
     ])
     expect(notes[2]?.payload.supersedes).toEqual([notes[1]?.id])
-    expect(textOf(resultOf(logged, "p2"))).toBe("Already pinned; nothing changed.")
-    expect(textOf(resultOf(logged, "p3"))).toMatch(/replacing the earlier note/)
-    const r4 = resultOf(logged, "p4")
-    expect(r4.payload.isError).toBe(true)
-    expect(textOf(r4)).toMatch(/No note pinned by you/)
-    const r5 = resultOf(logged, "p5")
-    expect(r5.payload.isError).toBe(true)
-    expect(textOf(r5)).toMatch(/pinned by the host/)
+    const said = ["p1", "p2", "p3", "p4", "p5"].map((id) => {
+      const r = resultOf(logged, id)
+      return [textOf(r), r.payload.isError]
+    })
+    expect(said).toEqual([
+      ["Pinned, id 1.", false],
+      ["Already pinned, id 1. Nothing changed.", false],
+      ["Replaced. The new note has id 2; id 1 is no longer valid.", false],
+      ["Nothing changed: none of the notes you pinned has id 12.", true],
+      ["Already pinned, id 2. Nothing changed.", false],
+    ])
   })
 
-  it("判重与 replaces 只认现行的 pin：已被取代的旧 pin 虽仍在视图里，再钉回它要真的钉、replaces 它要报错", async () => {
+  it("钉 → 换 → 撤 → 再钉同文：编号 1、2、3，用过的不复用；失效的编号再换再撤都报已失效，不写任何东西", async () => {
     const log = new InMemoryEventLog()
     const lowering = new ScriptedLowering([
       { drafts: [doPin("p1", { text: "X" })] },
-      { drafts: [doPin("p2", { text: "Y", replaces: "X" })] },
-      // 改回 X：X 已被 Y 取代、下次整理不会幸存，不能回"已钉住"
-      { drafts: [doPin("p3", { text: "X" })] },
+      { drafts: [doPin("p2", { text: "Y", replaces: 1 })] },
+      { drafts: [doPin("p3", { remove: 2 })] },
+      // 撤掉的那条仍在眼前、但已失效，不能回"已经钉着"
+      { drafts: [doPin("p4", { text: "Y" })] },
+      { drafts: [doPin("p5", { text: "Z", replaces: 1 })] },
+      { drafts: [doPin("p6", { remove: 2 })] },
+      { drafts: [doPin("p7", { remove: 9 })] },
+      { drafts: [say("好")] },
+    ])
+    await drain(runLoop(config(lowering, log, { sockets: [pins()] })))
+    const logged = await all(log)
+    const notes = notesOf(logged)
+    expect(notes.map((n) => [n.payload.text, n.payload.pinId])).toEqual([
+      ["X", 1],
+      ["Y", 2],
+      ["Y", 3],
+    ])
+    expect(textOf(resultOf(logged, "p3"))).toBe("Removed. Id 2 is no longer valid.")
+    expect(resultOf(logged, "p3").payload.isError).toBe(false)
+    // 撤掉没有新笔记可写，记录在回执上，与回执是同一条事件
+    expect(resultOf(logged, "p3").payload.supersedes).toEqual([notes[1]?.id])
+    expect(textOf(resultOf(logged, "p4"))).toBe("Pinned, id 3.")
+    expect(notes[2]?.payload.supersedes).toBeUndefined()
+    for (const [id, text] of [
+      ["p5", "Nothing changed: id 1 is no longer valid."],
+      ["p6", "Nothing changed: id 2 is no longer valid."],
+      ["p7", "Nothing changed: none of the notes you pinned has id 9."],
+    ] as const) {
+      expect(textOf(resultOf(logged, id))).toBe(text)
+      expect(resultOf(logged, id).payload.isError).toBe(true)
+      expect(resultOf(logged, id).payload.supersedes).toBeUndefined()
+    }
+    expect([...supersededIds(logged)].sort()).toEqual([notes[0]?.id, notes[1]?.id].sort())
+  })
+
+  it("宿主钉的没有编号：拿它在日志里的 seq 去换或撤，都是没有这个编号", async () => {
+    const log = new InMemoryEventLog()
+    // tools_bound(1) user(2) host-pin(3)
+    const lowering = new ScriptedLowering([
+      { drafts: [doPin("p1", { text: "x", replaces: 3 }), doPin("p2", { remove: 3 })] },
       { drafts: [say("好")] },
     ])
     await drain(runLoop(config(lowering, log)))
-    let logged = await all(log)
-    let notes = notesOf(logged).filter((n) => n.actor === "model")
-    expect(notes.map((n) => n.payload.text)).toEqual(["X", "Y", "X"])
-    expect(textOf(resultOf(logged, "p3"))).toMatch(/^Pinned\./)
-    expect([...supersededIds(logged)].sort()).toEqual([notes[0]?.id])
+    const logged = await all(log)
+    expect(notesOf(logged).map((n) => [n.seq, n.actor])).toEqual([[3, "system"]])
+    for (const id of ["p1", "p2"])
+      expect(textOf(resultOf(logged, id))).toBe("Nothing changed: none of the notes you pinned has id 3.")
+  })
 
-    // 对已被取代的旧 pin 再 replaces：指错了对象，报错并指明它已被取代，而不是让 Y 与 Z 同时幸存
-    const log2 = new InMemoryEventLog()
-    const lowering2 = new ScriptedLowering([
-      { drafts: [doPin("p1", { text: "X" })] },
-      { drafts: [doPin("p2", { text: "Y", replaces: "X" })] },
-      { drafts: [doPin("p3", { text: "Z", replaces: "X" })] },
+  it("旧日志：没有编号的旧笔记以 seq 为编号，能换能撤，新号比它大", async () => {
+    const log = new InMemoryEventLog()
+    const old = (seq: number, text: string) =>
+      createCoreEvent(registry, {
+        type: "core.system_note",
+        actor: "model",
+        sessionId: SESSION,
+        seq,
+        at: seq,
+        id: `old${seq}`,
+        payload: { kind: "pin", text, meta: { pin: { source: "model" } } },
+        provenance: { source: "pins" },
+      })
+    await log.append([old(1, "old a"), old(2, "old b")])
+    const lowering = new ScriptedLowering([
+      { drafts: [doPin("p1", { text: "new a", replaces: 1 })] },
+      { drafts: [doPin("p2", { remove: 2 })] },
       { drafts: [say("好")] },
     ])
-    await drain(runLoop(config(lowering2, log2)))
-    logged = await all(log2)
-    notes = notesOf(logged).filter((n) => n.actor === "model")
-    expect(notes.map((n) => n.payload.text)).toEqual(["X", "Y"])
-    const r3 = resultOf(logged, "p3")
-    expect(r3.payload.isError).toBe(true)
-    expect(textOf(r3)).toMatch(/already been replaced/)
+    await drain(runLoop(config(lowering, log, { sockets: [pins()] })))
+    const logged = await all(log)
+    expect(textOf(resultOf(logged, "p1"))).toBe("Replaced. The new note has id 3; id 1 is no longer valid.")
+    expect(textOf(resultOf(logged, "p2"))).toBe("Removed. Id 2 is no longer valid.")
+    expect([...supersededIds(logged)].sort()).toEqual(["old1", "old2"])
+  })
+
+  it("fork：分支里编号不变，两边各自往下数、各自撤换互不影响", async () => {
+    const log = new InMemoryEventLog()
+    const sockets = [pins()]
+    const seed = new ScriptedLowering([{ drafts: [doPin("p1", { text: "A" })] }, { drafts: [say("好")] }])
+    await drain(runLoop(config(seed, log, { sockets })))
+    const atSeq = (await all(log)).at(-1)?.seq ?? 0
+    const { toSessionId } = await forkSession(log, { fromSessionId: SESSION, atSeq })
+    const run = async (sessionId: string, args: Record<string, unknown>[]) => {
+      const lowering = new ScriptedLowering([
+        { drafts: args.map((a, i) => doPin(`${sessionId}-${i}`, a)) },
+        { drafts: [say("好")] },
+      ])
+      await drain(runLoop(config(lowering, log, { sessionId, sockets, input: "继续" })))
+      const events: CoreEvent[] = []
+      for await (const e of log.read(sessionId)) events.push(e as CoreEvent)
+      return args.map((_, i) => textOf(resultOf(events, `${sessionId}-${i}`)))
+    }
+    expect(await run(toSessionId, [{ remove: 1 }, { text: "branch" }])).toEqual([
+      "Removed. Id 1 is no longer valid.",
+      "Pinned, id 2.",
+    ])
+    expect(await run(SESSION, [{ text: "main", replaces: 1 }])).toEqual([
+      "Replaced. The new note has id 2; id 1 is no longer valid.",
+    ])
+  })
+
+  it("入参写错：落 isError、不写笔记；抄原文的旧式 replaces 也在这里挡下", async () => {
+    const log = new InMemoryEventLog()
+    const lowering = new ScriptedLowering([
+      { drafts: [doPin("p0", { text: "Keep the old tables." })] },
+      {
+        drafts: [
+          doPin("p1", { text: "x", replaces: "Keep the old tables." }),
+          doPin("p2", { remove: "Keep the old tables." }),
+          doPin("p3", { remove: 1, text: "x" }),
+          doPin("p4", { remove: 1, replaces: 1 }),
+          doPin("p5", { replaces: 1 }),
+          doPin("p6", {}),
+        ],
+      },
+      { drafts: [say("好")] },
+    ])
+    await drain(runLoop(config(lowering, log, { sockets: [pins()] })))
+    const logged = await all(log)
+    expect(notesOf(logged)).toHaveLength(1)
+    expect(supersededIds(logged).size).toBe(0)
+    const says = (id: string) => {
+      expect(resultOf(logged, id).payload.isError).toBe(true)
+      return textOf(resultOf(logged, id))
+    }
+    expect(says("p1")).toContain("`replaces` must be the id of a note you pinned, a number.")
+    expect(says("p2")).toContain("`remove` must be the id of a note you pinned, a number.")
+    expect(says("p3")).toContain("Give `remove` alone.")
+    expect(says("p4")).toContain("Give `remove` alone.")
+    expect(says("p5")).toContain("Give `text`, or `remove` alone.")
+    expect(says("p6")).toContain("Give `text`, or `remove` alone.")
   })
 
   it("入参校验：空文字、超长文字以 isError 告知模型，不 emit 任何 pin", async () => {
@@ -298,30 +403,36 @@ describe("pins × runLoop：模型的 pin 工具", () => {
     const logged = await all(log)
     expect(notesOf(logged).map((n) => pinMetaOf(n)?.source)).toEqual(["host", "model"])
     expect(resultOf(logged, "p1").payload.isError).toBe(true)
-    expect(textOf(resultOf(logged, "p2"))).toMatch(/is 601 characters; pins are limited to 500/)
+    // 逐字：不带循环给校验错误加的 "Invalid arguments:" 前缀
+    expect(textOf(resultOf(logged, "p2"))).toBe(
+      "Not pinned: the text is 601 characters and the limit is 500. An agreement usually fits in a sentence or two; long content does not suit a pin.",
+    )
+    expect(resultOf(logged, "p2").payload.isError).toBe(true)
     expect(resultOf(logged, "p3").payload.isError).toBe(false)
     expect(() => pins({ overshootTolerance: 1 })).toThrow(RangeError)
-    // 上限在下笔前就看得到（E3c）：工具说明与 schema.maxLength 都带着，随 maxTextLength 变
+    // 上限在下笔前就看得到（E3c）：text 参数的说明与 maxLength 都带着，随 maxTextLength 变
     const spec = lowering.requests[0]?.tools?.find((t) => t.name === "pin")
-    expect(spec?.description).toContain("at most 500 characters")
-    expect(spec?.inputSchema).toMatchObject({ properties: { text: { maxLength: 500 } } })
+    expect(spec?.inputSchema).toEqual(pinInputSchema(500))
     const l2 = new ScriptedLowering([{ drafts: [say("好")] }])
     await drain(runLoop(config(l2, new InMemoryEventLog(), { sockets: [pins({ maxTextLength: 200 })] })))
     const spec2 = l2.requests[0]?.tools?.find((t) => t.name === "pin")
-    expect(spec2?.description).toContain("at most 200 characters")
-    expect(spec2?.inputSchema).toMatchObject({ properties: { text: { maxLength: 200 } } })
+    expect(spec2?.inputSchema).toMatchObject({
+      properties: {
+        text: { maxLength: 200, description: expect.stringContaining("at most 200 characters") },
+      },
+    })
   })
 })
 
 describe("pins：同批写下的 pin 对后续调用可见（BUG-261212-6）", () => {
-  it("同批两次替换 v1（→ v2、→ v3）：第二次报已被取代、不写；整理后只剩 v2", async () => {
+  it("同批两次替换 v1（→ v2、→ v3）：第二次报已失效、不写；整理后只剩 v2", async () => {
     const log = new InMemoryEventLog()
     const lowering = new ScriptedLowering([
       { drafts: [doPin("p1", { text: "limit v1" })] },
       {
         drafts: [
-          doPin("p2", { text: "limit v2", replaces: "limit v1" }),
-          doPin("p3", { text: "limit v3", replaces: "limit v1" }),
+          doPin("p2", { text: "limit v2", replaces: 1 }),
+          doPin("p3", { text: "limit v3", replaces: 1 }),
         ],
       },
       { drafts: [callTool("k1", "compact", { summary: "Working on limits.", keep: [] })] },
@@ -332,7 +443,7 @@ describe("pins：同批写下的 pin 对后续调用可见（BUG-261212-6）", (
     const logged = await all(log)
     const r3 = resultOf(logged, "p3")
     expect(r3.payload.isError).toBe(true)
-    expect(textOf(r3)).toMatch(/already been replaced/)
+    expect(textOf(r3)).toBe("Nothing changed: id 1 is no longer valid.")
     const modelNotes = notesOf(logged).filter((n) => n.actor === "model")
     expect(modelNotes.map((n) => n.payload.text)).toEqual(["limit v1", "limit v2"])
     const c = logged.find((e): e is Compaction => e.type === "core.compaction") as Compaction
@@ -351,21 +462,45 @@ describe("pins：同批写下的 pin 对后续调用可见（BUG-261212-6）", (
         drafts: [
           doPin("p1", { text: "A" }),
           doPin("p2", { text: "A" }),
-          doPin("p3", { text: "B", replaces: "A" }),
-          doPin("p4", { text: "C", replaces: "B" }),
+          doPin("p3", { text: "B", replaces: 1 }),
+          doPin("p4", { text: "C", replaces: 2 }),
         ],
       },
       { drafts: [say("好")] },
     ])
     await drain(runLoop(config(lowering, log)))
     const logged = await all(log)
-    expect(textOf(resultOf(logged, "p2"))).toBe("Already pinned; nothing changed.")
-    expect(textOf(resultOf(logged, "p3"))).toMatch(/replacing the earlier note/)
-    expect(textOf(resultOf(logged, "p4"))).toMatch(/replacing the earlier note/)
+    expect(textOf(resultOf(logged, "p2"))).toBe("Already pinned, id 1. Nothing changed.")
+    expect(textOf(resultOf(logged, "p3"))).toBe("Replaced. The new note has id 2; id 1 is no longer valid.")
+    expect(textOf(resultOf(logged, "p4"))).toBe("Replaced. The new note has id 3; id 2 is no longer valid.")
     const modelNotes = notesOf(logged).filter((n) => n.actor === "model")
     expect(modelNotes.map((n) => n.payload.text)).toEqual(["A", "B", "C"])
     expect(modelNotes[1]?.payload.supersedes).toEqual([modelNotes[0]?.id])
     expect(modelNotes[2]?.payload.supersedes).toEqual([modelNotes[1]?.id])
+  })
+
+  it("同批钉两条编号不同；先撤再换同一条报已失效；先撤再整理，pinsKept 不含它、下一轮也看不到", async () => {
+    const log = new InMemoryEventLog()
+    const lowering = new ScriptedLowering([
+      { drafts: [doPin("p1", { text: "A" }), doPin("p2", { text: "B" })] },
+      {
+        drafts: [
+          doPin("p3", { remove: 1 }),
+          doPin("p4", { text: "A2", replaces: 1 }),
+          callTool("k1", "compact", { summary: "S", keep: [] }),
+        ],
+      },
+      { drafts: [say("好")] },
+    ])
+    await drain(runLoop(config(lowering, log, { sockets: [pins(), compact()] })))
+    const logged = await all(log)
+    const [a, b, ...rest] = notesOf(logged)
+    expect([a?.payload.pinId, b?.payload.pinId, rest.length]).toEqual([1, 2, 0])
+    expect(textOf(resultOf(logged, "p4"))).toBe("Nothing changed: id 1 is no longer valid.")
+    const c = logged.find((e): e is Compaction => e.type === "core.compaction") as Compaction
+    expect(c.payload.pinsKept).toContain(b?.id)
+    expect(c.payload.pinsKept).not.toContain(a?.id)
+    expect(notesOf(lowering.requests[2]?.events ?? []).map((n) => n.payload.text)).toEqual(["B"])
   })
 })
 
@@ -375,9 +510,7 @@ describe("pins × compact：幸存契约端到端", () => {
     const lowering = new ScriptedLowering([
       { drafts: [doPin("p1", { text: "Keep the old tables." })] },
       {
-        drafts: [
-          doPin("p2", { text: "Keep the old tables until 2026-10.", replaces: "Keep the old tables." }),
-        ],
+        drafts: [doPin("p2", { text: "Keep the old tables until 2026-10.", replaces: 1 })],
       },
       { drafts: [callTool("c1", "add", { a: 1, b: 2 })] },
       { drafts: [callTool("k1", "compact", { summary: "Migrating to pg; computed 1+2=3.", keep: [] })] },
@@ -408,6 +541,31 @@ describe("pins × compact：幸存契约端到端", () => {
     ])
     // 整理后宿主 pin 仍可见且同文，pins 模块不重复注入
     expect(notes).toHaveLength(3)
+  })
+
+  it("撤掉的笔记：整理前仍看得到，整理后不在；已折过一次、靠幸存留着的，撤掉后下一次请求就不在", async () => {
+    const log = new InMemoryEventLog()
+    const lowering = new ScriptedLowering([
+      { drafts: [doPin("p1", { text: "A" }), doPin("p2", { text: "B" }), doPin("p3", { text: "C" })] },
+      { drafts: [doPin("r1", { remove: 1 })] },
+      { drafts: [callTool("k1", "compact", { summary: "S", keep: [] })] },
+      { drafts: [doPin("r2", { remove: 2 })] },
+      // 再整理一次：旧 pinsKept 里的 B 也不带过去
+      { drafts: [callTool("k2", "compact", { summary: "S2", keep: [] })] },
+      { drafts: [say("好")] },
+    ])
+    await drain(runLoop(config(lowering, log, { sockets: [pins(), compact()] })))
+    const logged = await all(log)
+    const seen = lowering.requests.map((r) => notesOf(r.events).map((n) => n.payload.text))
+    expect(seen).toEqual([[], ["A", "B", "C"], ["A", "B", "C"], ["B", "C"], ["C"], ["C"]])
+    const [a, b, c] = notesOf(logged)
+    const kept = logged
+      .filter((e): e is Compaction => e.type === "core.compaction")
+      .map((e) => e.payload.pinsKept)
+    expect(kept[0]).toEqual(expect.arrayContaining([b?.id, c?.id]))
+    expect(kept[0]).not.toContain(a?.id)
+    expect(kept[1]).toContain(c?.id)
+    expect(kept[1]).not.toContain(b?.id)
   })
 
   it("折叠后重注入的兜底：一条没列出 pin 的 compaction（如宿主自己追加的）把宿主 pin 折掉后，下一轮重新追加并取代旧的", async () => {
@@ -450,6 +608,33 @@ describe("pins × compact：幸存契约端到端", () => {
   })
 })
 
+describe("pins：给模型看的文字逐字锁定（真模型对照跑的就是这一版，改字要重跑 spikes/pins-guidance）", () => {
+  it("规则", () => {
+    expect(PIN_RULES).toBe(
+      [
+        "## Pinned notes",
+        'The notes you pin with the `pin` tool are this conversation\'s small blackboard: however many times the context is compacted, what is on it stays in front of you word for word, marked kind="pin".',
+        "",
+        'Each note should make sense on its own. Say the user answered "Friday then": pinning only those words would just puzzle the you that comes after a compaction, while "The quote goes to the client by Friday, set by the user" is clear whenever you see it.',
+        "",
+        "Every note you pin carries an id, and you can update or remove the note by that id. A note that no longer holds, if it is not removed in time, will mislead a later you just the same. Notes without an id were pinned by the host; they cannot be replaced or removed.",
+        "",
+        "Lists and progress do not suit a pin, unless you are willing to keep updating them.",
+      ].join("\n"),
+    )
+  })
+
+  it("工具说明与参数", () => {
+    expect(PIN_TOOL_DESCRIPTION).toBe(
+      "Pin a note that stays in front of you word for word after the context is compacted. It suits information from this conversation that you need to keep in mind throughout or use again and again, such as a limit the user set, an approach you agreed on, or a particular identifier. Also use it to replace or remove a note you pinned.",
+    )
+    // 键的顺序也进请求体，按 JSON 文本比
+    expect(JSON.stringify(pinInputSchema(500))).toBe(
+      '{"type":"object","properties":{"text":{"type":"string","maxLength":500,"description":"The note: one or two sentences that make sense on their own, at most 500 characters."},"replaces":{"type":"integer","description":"Id of the note to replace. Give it together with `text`."},"remove":{"type":"integer","description":"Id of the note to remove. Give it alone."}},"additionalProperties":false}',
+    )
+  })
+})
+
 describe("pins：构造与纯函数", () => {
   it("构造期校验：名字重复、静态文字为空、既无 pin 也无工具、maxTextLength 非法", () => {
     expect(() => pins({ pins: ["a", { name: "a", text: "b" }] })).toThrow(RangeError)
@@ -468,18 +653,31 @@ describe("pins：构造与纯函数", () => {
     expect((await contributionsOf(pins({ rules: false }))).systemPrompt).toBeUndefined()
   })
 
-  it("parsePinArgs：规范化与拒绝", () => {
+  it("parsePinArgs：null 与空白当没给，编号也收纯数字的字符串；其余拒绝", () => {
     expect(parsePinArgs({ text: "  a  " })).toEqual({ text: "a" })
-    expect(parsePinArgs({ text: "a", replaces: " b " })).toEqual({ text: "a", replaces: "b" })
+    expect(parsePinArgs({ text: "a", replaces: 3 })).toEqual({ text: "a", replaces: 3 })
+    expect(parsePinArgs({ text: "a", replaces: " 3 " })).toEqual({ text: "a", replaces: 3 })
+    expect(parsePinArgs({ text: "a", replaces: null, remove: "" })).toEqual({ text: "a" })
+    expect(parsePinArgs({ remove: "2", text: " ", replaces: null })).toEqual({ remove: 2 })
     expect(() => parsePinArgs("a")).toThrow(RangeError)
-    expect(() => parsePinArgs({ text: "" })).toThrow(RangeError)
-    expect(() => parsePinArgs({ text: "abcd" }, 2)).toThrow(/limited to 2/) // 声明 2、容差两成 → 3 放行、4 拒
-    expect(parsePinArgs({ text: "abc" }, 2)).toEqual({ text: "abc" })
-    expect(() => parsePinArgs({ text: "abc" }, 2, 0)).toThrow(/limited to 2/)
-    expect(() => parsePinArgs({ text: "a", replaces: "" })).toThrow(RangeError)
+    for (const none of [{}, { text: "" }, { text: null }, { text: 5 }, { replaces: 1 }])
+      expect(() => parsePinArgs(none)).toThrow(/^Give `text`, or `remove` alone\.$/)
+    for (const both of [
+      { remove: 1, text: "a" },
+      { remove: 1, replaces: 2 },
+    ])
+      expect(() => parsePinArgs(both)).toThrow(/^Give `remove` alone\.$/)
+    for (const bad of ["the old note", "1.5", 1.5, true, [1], Number.NaN]) {
+      expect(() => parsePinArgs({ text: "a", replaces: bad })).toThrow(
+        /^`replaces` must be the id of a note you pinned, a number\.$/,
+      )
+      expect(() => parsePinArgs({ remove: bad })).toThrow(
+        /^`remove` must be the id of a note you pinned, a number\.$/,
+      )
+    }
   })
 
-  it("lastHostPin / findModelPin 从后往前找；meta 形状不对的说明不算", () => {
+  it("lastHostPin 从后往前找；meta 形状不对的说明不算", () => {
     let seq = 0
     const note = (text: string, meta?: Record<string, unknown>): Event =>
       createCoreEvent(registry, {
@@ -498,7 +696,6 @@ describe("pins：构造与纯函数", () => {
     const bare = note("c")
     expect(lastHostPin([h1, h2, m1], "s")?.id).toBe(h2.id)
     expect(lastHostPin([h1, h2, m1], "other")).toBeUndefined()
-    expect(findModelPin([m1, bad, bare], "c")?.id).toBe(m1.id)
     expect(pinMetaOf(bad as Note)).toBeUndefined()
     expect(pinMetaOf(bare as Note)).toBeUndefined()
   })

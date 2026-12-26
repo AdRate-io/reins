@@ -396,7 +396,7 @@ describe("compact × runLoop：模型自决整理", () => {
     const second = new ScriptedLowering([
       {
         drafts: [
-          callTool("p2", "pin", { text: "v2", replaces: "v1" }),
+          callTool("p2", "pin", { text: "v2", replaces: 1 }),
           doCompact("c", { summary: "前情", keep: [] }),
         ],
       },

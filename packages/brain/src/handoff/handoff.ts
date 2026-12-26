@@ -13,7 +13,7 @@
  * 2. **开场说明**由本模块排版：摘要 + 编号的下一步。`handoff.summary` 与新会话 seq 1 的文字是同一段，
  *    回放旧会话就能看到新会话拿到了什么。
  * 3. **pin 跟着走**：轮末仍生效的 `system_note(kind=pin)`（模型可见的 + 本批写下的，宿主的和模型的）原样复制成新会话的开场事件
- *    （`HandoffIntent.opening`，保留 meta.pin 与 actor，provenance 指回旧事件），在新会话里仍是 pin：穿越那边的折叠，
+ *    （`HandoffIntent.opening`，保留 meta.pin、actor 与编号，provenance 指回旧事件），在新会话里仍是 pin：穿越那边的折叠，
  *    pins() Socket 见同名同文的宿主 pin 也不会再注入一条。方案里"首条 system_note 携带 summary 与 pins"落成
  *    "摘要一条 + pin 各一条"，因为 pin 塞进摘要正文就不再是 pin 了。
  * 4. **触发消息**缺省取模型当前可见的最后一条用户消息：长任务里那通常就是原始任务陈述；模型可以显式给别的。
@@ -34,7 +34,7 @@ import type {
   ToolResultDraft,
   TurnContext,
 } from "@reinsjs/core"
-import { isModelOutput, supersededIds, textOfParts } from "@reinsjs/core"
+import { isModelOutput, pinIdOf, supersededIds, textOfParts } from "@reinsjs/core"
 import { isSnapshotPin } from "../pins/pins.js"
 import { batchEventsOf, mergeEvents } from "../shared/batch.js"
 import { ownsTool, ownToolsGuard } from "../shared/own-tools.js"
@@ -138,6 +138,7 @@ const isPin = (e: Event): e is PinNote =>
  * handoff 自己在轮末传本批落下的事件（`ctx.batch.events`），同批刚写的 pin 与它取代的旧 pin 才算得对；缺省不传只看视图。
  * 取代集合按"截至此刻"的时间线算（轮初快照 + 本轮投影新造与 beforeModel 注入的 + `extra`）：只看轮初快照的话，
  * 宿主 pin 当轮刚变时新旧两条会一起被带走。
+ * 模型自己钉的把编号一起带过去（没写过编号的老笔记，此时退回的 seq 就此写定）：新会话里 seq 变了，不带的话摘要里提到的编号就对不上。
  * 常驻快照（pins 的 `snapshot` spec）不带：新会话是新段，由它自己在段起点取一份当前的，而不是带去旧的再被取代
  */
 export function carriedPins(ctx: TurnContext, extra: readonly Event[] = []): EventDraft[] {
@@ -147,6 +148,8 @@ export function carriedPins(ctx: TurnContext, extra: readonly Event[] = []): Eve
     if (!isPin(e) || superseded.has(e.id) || isSnapshotPin(e)) continue
     const payload: PinNote["payload"] = { kind: "pin", text: e.payload.text }
     if (e.payload.meta !== undefined) payload.meta = e.payload.meta
+    const id = pinIdOf(e)
+    if (id !== undefined) payload.pinId = id
     out.push({
       type: "core.system_note",
       actor: e.actor,

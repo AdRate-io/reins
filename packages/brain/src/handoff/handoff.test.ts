@@ -274,7 +274,7 @@ describe("handoff × runLoop", () => {
         drafts: [
           callTool("p2", "pin", {
             text: "Old table name: users_legacy",
-            replaces: "Old table name: users_v1",
+            replaces: 1,
           }),
         ],
       },
@@ -305,6 +305,7 @@ describe("handoff × runLoop", () => {
     expect(modelPin.payload).toEqual({
       kind: "pin",
       text: "Old table name: users_legacy",
+      pinId: 2,
       meta: { pin: { source: "model" } },
     })
     expect(modelPin.payload.supersedes).toBeUndefined()
@@ -646,7 +647,7 @@ describe("handoff × 同批 pin（BUG-261212-6）：带走的是轮末仍生效�
     const lowering = new ScriptedLowering([
       { drafts: [callTool("p1", "pin", { text: "limit v1" })] },
       {
-        drafts: [callTool("p2", "pin", { text: "limit v2", replaces: "limit v1" }), doHandoff("h1", ARGS)],
+        drafts: [callTool("p2", "pin", { text: "limit v2", replaces: 1 }), doHandoff("h1", ARGS)],
       },
     ])
     const { result } = await drain(runLoop(config(lowering, log, { sockets: [handoff(), pins()] })))
@@ -659,13 +660,65 @@ describe("handoff × 同批 pin（BUG-261212-6）：带走的是轮末仍生效�
     const lowering = new ScriptedLowering([
       { drafts: [callTool("p1", "pin", { text: "limit v1" })] },
       {
-        drafts: [doHandoff("h1", ARGS), callTool("p2", "pin", { text: "limit v2", replaces: "limit v1" })],
+        drafts: [doHandoff("h1", ARGS), callTool("p2", "pin", { text: "limit v2", replaces: 1 })],
       },
     ])
     const { result } = await drain(runLoop(config(lowering, log, { sockets: [handoff(), pins()] })))
     if (result.status !== "handoff") throw new Error(result.status)
-    expect(textOf(resultOf(await all(log), "p2"))).toMatch(/replacing the earlier note/)
+    expect(textOf(resultOf(await all(log), "p2"))).toBe(
+      "Replaced. The new note has id 2; id 1 is no longer valid.",
+    )
     expect(await carriedTexts(log, result.toSessionId)).toEqual(["limit v2"])
+  })
+
+  it("撤掉的不带，含同批先交接再撤；带过去的保留编号（老笔记的 seq 就此写定），新会话接着往上数", async () => {
+    const log = new InMemoryEventLog()
+    // 升级前钉的一条，没有编号
+    await log.append([
+      {
+        id: "old-note",
+        seq: 1,
+        at: 1,
+        sessionId: SESSION,
+        type: "core.system_note",
+        schemaVersion: 1,
+        actor: "model",
+        trust: "model",
+        provenance: { source: "pins" },
+        payload: { kind: "pin", text: "old", meta: { pin: { source: "model" } } },
+      } as Event,
+    ])
+    const sockets = [handoff(), pins({ pins: ["Never touch the production database."] })]
+    const lowering = new ScriptedLowering([
+      {
+        drafts: [
+          callTool("p1", "pin", { text: "a" }),
+          callTool("p2", "pin", { text: "b" }),
+          callTool("p3", "pin", { text: "c" }),
+        ],
+      },
+      { drafts: [callTool("r1", "pin", { remove: 2 })] },
+      { drafts: [doHandoff("h1", ARGS), callTool("r2", "pin", { remove: 3 })] },
+    ])
+    const { result } = await drain(runLoop(config(lowering, log, { sockets })))
+    if (result.status !== "handoff") throw new Error(result.status)
+    const to = result.toSessionId
+    expect(pinsIn(await all(log, to)).map((n) => [n.payload.text, n.payload.pinId])).toEqual([
+      ["old", 1],
+      ["Never touch the production database.", undefined],
+      ["c", 4],
+    ])
+
+    const next = new ScriptedLowering([
+      { drafts: [callTool("n1", "pin", { text: "d" }), callTool("n2", "pin", { remove: 1 })] },
+      { drafts: [say("好")] },
+    ])
+    const cfg = config(next, log, { sessionId: to, sockets })
+    delete cfg.input
+    await drain(runLoop(cfg))
+    const later = await all(log, to)
+    expect(textOf(resultOf(later, "n1"))).toBe("Pinned, id 5.")
+    expect(textOf(resultOf(later, "n2"))).toBe("Removed. Id 1 is no longer valid.")
   })
 
   it("beforeModel 注入的宿主 pin + 同批新钉的 pin + handoff：新会话里各只有一份", async () => {
