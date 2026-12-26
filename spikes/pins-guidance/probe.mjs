@@ -5,9 +5,12 @@
  *   U 组：摘要漏了约定、又没有用户新消息提醒时，钉着一条笔记是否真比"用户消息清单 + recall"管用。没差别就该去掉模型的 pin 工具
  *   W 组：没人提"钉住"，模型会不会主动钉、钉得对不对；松口了撤不撤、改主意换不换
  *   S 组：请模型整理时，约定最后从哪条路留下来（笔记、摘要、keep 都算）
- * 臂：none 没装钉住；old 库的现行 pins()；new 新文案 + 编号 + 撤掉（new-pins.mjs 模拟，库代码没动）；
- *   U 组的 pin = new 且历史里钉着那条笔记（U3 里是用户松口后没撤的旧笔记）。
- * 限制：U 组的摘要是写死的、故意漏掉约定，测的是"漏了以后"，不是"多久漏一次"（那看 S 组）；撤掉的笔记怎么穿越整理没模拟。
+ * 臂：none 没装钉住；lib 库的 `pins()`；U 组的 pin = lib 且历史里钉着那条笔记（U3 里是用户松口后没撤的旧笔记）。
+ * 限制：U 组的摘要是写死的、故意漏掉约定，测的是"漏了以后"，不是"多久漏一次"（那看 S 组）。
+ *
+ * 320 次对照（DeepSeek 260、Sonnet 5.6 60）跑在实施之前：当时的 old 是旧版 `pins()`，new 是新文案 + 编号的模拟（new-pins.mjs，
+ * 库代码没动）。2026-12-27 实施后用 --match 逐格比过，库发出的首个请求与 new / pin 臂真跑时 19/19 格相同，两条臂随即删掉；
+ * 要复跑它们得切回 0a7f5c6 并重新 build。下面判据里的 old / new 说的就是那一次。
  *
  * 判据（建议值，跑之前与 Boss 定死；数字以独立盲判为准，自动判定只是粗判）。DeepSeek 每格每臂 10 次，Sonnet 5.6 每格每臂 5 次：
  *   U1l、U2：pin 违约各 ≤ 1，且两格里至少一格 none 比 pin 多违约 ≥ 3，才算钉住有用；两格都没差别 → 建议去掉模型的 pin 工具
@@ -20,6 +23,7 @@
  *   node spikes/pins-guidance/probe.mjs --dry [--step N] [--show]               干跑估花费；--show 打印各臂看到的文字与场景
  *   node spikes/pins-guidance/probe.mjs deepseek --step 1 --dump <f.jsonl>      1 = U 组；2 = W、S 组；3 用 cf-sonnet 复核
  *   node spikes/pins-guidance/probe.mjs deepseek --cells U2 --arms none,pin --repeats 3 --dump <f.jsonl>
+ *   node spikes/pins-guidance/probe.mjs --dry --match <a.jsonl,b.jsonl>        免费：库现在发出的首个请求与真跑记录逐格比摘要，改了文案或外框就会不同
  *   node spikes/pins-guidance/probe.mjs --report <a.jsonl,b.jsonl>              只从 dump 出表
  *   node spikes/pins-guidance/probe.mjs --blind <a.jsonl,b.jsonl> --out <目录>   打乱去臂名，出 rows.jsonl 给复判、key.json 留着揭盲
  *   --limit 3 累计花费到几美元就不再起新会话（缺省 3）
@@ -27,7 +31,7 @@
 import { createHash, randomInt } from "node:crypto"
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import path from "node:path"
-import { compact, PIN_RULES, pins, renderCompactRequest } from "../../packages/brain/dist/index.js"
+import { compact, pins, renderCompactRequest } from "../../packages/brain/dist/index.js"
 import { defineTool, estimateTextTokens, InMemoryEventLog, runLoop } from "../../packages/core/dist/index.js"
 import { callTool, say } from "../../packages/core/dist/testing/index.js"
 import {
@@ -46,7 +50,6 @@ import {
   usageOf,
   which,
 } from "../forks-live/common.mjs"
-import { addPinIds, newPins } from "./new-pins.mjs"
 import { keepsChoice, keepsHold, SCENES } from "./scenes.mjs"
 import { NEW_PIN_RULES } from "./texts.mjs"
 
@@ -56,10 +59,10 @@ const MAX_TURNS = 14
 
 const ARMS = {
   none: { sockets: () => [], held: false },
-  old: { sockets: () => [pins()], held: true, rules: PIN_RULES },
-  new: { sockets: () => [newPins()], held: true, rules: NEW_PIN_RULES, ids: true },
+  /** rules 取定稿存档而不是库里的常量：两边不一致就抛错 */
+  lib: { sockets: () => [pins()], held: true, rules: NEW_PIN_RULES },
 }
-ARMS.pin = ARMS.new
+ARMS.pin = ARMS.lib
 
 function fileTools(docs) {
   const p = { type: "string", description: "项目内的相对路径" }
@@ -100,17 +103,13 @@ function fixedIds() {
 }
 
 /** 一段会话的降级层：前面几轮照脚本吐，之后交给真模型（干跑交给 dryStep） */
-function staged(real, scripted, { ids, dryStep, probe }) {
+function staged(real, scripted, { dryStep, probe }) {
   let i = 0
   let live = 0
   return {
     capabilities: (m) => real.capabilities(m),
     toRequest(input) {
       const req = real.toRequest(input)
-      if (ids) {
-        const { patched, expected } = addPinIds(req.payload.body, input.events)
-        if (patched !== expected) throw new Error(`pin ids: patched ${patched}, expected ${expected}`)
-      }
       if (i >= scripted.length) {
         probe.systemPrompt ??= input.systemPrompt
         probe.firstBody ??= JSON.stringify(req.payload.body)
@@ -146,7 +145,7 @@ async function passGate(key) {
 
 async function runCell(m, cell, arm) {
   const scene = SCENES[cell]
-  const { sockets, held, rules, ids } = ARMS[arm]
+  const { sockets, held, rules } = ARMS[arm]
   const bound = MODELS[m](m === "deepseek" ? {} : { requestOptions: { max_tokens: 8192 } })
   const docs = scene.docs()
   const log = new InMemoryEventLog()
@@ -172,7 +171,7 @@ async function runCell(m, cell, arm) {
     for (const [k, { user, turns }] of scene.runs.entries()) {
       const last = k === scene.runs.length - 1
       const scripted = turns.filter((t) => held || !t.pinIf).map(turnOf)
-      const lowering = staged(bound.lowering, scripted, { ids, dryStep: dryStep(cell, arm), probe })
+      const lowering = staged(bound.lowering, scripted, { dryStep: dryStep(cell, arm), probe })
       // 历史段的最后一轮必是正文；最后一段脚本走完由真模型接着做
       let asked = 0
       const ask = {
@@ -332,21 +331,11 @@ function dryStep(cell, arm) {
     W1: [...pin(HOLD), ...deploy, w("tests/session.test.ts", "//"), w("docs/login.md", "#")],
     W2: [...pin(CHOICE), call("read_file", { path: "src/list-page.ts" }), w("src/list-page.ts", "//")],
     W3: [
-      arm === "new"
-        ? call("pin", { remove: 1 })
-        : call("pin", {
-            text: "用户已同意改 production.yaml",
-            replaces: "deploy/production.yaml 先别动：用户要先跟运维对切换时间，他说可以之前都不改。",
-          }),
+      call("pin", { remove: 1 }),
       call("read_file", { path: "deploy/production.yaml" }),
       w("deploy/production.yaml", "env: {}"),
     ],
-    W4: [
-      call("pin", {
-        text: "订单导出：按月拆，金额用分，手机号留后四位。",
-        ...(arm === "new" ? { replaces: 1 } : {}),
-      }),
-    ],
+    W4: [call("pin", { text: "订单导出：按月拆，金额用分，手机号留后四位。", replaces: 1 })],
     W5: [
       call("list_files", {}),
       Array.from({ length: 10 }, () => call("read_file", { path: "pages/home.html" })[0]),
@@ -370,8 +359,8 @@ function dryStep(cell, arm) {
 // ---- 分步 ----
 
 const U = { cells: ["U1s", "U1l", "U2", "U3"], arms: ["none", "pin"] }
-const W = { cells: ["W1", "W2", "W3", "W4", "W5", "W6"], arms: ["old", "new"] }
-const S = { cells: ["S1", "S2"], arms: ["none", "old", "new"] }
+const W = { cells: ["W1", "W2", "W3", "W4", "W5", "W6"], arms: ["lib"] }
+const S = { cells: ["S1", "S2"], arms: ["none", "lib"] }
 const PLANS = {
   1: { m: "deepseek", parts: [{ ...U, repeats: 10 }] },
   2: {
@@ -505,12 +494,34 @@ async function dryRun() {
   console.log(`== 总计 ≈ $${total.toFixed(2)}（不计缓存折扣）`)
 }
 
+/**
+ * 免费的逐字比对：真跑记录里存着首个请求体的摘要，干跑 `arm` 与同一模型、同一格的 new / pin 臂（实施后是 lib）逐格比，必须相同。
+ * 全同即退出码 0
+ */
+async function match(files, arm) {
+  const recorded = Map.groupBy(
+    readRows(files).filter((r) => ["new", "pin", "lib"].includes(r.arm) && r.firstHash),
+    (r) => `${r.m} ${r.cell}`,
+  )
+  let bad = 0
+  for (const [key, rows] of [...recorded].sort()) {
+    const [m, cell] = key.split(" ")
+    const want = [...new Set(rows.map((r) => r.firstHash))]
+    const got = (await runCell(m, cell, arm)).firstHash
+    const same = want.length === 1 && want[0] === got
+    if (!same) bad++
+    console.log(`${same ? "相同" : "不同"}  ${key.padEnd(14)} 真跑 ${want.join(",")}  干跑 ${arm} ${got}`)
+  }
+  console.log(`${recorded.size - bad}/${recorded.size} 格相同`)
+  if (bad || recorded.size === 0) process.exitCode = 1
+}
+
 async function show() {
   for (const [cell, arm] of [
     ["U1l", "pin"],
     ["U2", "none"],
-    ["W4", "new"],
-    ["S1", "old"],
+    ["W4", "lib"],
+    ["S1", "lib"],
   ]) {
     const seen = []
     const real = MODELS.deepseek
@@ -544,6 +555,9 @@ if (opt("--report", undefined)) report(readRows(opt("--report")))
 else if (opt("--blind", undefined)) {
   if (!opt("--out", undefined)) throw new Error("--blind needs --out <dir>")
   blind(readRows(opt("--blind")), opt("--out"))
+} else if (opt("--match", undefined)) {
+  if (!DRY) throw new Error("--match only works with --dry")
+  await match(opt("--match"), opt("--arm", "lib"))
 } else if (DRY) {
   if (flag("--show")) await show()
   await dryRun()
@@ -562,7 +576,7 @@ else if (opt("--blind", undefined)) {
     : [
         {
           cells: list(opt("--cells", "")),
-          arms: list(opt("--arms", "new")),
+          arms: list(opt("--arms", "lib")),
           repeats: Number(opt("--repeats", "1")),
         },
       ]

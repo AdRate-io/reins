@@ -1,4 +1,7 @@
-/** 钉住的新文案（中文定稿见方案 `2026-12-26-交接钉住整理改成讲处境.md` §0，Boss 2026-12-27 定）。改字要重跑对照 */
+/**
+ * 钉住文案的定稿存档（中文稿见方案 `2026-12-26-交接钉住整理改成讲处境.md` §0，Boss 2026-12-27 定），对照跑的就是这一版。
+ * 库里的在 `packages/brain/src/pins/`，逐字相同；探针拿这份核对库。改字要重跑对照
+ */
 export const NEW_PIN_RULES = `## Pinned notes
 The notes you pin with the \`pin\` tool are this conversation's small blackboard: however many times the context is compacted, what is on it stays in front of you word for word, marked kind="pin".
 
