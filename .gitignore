@@ -43,3 +43,4 @@ examples/eval/fixtures/onset-pause/data/
 spikes/memory-index/out/
 spikes/memory-stale/out/
 spikes/memory-guidance/out/
+spikes/pins-guidance/out/
