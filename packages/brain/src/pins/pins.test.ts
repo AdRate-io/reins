@@ -568,6 +568,34 @@ describe("pins × compact：幸存契约端到端", () => {
     expect(kept[1]).not.toContain(b?.id)
   })
 
+  it("失效的笔记被整理折走之后：编号仍不复用，再换再撤报已失效而不是没有这个编号；同文再钉是新的一条", async () => {
+    const log = new InMemoryEventLog()
+    const lowering = new ScriptedLowering([
+      { drafts: [doPin("p1", { text: "A" }), doPin("p2", { text: "B" })] },
+      { drafts: [doPin("r1", { remove: 2 })] },
+      { drafts: [callTool("k1", "compact", { summary: "S", keep: [] })] },
+      {
+        drafts: [
+          doPin("p3", { text: "C", replaces: 2 }),
+          doPin("r2", { remove: 2 }),
+          doPin("p4", { text: "B" }),
+          doPin("p5", { text: "A" }),
+        ],
+      },
+      { drafts: [say("好")] },
+    ])
+    await drain(runLoop(config(lowering, log, { sockets: [pins(), compact()] })))
+    const logged = await all(log)
+    // 决策那一刻，2 号已不在眼前
+    expect(notesOf(lowering.requests[3]?.events ?? []).map((n) => n.payload.pinId)).toEqual([1])
+    expect(["p3", "r2", "p4", "p5"].map((id) => textOf(resultOf(logged, id)))).toEqual([
+      "Nothing changed: id 2 is no longer valid.",
+      "Nothing changed: id 2 is no longer valid.",
+      "Pinned, id 3.",
+      "Already pinned, id 1. Nothing changed.",
+    ])
+  })
+
   it("折叠后重注入的兜底：一条没列出 pin 的 compaction（如宿主自己追加的）把宿主 pin 折掉后，下一轮重新追加并取代旧的", async () => {
     const log = new InMemoryEventLog()
     const sockets = [pins({ pins: ["Never touch the production database."] })]

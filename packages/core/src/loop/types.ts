@@ -354,7 +354,9 @@ export interface Socket {
   /**
    * 返回新草稿即替换（如外溢后的指引），结果此时尚未 append。拿到的已是片段信任的落盘形状（事件 trust 是最低一档、
    * 标高的段显式带 `trust`）。**改写契约**：拼接或改写文字时新建 `{ type: "text", text }`，不要展开某个标高片段来装拼出的文字
-   * （否则低信任文字会继承它的 `trust`）；落盘前 `createEvent` 会按最终内容重算事件 trust，追加低信任段自动生效
+   * （否则低信任文字会继承它的 `trust`）；落盘前 `createEvent` 会按最终内容重算事件 trust，追加低信任段自动生效。
+   * payload 要展开（`{ ...result.payload, content }`）、别从头拼：`supersedes` / `spilled` 都记在上面，丢了 `supersedes`，
+   * 模型看到"已撤掉"、那条笔记却照样幸存
    */
   afterTool?(
     ctx: TurnContext,

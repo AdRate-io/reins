@@ -103,7 +103,7 @@ export const COMPACT_NO_RECALL_RULE = compactNoRecallRule()
  * 有整理请求时新旧都 9/9 照做（旧文字并不妨碍照做），做到一半无请求时新旧都 0/3 主动整理（改文字动不了自发判断），
  * 副作用却出来了：53% 卡住重试的对照现场新版 1/3 乱整理，收尾现场主动整理从 2/3 掉到 0/3。
  * 只收了两处准确性修正：末条如实说机械兜底不写摘要、只列删了什么（core `defaultThresholdSummary`）；
- * "检查 pin"的提醒只留在 pins 规则里（没装 pins 时这里说它是空话）。改写前全文冻结在 fixture.ts 的 COMPACT_RULES_2026_11。
+ * "检查 pin"的提醒不在这里（没装 pins 时是空话；pins 规则 2026-12-27 改成讲处境后也不再提）。改写前全文冻结在 fixture.ts 的 COMPACT_RULES_2026_11。
  * `autoTruncates`（缺省 true）为 false 即投影链没有阈值兜底：去掉机械裁剪的说法（末行整行、请求那行的句尾），不补新说法。
  * `userText` 与 `manifest.userText` 同一个值
  */
