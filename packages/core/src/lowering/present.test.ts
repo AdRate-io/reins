@@ -119,9 +119,25 @@ describe("框的后缀与来源（lowering/present.ts）", () => {
       )
   })
 
-  it("systemNoteFrame：带 kind 与不带 kind 两种", () => {
-    expect(systemNoteFrame("pin", "x")).toBe('<system_note kind="pin">\nx\n</system_note>')
-    expect(systemNoteFrame(undefined, "x")).toBe("<system_note>\nx\n</system_note>")
+  it("systemNoteFrame：模型钉的带编号，宿主钉的与其它类别不带；Socket 漏写 kind 时是裸框、不抛错", () => {
+    const note = (actor: Event["actor"], payload: Record<string, unknown>, seq = 7) =>
+      ev({ type: "core.system_note", actor, seq, payload }) as CoreEventOf<"core.system_note">
+    const frame = (n: CoreEventOf<"core.system_note">) => systemNoteFrame(n, "x")
+    expect(frame(note("model", { kind: "pin", text: "x", pinId: 2 }))).toBe(
+      '<system_note kind="pin" id="2">\nx\n</system_note>',
+    )
+    // 老笔记没有编号：退回 seq
+    expect(frame(note("model", { kind: "pin", text: "x" }))).toBe(
+      '<system_note kind="pin" id="7">\nx\n</system_note>',
+    )
+    for (const actor of ["system", "host"] as const)
+      expect(frame(note(actor, { kind: "pin", text: "x" }))).toBe(
+        '<system_note kind="pin">\nx\n</system_note>',
+      )
+    expect(frame(note("model", { kind: "host", text: "x", pinId: 2 }))).toBe(
+      '<system_note kind="host">\nx\n</system_note>',
+    )
+    expect(frame(note("system", { text: "x" }))).toBe("<system_note>\nx\n</system_note>")
   })
 })
 

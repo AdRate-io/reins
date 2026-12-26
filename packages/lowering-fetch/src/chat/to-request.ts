@@ -383,10 +383,10 @@ export function encodeChatRequest(input: ChatEncodeInput): {
       case "system_note": {
         if (noteTakesSystemRole(item, capabilities)) {
           // system 信任的说明内层不加框（presentNote），所以这里不会有转义；外层照样套类别标签，kind 不丢
-          messages.push({ role: "system", content: systemNoteFrame(item.noteKind, item.text) })
+          messages.push({ role: "system", content: systemNoteFrame(item.event, item.text) })
           land(landings, item.event, "exact", "system", item.deferred ? DEFERRED_NOTE : undefined)
         } else {
-          messages.push({ role: "user", content: systemNoteFrame(item.noteKind, item.text) })
+          messages.push({ role: "user", content: systemNoteFrame(item.event, item.text) })
           land(
             landings,
             item.event,

@@ -18,6 +18,7 @@ import {
   bindsThinkingToHistory,
   type ContentPart,
   type CoreEvent,
+  type CoreEventOf,
   checkThinkingHistory,
   type Event,
   FRAME_ESCAPED_NOTE,
@@ -35,7 +36,6 @@ import {
   presentUserMessage,
   renderToolReference,
   STALE_THINKING_NOTE,
-  type SystemNotePayload,
   systemNoteFrame,
   type ToolSpec,
   unsupportedImageText,
@@ -205,8 +205,7 @@ export interface ToContextInput {
 
 interface MidSystemNote {
   msg: Message
-  event: Event
-  kind: SystemNotePayload["kind"]
+  event: CoreEventOf<"core.system_note">
   /**
    * 内层（不含标记、不含类别标签）；只有 system 信任的说明走中途 system，内层原样。退回 user 时由
    * `fallBackMisplacedNotes` 再套 `systemNoteFrame`——存已套标签的会套两层
@@ -252,7 +251,7 @@ function fallBackMisplacedNotes(
     const afterIndex = messages.slice(0, idx).filter(onWire).length
     if (midSystemSlotFollowsUser(body, midSystemSlotOf(body, afterIndex))) continue
     marked.delete(n.msg)
-    messages[idx] = { ...n.msg, content: systemNoteFrame(n.kind, n.text) } as Message
+    messages[idx] = { ...n.msg, content: systemNoteFrame(n.event, n.text) } as Message
     const rec = landings.find((l) => l.eventId === n.event.id)
     if (rec) {
       rec.kind = "lossy"
@@ -568,11 +567,11 @@ function contextOnce(
           const msg: Message = {
             role: "user",
             // system 角色的正文也套类别标签（与 user 位置同一写法），kind 不丢
-            content: markSystemNote(systemNoteFrame(e.payload.kind, t.text), input.systemNoteMark),
+            content: markSystemNote(systemNoteFrame(e, t.text), input.systemNoteMark),
             timestamp: e.at,
           }
           // 存内层 t.text：归不了位退回 user 时 fallBackMisplacedNotes 自己再套 systemNoteFrame，存套过的会套两层
-          if (isAnthropic) midSystemNotes.push({ msg, event: e, kind: e.payload.kind, text: t.text })
+          if (isAnthropic) midSystemNotes.push({ msg, event: e, text: t.text })
           note(e, msg, "exact", isAnthropic ? "system" : model.reasoning ? "developer" : "system")
         } else {
           const why =
@@ -583,7 +582,7 @@ function contextOnce(
                 : NOT_SYSTEM_TRUSTED_NOTE
           note(
             e,
-            { role: "user", content: systemNoteFrame(e.payload.kind, t.text), timestamp: e.at },
+            { role: "user", content: systemNoteFrame(e, t.text), timestamp: e.at },
             "lossy",
             "user-role",
             escapedNote ? `${why}; ${escapedNote}` : why,

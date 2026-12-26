@@ -59,7 +59,6 @@ import {
 import { describe, expect, it } from "vitest"
 import { z } from "zod"
 import { reinsApprovalInterrupt } from "./interrupt.js"
-import { framedSystemNote } from "./messages.js"
 import { type ReinsMiddlewareOptions, reinsMiddleware, TANSTACK_APPROVAL_POLICY } from "./middleware.js"
 import { type AdapterScript, callTool, say, scriptedAdapter, think } from "./testing.js"
 import { type NativeToolView, viewOfTanstackTool } from "./tools.js"
@@ -581,7 +580,10 @@ describe("reinsMiddleware：脑子模块", () => {
     const note = events[2] as CoreEventOf<"core.system_note">
     expect(note.payload.kind).toBe("perception")
     const first = f.adapter.calls[0]?.messages
-    expect(first?.[1]).toEqual({ role: "user", content: framedSystemNote("perception", note.payload.text) })
+    expect(first?.[1]).toEqual({
+      role: "user",
+      content: `<system_note kind="perception">\n${note.payload.text}\n</system_note>`,
+    })
   })
 
   it("pins：模型 pin 工具经 TanStack 执行，留痕排在结果前，下一轮可见", async () => {

@@ -322,13 +322,13 @@ export function encodeResponsesRequest(input: ResponsesEncodeInput): {
           // system 信任的说明内层不加框（presentNote），所以这里不会有转义；外层照样套类别标签，kind 不丢
           items.push({
             role: systemRole,
-            content: [{ type: "input_text", text: systemNoteFrame(item.noteKind, item.text) }],
+            content: [{ type: "input_text", text: systemNoteFrame(item.event, item.text) }],
           })
           land(landings, item.event, "exact", systemRole, item.deferred ? DEFERRED_NOTE : undefined)
         } else {
           items.push({
             role: "user",
-            content: [{ type: "input_text", text: systemNoteFrame(item.noteKind, item.text) }],
+            content: [{ type: "input_text", text: systemNoteFrame(item.event, item.text) }],
           })
           land(
             landings,

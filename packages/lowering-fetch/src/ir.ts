@@ -16,12 +16,12 @@
 import {
   type ContentPart,
   type CoreEvent,
+  type CoreEventOf,
   type Event,
   type LandingRecord,
   presentCompaction,
   presentNote,
   presentUserMessage,
-  type SystemNotePayload,
 } from "@reinsjs/core"
 
 /** 模型事件 replay 里记录的来源，产出与回放两头共用（与 lowering-pi 同字段，两条路线的事件可互换） */
@@ -59,8 +59,8 @@ export type IrItem =
     }
   | {
       kind: "system_note"
-      event: Event
-      noteKind: SystemNotePayload["kind"]
+      /** 外框的类别与编号由 encoder 交给 core `systemNoteFrame` 从事件取 */
+      event: CoreEventOf<"core.system_note">
       /** 注入者声明是要模型去做的指令：三条线都以带标签的 user 文本送达，不看 midConversationSystem */
       directive: boolean
       /**
@@ -216,7 +216,6 @@ export function eventsToIr(input: IrInput): IrItem[] {
         place({
           kind: "system_note",
           event: e,
-          noteKind: e.payload.kind,
           directive: e.payload.directive === true,
           systemTrusted: e.trust === "system",
           text: t.text,

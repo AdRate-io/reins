@@ -6,7 +6,7 @@ import { createCoreRegistry } from "../events/registry.js"
 import { contextOverheadOf } from "./calibration.js"
 import { estimateTextTokens, roughTokenEstimate } from "./estimate.js"
 import { DEFAULT_MODEL_INVISIBLE_TYPES, visibilityFilter } from "./filter.js"
-import { foldCompactions } from "./fold.js"
+import { foldCompactions, pinIdOf, supersededIds } from "./fold.js"
 import {
   digestArgs,
   foldedToolResults,
@@ -1028,6 +1028,75 @@ describe("supersedes：被后来说明取代的事件不再幸存（B3）", () =
     const c = step.events[0] as CoreEventOf<"core.compaction">
     expect(c.payload.pinsKept).toEqual([idOf(4)])
     expect(seqs(step.events)).toEqual([9, 4, 8])
+  })
+})
+
+describe("pinIdOf 与撤掉（tool_result.supersedes）", () => {
+  const own = (seq: number, t: string, extra: Record<string, unknown> = {}) =>
+    ev(seq, "core.system_note", { kind: "pin", text: t, ...extra }, "model")
+  /** 撤掉某条笔记的那次 pin 调用的回执 */
+  const removal = (seq: number, old: number) =>
+    ev(seq, "core.tool_result", {
+      toolCallId: `c${seq}`,
+      name: "pin",
+      content: [{ type: "text", text: "Removed." }],
+      isError: false,
+      supersedes: [idOf(old)],
+    })
+  const budget = { contextLimit: 10_000, reserveTokens: 0 }
+
+  it("pinIdOf：模型钉的取 pinId；没有或不合法退回 seq；宿主钉的与不是 pin 的是 undefined", () => {
+    expect(pinIdOf(own(9, "a", { pinId: 3 }))).toBe(3)
+    expect(pinIdOf(own(9, "a"))).toBe(9)
+    for (const bad of [0, -1, 1.5, Number.NaN, "3", null])
+      expect(pinIdOf(own(9, "a", { pinId: bad }))).toBe(9)
+    expect(pinIdOf(pin(9, "host"))).toBeUndefined()
+    expect(pinIdOf(ev(9, "core.system_note", { kind: "pin", text: "h", pinId: 3 }, "host"))).toBeUndefined()
+    expect(pinIdOf(ev(9, "core.system_note", { kind: "host", text: "h", pinId: 3 }, "model"))).toBeUndefined()
+    expect(pinIdOf(user(9, "u"))).toBeUndefined()
+  })
+
+  it("supersededIds：换（说明）与撤（回执）都认；值不是数组时当没有、不抛错", () => {
+    const replaced = own(3, "new", { supersedes: [idOf(1)] })
+    expect([...supersededIds([own(1, "a"), own(2, "b"), replaced, removal(4, 2)])]).toEqual([
+      idOf(1),
+      idOf(2),
+    ])
+    const broken = ["e1", 5, null, {}].flatMap((supersedes, i) => [
+      own(10 + i, "x", { supersedes }),
+      { ...removal(20 + i, 1), payload: { ...removal(20 + i, 1).payload, supersedes } } as unknown as Event,
+    ])
+    expect(supersededIds(broken).size).toBe(0)
+  })
+
+  it("折叠：撤掉的笔记不再幸存，即便在旧 pinsKept 里；没折叠过的历史原样展示", () => {
+    const before = [own(1, "a"), own(2, "b"), user(3, "x"), removal(4, 1)]
+    expect(seqs(project({ timeline: before, budget, now: NOW }).events)).toEqual([1, 2, 3, 4])
+    // 第一次整理时还在，之后才撤：靠旧 pinsKept 幸存的那条下一次投影就不在了
+    const timeline = [
+      own(1, "a"),
+      own(2, "b"),
+      compaction(3, [1, 2], "S", [idOf(1), idOf(2)]),
+      user(4, "x"),
+      removal(5, 1),
+    ]
+    expect(seqs(project({ timeline, budget, now: NOW }).events)).toEqual([3, 2, 4, 5])
+  })
+
+  it("阈值裁剪：撤掉的笔记不进 pinsKept、不重注入", () => {
+    const tl = [
+      own(1, "a"),
+      own(2, "b"),
+      user(3, "x"),
+      removal(4, 1),
+      text(5, "y"),
+      user(6, "b"),
+      text(7, "z"),
+      user(8, "c"),
+    ]
+    const step = budgetTruncate().apply(tl, ctxOf(tl, { budget: { contextLimit: 15, reserveTokens: 0 } }))
+    expect((step.events[0] as CoreEventOf<"core.compaction">).payload.pinsKept).toEqual([idOf(2)])
+    expect(seqs(step.events)).toEqual([9, 2, 8])
   })
 })
 

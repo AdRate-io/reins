@@ -57,6 +57,12 @@ export interface ToolResultPayload {
   isError: boolean
   /** 结果外溢到 BlobStore 时填写；此时 content 只留给模型的取回指引 */
   spilled?: { blobId: string; summary: string }
+  /**
+   * 这次调用**撤掉**的说明 id，含义与 `SystemNotePayload.supersedes` 相同：撤掉一条笔记没有新笔记可写，记录就放在回执上，
+   * 与回执是同一条事件，不会只落一半。只有 Socket 的 `afterTool` 与宿主进程内写得了：工具返回值只剩内容，HTTP 回填由 server 重建。
+   * 读侧只经 `supersededIds`。可选字段，不升版本。
+   */
+  supersedes?: string[]
 }
 
 /**
@@ -94,10 +100,16 @@ export interface SystemNotePayload {
   meta?: Record<string, unknown>
   /**
    * 本条说明**取代**的旧说明 id（B3）。被取代的 pin 在折叠 / 裁剪时不再自动幸存，也不再因出现在
-   * 旧 compaction 的 pinsKept 里而幸存 —— 这是 append-only 日志里"撤销一条钉住"的唯一表达。
+   * 旧 compaction 的 pinsKept 里而幸存。只撤不换时没有新说明可写，记在回执的 `ToolResultPayload.supersedes`。
    * 折叠之前它照常可见（未折叠的历史原样展示）。可选字段，不升版本。
    */
   supersedes?: string[]
+  /**
+   * 模型自己钉的笔记（`kind: "pin"`、actor 为 model）的编号，会话内从 1 往上数、不复用。**模型看得到**（写在
+   * `<system_note kind="pin" id="1">` 上），换与撤都报它。宿主钉的不写。读侧只经 `pinIdOf`（老事件没有这个字段）。
+   * 可选字段，不升版本。
+   */
+  pinId?: number
   /**
    * 注入者声明这是要模型**去做**的指令（如 compact 的整理请求，OPT-261031-1），不是陈述。降级层据此选送达方式：
    * 有的上游收下中途 system 却不执行其中的指令（踩坑 42），指令类说明一律以带标签的 user 文本送达，陈述类（感知、钉住）不受影响。

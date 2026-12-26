@@ -328,7 +328,7 @@ function encodeOnce(
         // 只有 system 信任的说明会进 pendingNotes，内层不加框，所以这里不会有转义；外层照样套类别标签，kind 不丢
         messages.push({
           role: "system",
-          content: [{ type: "text", text: systemNoteFrame(item.noteKind, item.text) }],
+          content: [{ type: "text", text: systemNoteFrame(item.event, item.text) }],
         })
         land(
           landings,
@@ -347,7 +347,7 @@ function encodeOnce(
         role: "user",
         content: pendingNotes.map(({ item }) => ({
           type: "text",
-          text: systemNoteFrame(item.noteKind, item.text),
+          text: systemNoteFrame(item.event, item.text),
         })),
       })
       for (const { item } of pendingNotes) {
@@ -475,7 +475,7 @@ function encodeOnce(
         if (noteTakesSystemRole(item, capabilities)) {
           pendingNotes.push({ item, moved: false })
         } else {
-          openUser().push({ type: "text", text: systemNoteFrame(item.noteKind, item.text) })
+          openUser().push({ type: "text", text: systemNoteFrame(item.event, item.text) })
           land(
             landings,
             item.event,

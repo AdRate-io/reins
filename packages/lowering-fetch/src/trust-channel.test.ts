@@ -171,7 +171,8 @@ const sfx = (id: string) => frameSuffixOf({ id })
 const EXPECTED = [
   "[Summary of earlier conversation]\nEarlier we discussed Q3.",
   "go",
-  `<system_note kind="pin">\n<relayed-${sfx("ev-pin")} source="you">\nKeep replies short.\n</relayed-${sfx("ev-pin")}>\n</system_note>`,
+  // 夹具没写 pinId：编号退回事件的 seq（老会话里的笔记）
+  `<system_note kind="pin" id="3">\n<relayed-${sfx("ev-pin")} source="you">\nKeep replies short.\n</relayed-${sfx("ev-pin")}>\n</system_note>`,
   `<system_note kind="pin">\n<untrusted-${sfx("ev-index")} source="memory.index">\n- /memories/q3.md: Q3 numbers\n</untrusted-${sfx("ev-index")}>\n</system_note>`,
   "Stopped by the user before this call finished.",
   [
@@ -370,7 +371,7 @@ describe("可信通道：说明的角色只给 system 信任", () => {
           id: "n-model",
           actor: "model",
           trust: "model",
-          payload: { kind: "pin", text: "Keep replies short." },
+          payload: { kind: "pin", text: "Keep replies short.", pinId: 2 },
         }),
       ])
       const req = lowering().toRequest({ events, model: refOf(api) })
@@ -392,7 +393,7 @@ describe("可信通道：说明的角色只给 system 信任", () => {
         '[system] <system_note kind="host">\nThe user is on the Pro plan.\n</system_note>',
       )
       expect(seen.join("\n")).toContain(
-        `<system_note kind="pin">\n<relayed-${sfx("n-model")} source="you">\nKeep replies short.\n</relayed-${sfx("n-model")}>\n</system_note>`,
+        `<system_note kind="pin" id="2">\n<relayed-${sfx("n-model")} source="you">\nKeep replies short.\n</relayed-${sfx("n-model")}>\n</system_note>`,
       )
     })
   }
@@ -414,7 +415,7 @@ describe("可信通道：trustMarkers: false", () => {
       const seen = visibleTexts(api, bodyOf(api, events, lowering(false))).join("\n")
       expect(seen).not.toMatch(/<untrusted-|<relayed-|<system_note>/)
       expect(seen).toContain('[system] <system_note kind="pin">\nReply in English.\n</system_note>')
-      expect(seen).toContain('<system_note kind="pin">\nKeep replies short.\n</system_note>')
+      expect(seen).toContain('<system_note kind="pin" id="3">\nKeep replies short.\n</system_note>')
       expect(seen).toContain('<system_note kind="pin">\n- /memories/q3.md: Q3 numbers\n</system_note>')
       expect(seen).toContain(
         'Reply from branch "b1":\nThe Q4 budget is 42k.\nThe reply was cut at 2000 characters.',

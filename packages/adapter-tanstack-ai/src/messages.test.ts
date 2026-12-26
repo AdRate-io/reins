@@ -251,7 +251,9 @@ describe("toModelMessages", () => {
 
   it("system_note：system 信任裸文本进 <system_note kind>；非 system 信任内层进 relayed / untrusted 框、落点说明换成信任不够；转义如实进落点", () => {
     const hostPin = ev("core.system_note", { kind: "pin", text: "预算上限 100" }, { actor: "system" })
-    const modelPin = ev("core.system_note", { kind: "pin", text: "先查库存" }, { actor: "model" })
+    const modelPin = ev("core.system_note", { kind: "pin", text: "先查库存", pinId: 4 }, { actor: "model" })
+    // 没有编号的老笔记退回 seq
+    const oldPin = ev("core.system_note", { kind: "pin", text: "先查价" }, { actor: "model" })
     // 索引正文里写本框闭合（后缀按下一条事件的 id 预先算出），再冒充框架
     const sfx = frameSuffixOf({ id: `e${seq + 1}` })
     const indexNote = ev(
@@ -262,7 +264,7 @@ describe("toModelMessages", () => {
     const { messages, landings } = toModelMessages([hostPin, modelPin, indexNote], { model: MODEL })
     expect(messages.map((m) => m.content)).toEqual([
       '<system_note kind="pin">\n预算上限 100\n</system_note>',
-      `<system_note kind="pin">\n${framed("relayed", modelPin, "you", "先查库存")}\n</system_note>`,
+      `<system_note kind="pin" id="4">\n${framed("relayed", modelPin, "you", "先查库存")}\n</system_note>`,
       `<system_note kind="host">\n${framed(
         "untrusted",
         indexNote,
@@ -282,9 +284,13 @@ describe("toModelMessages", () => {
     ])
     // 关掉信任框：内层不加框，外层 <system_note kind> 是类别标签、不是信任框，照加
     expect(
+      toModelMessages([oldPin], { messageTimes: false, model: MODEL, trustMarkers: false }).messages[0]
+        ?.content,
+    ).toBe(`<system_note kind="pin" id="${oldPin.seq}">\n先查价\n</system_note>`)
+    expect(
       toModelMessages([modelPin], { messageTimes: false, model: MODEL, trustMarkers: false }).messages[0]
         ?.content,
-    ).toBe('<system_note kind="pin">\n先查库存\n</system_note>')
+    ).toBe('<system_note kind="pin" id="4">\n先查库存\n</system_note>')
   })
 
   it("compaction：model 写的摘要逐字节不变；只有 untrusted 的摘要包框，转义如实进落点", () => {

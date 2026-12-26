@@ -28,7 +28,7 @@ import type { ContentPart, Event, ToolReferencePart, Trust } from "../events/bas
 import type { CoreEventOf } from "../events/core.js"
 import { partTrustOf } from "../events/trust.js"
 import { HANDOFF_PROVENANCE_SOURCE } from "../loop/handoff.js"
-import { isPinNote } from "../projection/fold.js"
+import { isPinNote, pinIdOf } from "../projection/fold.js"
 import { sniffImageMime } from "./image-mime.js"
 
 /** 转义过本框闭合时的落点说明（有损矩阵 `note`），各降级包共用这一句 */
@@ -133,11 +133,17 @@ function attr(s: string): string {
 
 /**
  * 说明正文的 `<system_note kind="…">` 类别标签的唯一写法：system 角色与 user 位置同一写法（各降级线、pi 版、TanStack 都调它），
- * 角色只表示传输方式。不给 kind 时是 `<system_note>`（用户位置上 system 信任片段的框）
+ * 角色只表示传输方式。类别与编号都从事件取：模型自己钉的笔记是 `<system_note kind="pin" id="1">`（编号见 `pinIdOf`），
+ * 宿主钉的与其余说明没有 `id`。收事件而不是收 kind：漏传编号的那条线会看不到编号，却不报错。
+ * 类型上 kind 必填，但 Socket 漏写的早已落在日志里、每轮都要重放：缺了就写裸 `<system_note>`，不抛错把会话卡死。
+ * `text` 是内层（`presentNote` 的产物）。用户位置上 system 信任片段的裸 `<system_note>` 框不经这里（`openTagOf`）
  */
-export function systemNoteFrame(kind: string | undefined, text: string): string {
-  const open = kind === undefined ? "<system_note>" : `<system_note kind="${attr(kind)}">`
-  return `${open}\n${text}\n</system_note>`
+export function systemNoteFrame(note: CoreEventOf<"core.system_note">, text: string): string {
+  const kind: unknown = note.payload.kind
+  const id = pinIdOf(note)
+  const attrs =
+    (typeof kind === "string" ? ` kind="${attr(kind)}"` : "") + (id === undefined ? "" : ` id="${id}"`)
+  return `<system_note${attrs}>\n${text}\n</system_note>`
 }
 
 /** 转义器：只防本框（本后缀的 untrusted / relayed）的闭合，容忍空白与大小写变体 */

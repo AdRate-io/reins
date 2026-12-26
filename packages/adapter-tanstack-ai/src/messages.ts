@@ -319,7 +319,7 @@ function messagesOnce(
         const inner = presentNote(e, e.payload.text, present)
         note(
           e,
-          { role: "user", content: systemNoteFrame(e.payload.kind, inner.text) },
+          { role: "user", content: systemNoteFrame(e, inner.text) },
           "user-role",
           why(
             e.trust === "system" ? NO_SYSTEM_ROLE_NOTE : NOT_SYSTEM_TRUSTED_NOTE,

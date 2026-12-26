@@ -144,7 +144,8 @@ const EXPECTED = {
     `<untrusted-${sfx("e7")} source="fork.reply">\n${BRANCH_WORDS}\n</untrusted-${sfx("e7")}>`,
     `<system_note>\n${TRUNCATED}\n</system_note>`,
   ],
-  pin: `<system_note kind="pin">\n<relayed-${sfx("e8")} source="you">\nReply in French.\n</relayed-${sfx("e8")}>\n</system_note>`,
+  // 夹具没写 pinId：编号退回事件的 seq（老会话里的笔记）
+  pin: `<system_note kind="pin" id="8">\n<relayed-${sfx("e8")} source="you">\nReply in French.\n</relayed-${sfx("e8")}>\n</system_note>`,
   index: `<system_note kind="pin">\n<untrusted-${sfx("e9")} source="pins">\n/memories/a.md — notes\n</untrusted-${sfx("e9")}>\n</system_note>`,
   task: [
     `<system_note>\n${TASK_OPENING}\n</system_note>`,
@@ -155,7 +156,7 @@ const EXPECTED = {
 /** markers: false：不加任何信任框；说明因信任不够走 user 位置时的 `<system_note kind>` 外框照加 */
 const EXPECTED_UNMARKED = {
   reply: ['Reply from branch "b1":', BRANCH_WORDS, TRUNCATED],
-  pin: '<system_note kind="pin">\nReply in French.\n</system_note>',
+  pin: '<system_note kind="pin" id="8">\nReply in French.\n</system_note>',
   index: '<system_note kind="pin">\n/memories/a.md — notes\n</system_note>',
   task: [TASK_OPENING, TASK],
 }
@@ -358,6 +359,26 @@ describe("可信通道：onPayload 之后的请求体按信任呈现", () => {
           expect(flat, w).toContain(w)
         }
         expect(bodies[0]).not.toContain("[[reins:system_note")
+      })
+
+      it("模型钉的笔记带自己的编号（pinId），宿主钉的没有", async () => {
+        seq = 0
+        const { fetch, bodies } = captureFetch(t.sse)
+        const lowering = new PiAiLowering({ messageTimes: false, apiKey: () => "k", fetch })
+        await send(lowering, t.model, [
+          ev({
+            type: "core.user_message",
+            actor: "user",
+            payload: { content: [{ type: "text", text: "q" }] },
+          }),
+          ev({ type: "core.system_note", actor: "model", payload: { kind: "pin", text: "mine", pinId: 5 } }),
+          ev({ type: "core.system_note", actor: "host", payload: { kind: "pin", text: "yours" } }),
+        ])
+        const texts = t.parse(bodies[0] ?? "").flatMap((m) => m.texts)
+        expect(texts).toContain(
+          `<system_note kind="pin" id="5">\n<relayed-${sfx("e2")} source="you">\nmine\n</relayed-${sfx("e2")}>\n</system_note>`,
+        )
+        expect(texts).toContain('<system_note kind="pin">\nyours\n</system_note>')
       })
 
       it("落点：模型 pin 与 untrusted 索引记 lossy(user-role) 并用 core 同一句说明，且在矩阵声明内", () => {
