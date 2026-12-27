@@ -299,7 +299,7 @@ pnpm changeset    # 改公开行为就加一条；发布前 pnpm changeset versi
 
 ### 脑子模块（brain）
 
-- **compact 摘要附被折叠清单（工具结果与每条用户消息），`recall({ seq })` 逐字取回**；重排 seq 会让历史引用失效，关 `manifest` 必须一并换 `rules`（踩坑 8）。
+- **compact 摘要附清单（工具结果、用户消息与其前的答复），`recall({ seq })` 逐字取回**；重排 seq 会让历史引用失效，关 `manifest` 要改自定义规则（踩坑 8）。
 - **compact 缺省过 75%、80% 各请模型整理一次（`forced`）**，请求以 user 送达（踩坑 42）。
 - **approval 放 sockets 末尾、先 `validate` 再判定；allow 不留事件**；缺省 byRisk 把未声明 risk 的工具当要问人。
 - **Socket 顺序有讲究**：haltOnFailure 最前；stopAfter 在 handoff 之后、compact / budget 之前；sessions 在 compact 之后；lazy 工具的来源要注册在 lazy-tools 之前。
@@ -311,7 +311,7 @@ pnpm changeset    # 改公开行为就加一条；发布前 pnpm changeset versi
 - **pins 常驻快照只在段起点取**（踩坑 57），记忆索引占用同名，宿主别再声明；笔记编号只问 `pinIdOf`，撤掉记在回执的 `supersedes`。
 - **`memories` 段归记忆工具独占**，skills 根带它即构造期拒绝——否则模型能写出 system 信任的技能。
 - **memory 写命令 `replayable: false`，写与删经 `writeIf`**；覆盖、按行号插入、删除前先比对模型看到的是哪一版（`seenMemoryOf`），不符就不动、附上现在的内容。
-- **记忆与钉住的规则讲处境，经真模型对照**，改字要重跑。
+- **记忆、钉住与整理的规则讲处境，经真模型对照**，改字要重跑。
 - **`fetch_blob` 按本会话引用授权**；pin 字数两成容差；`skill_read` 40k 字符上限（踩坑 22 / 23）。
 - **sessions 的回调按发起会话推出主人再判，`principal` 只作参考**；`session_search` 正文由库读出并复核 `canRead`。
 - **AdRate `skills install` 落盘的 SKILL.md 是存根**，接技能目录前先看正文（踩坑 21）。

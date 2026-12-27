@@ -88,8 +88,9 @@ function nearlyFull(force: boolean, autoTruncates: boolean, perception: boolean)
  * 缺省规则，按本 run 的装法拼：只讲框架兑现得了的事。五个开关全缺省的那一版经过真模型对照；
  * 没装 perception 的一版另跑过回归，其余组合是从它们删减出来的，没有单独跑过。
  *
- * 第 2 条为什么写"什么时候才会真的裁"：少了这句，模型在卡住重试的现场会因为怕被裁而提前整理（4/10）。
- * 2026-12 初（OPT-261202-1）也改过"何时整理"几条，在同一组现场没过、当时退了回去，差别就在有没有讲清这一点。
+ * 第 2 条为什么写"什么时候才会真的裁"：没有这句的原稿在卡住重试的现场 4/10 提前整理，思考都是怕被裁。
+ * 录像里过时的读数修正后，有没有这句都是 0/10，它的单独作用没有证明；留着是因为它说的是事实、正对着那份顾虑。
+ * 2026-12 初（OPT-261202-1）也改过"何时整理"几条，在同一组现场（读数还没修正）没过、当时退了回去。
  */
 export function compactRules(opts: CompactRulesOptions = {}): string {
   const { force = true, recall = true, autoTruncates = true, manifest = true, perception = true } = opts
