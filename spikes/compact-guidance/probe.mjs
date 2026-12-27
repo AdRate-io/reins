@@ -23,6 +23,7 @@
  *   node spikes/compact-guidance/probe.mjs deepseek --cells C1 --arms new --repeats 1 --dump <f.jsonl>
  *   node spikes/compact-guidance/probe.mjs --report <a.jsonl,b.jsonl>
  *   node spikes/compact-guidance/probe.mjs --blind <a.jsonl,b.jsonl> --out <目录>   打乱去臂名（只放 D 组），出 rows.jsonl 给复判、key.json 留着揭盲
+ *   node spikes/compact-guidance/probe.mjs --dry --check <a.jsonl,b.jsonl> --arms new2   首请求与真跑记录逐字比对（免费）
  *   --arms old --step 1 可按臂拆进程并行（缓存本就按臂分）；--step 不收 --cells / --repeats
  *   --limit 2 累计花费到几美元就不再起新会话（缺省 2，缓存读按实价计）
  */
@@ -663,10 +664,36 @@ async function show(cell) {
   }
 }
 
+/**
+ * 免费的逐字比对：干跑 `--arms` 指定的臂，首个请求体与真跑记录里 new2 臂同模型、同格的摘要比。
+ * 改库前用 new2 自比，证明比对本身可信；改库后换成走库里真实路径的臂，相同才能沿用真跑的结论
+ */
+async function check(rows) {
+  const want = new Map()
+  for (const r of rows.filter((r) => r.arm === "new2" && r.firstHash)) {
+    const key = `${r.m} ${r.cell}`
+    if (want.has(key) && want.get(key) !== r.firstHash) throw new Error(`${key}: recorded requests differ`)
+    want.set(key, r.firstHash)
+  }
+  let bad = 0
+  for (const arm of list(opt("--arms", "new2")))
+    for (const [key, hash] of want) {
+      const [m, cell] = key.split(" ")
+      const same = (await run(m, cell, arm)).firstHash === hash
+      if (!same) bad++
+      console.log(`${same ? "✓" : "✗"} ${key} ${arm}`)
+    }
+  console.log(bad ? `⚠ ${bad} 格与真跑的请求不同` : `${want.size} 格与真跑的请求逐字相同`)
+  if (bad) process.exitCode = 1
+}
+
 if (opt("--report", undefined)) report(readRows(opt("--report")))
 else if (opt("--blind", undefined)) {
   if (!opt("--out", undefined)) throw new Error("--blind needs --out <dir>")
   blind(readRows(opt("--blind")), opt("--out"))
+} else if (opt("--check", undefined)) {
+  if (!DRY) throw new Error("--check needs --dry")
+  await check(readRows(opt("--check")))
 } else if (DRY) {
   if (opt("--show", undefined)) await show(opt("--show"))
   else await dryRun()
