@@ -1,5 +1,5 @@
 /**
- * recall —— 按 seq 逐字取回一条被折叠的工具结果或用户消息（E3c，技术方案 §9.2；用户消息 2026-11-24）。
+ * recall —— 按 seq 逐字取回一条被折叠的工具结果、用户消息，或模型自己给用户的答复（E3c，技术方案 §9.2）。
  *
  * 为什么要有它：整理是模型自己的取舍，两个模型族的实测都把"复核过的字段值"整理成了"状态正常"一句结论，
  * 被问到时只能说"摘要里没留，可以重查"——而重查要宿主工具、且查到的是现在的值不是当时的值。原件本来就在
@@ -13,9 +13,8 @@
  * 取回的内容再次进入上下文，是模型有意识的花费；结果超过外溢上限时由 spill 模块照常处理（recall 不在它的排除名单里）。
  * 已外溢的原件事件里只剩预览，这里不复述预览，而是指向 blob 让模型用 fetch_blob 读全文。
  *
- * 用户消息（2026-11-24，AdRate 建议 17 第一步）：用户贴的截图随旧轮被折叠后原本取不回。清单列全部用户消息
- * 还是只列带媒体的由 `manifest.userText` 定，这里一律接受任何 user_message 的 seq——取回的是原话，拒绝纯文本消息没有意义。取回内容以 tool_result 进上下文，
- * 缺省 untrusted：旧消息重读一遍是"看资料"，不该被当成新指令再执行一次，这正是想要的。
+ * 用户消息与答复：一律接受任何 user_message / model_text 的 seq，不管目录里列没列——取回的是原话，拒绝没有意义；思考不收。
+ * 取回内容以 tool_result 进上下文，缺省 untrusted：旧消息重读一遍是"看资料"，不该被当成新指令再执行一次，这正是想要的。
  */
 import {
   type ContentPart,
@@ -83,18 +82,20 @@ function digest(args: unknown, max = 200): string {
 }
 
 type UserMessageEvent = CoreEventOf<"core.user_message">
+type ModelTextEvent = CoreEventOf<"core.model_text">
 
 interface Located {
   result?: ToolResultEvent
   call?: ToolCallEvent
-  user?: UserMessageEvent
+  /** 一句原话：用户消息，或模型自己的正文 */
+  said?: UserMessageEvent | ModelTextEvent
   foundType?: string
 }
 
-/** 在本会话日志里找 seq 对应的 tool_result 及其 tool_call，或 user_message */
+/** 在本会话日志里找 seq 对应的 tool_result 及其 tool_call，或 user_message / model_text */
 async function locate(ctx: ToolContext, seq: number): Promise<Located> {
   let result: ToolResultEvent | undefined
-  let user: UserMessageEvent | undefined
+  let said: Located["said"]
   let foundType: string | undefined
   const calls = new Map<string, ToolCallEvent>()
   for await (const e of ctx.log.read(ctx.sessionId)) {
@@ -102,8 +103,8 @@ async function locate(ctx: ToolContext, seq: number): Promise<Located> {
     if (e.seq === seq) {
       foundType = e.type
       if (e.type === "core.tool_result") result = e as ToolResultEvent
-      if (e.type === "core.user_message") {
-        user = e as UserMessageEvent
+      if (e.type === "core.user_message" || e.type === "core.model_text") {
+        said = e as UserMessageEvent | ModelTextEvent
         break
       }
     }
@@ -115,7 +116,7 @@ async function locate(ctx: ToolContext, seq: number): Promise<Located> {
     const call = calls.get(result.payload.toolCallId)
     if (call) out.call = call
   }
-  if (user) out.user = user
+  if (said) out.said = said
   if (foundType) out.foundType = foundType
   return out
 }
@@ -138,21 +139,24 @@ export async function recallResult(
   args: RecallArgs,
   ctx: ToolContext,
 ): Promise<{ content: ContentPart[]; isError: boolean }> {
-  const { result, call, user, foundType } = await locate(ctx, args.seq)
-  if (user) {
+  const { result, call, said, foundType } = await locate(ctx, args.seq)
+  if (said) {
     // 写明作者与来源（与 session_read 同一口径）：分支回复、分支任务、宿主投递不是用户说的
-    const source = typeof user.provenance?.source === "string" ? user.provenance.source : undefined
+    const source = typeof said.provenance?.source === "string" ? said.provenance.source : undefined
+    const what = said.type === "core.model_text" ? "your reply" : `${authorOf(said.actor, source)} message`
+    const content: ContentPart[] =
+      said.type === "core.model_text" ? [{ type: "text", text: said.payload.text }] : said.payload.content
     // 送达时刻跟着原话回来（与降级层用户消息时间前缀同一写法）：被折叠的消息连同时间一起消失，取回时也要拿得回
-    const sent = utcMinuteOf(user.at)
-    const from = `${authorOf(user.actor, source)} message seq ${args.seq}${sent ? `, sent at ${sent}` : ""}`
-    if (args.media !== undefined) return oneMedia(user.payload.content, args.seq, args.media, from)
+    const sent = utcMinuteOf(said.at)
+    const from = `${what} seq ${args.seq}${sent ? `, sent at ${sent}` : ""}`
+    if (args.media !== undefined) return oneMedia(content, args.seq, args.media, from)
     const header = `[Recalled ${from}. Original content follows verbatim.]`
-    return { content: [{ type: "text", text: header }, ...user.payload.content], isError: false }
+    return { content: [{ type: "text", text: header }, ...content], isError: false }
   }
   if (!result) {
     return fail(
       foundType
-        ? `seq ${args.seq} is a ${foundType.replace(/^core\./, "")} event, not a tool result or user message. Pass a seq from a summary's list.`
+        ? `seq ${args.seq} is a ${foundType.replace(/^core\./, "")} event, not a tool result, a user message or one of your replies. Pass a seq from the list under a summary.`
         : `No event with seq ${args.seq} in this session.`,
     )
   }

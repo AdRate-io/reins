@@ -156,9 +156,16 @@ function receipt(plan: Extract<CompactPlan, { ok: true }>, withRecall: boolean):
       `${plan.media.length} folded user message(s) with images, video or audio are listed under the summary${withRecall ? ` and can be brought back verbatim with ${RECALL_TOOL_NAME}({ seq })` : ""}.`,
     )
   }
-  if (plan.users.length > 0) {
+  const users = plan.messages.filter((m) => m.kind === "user").length
+  const replies = plan.messages.length - users
+  if (users > 0) {
     parts.push(
-      `${plan.users.length} folded user message(s) are listed under the summary${withRecall ? ` and can be brought back verbatim with ${RECALL_TOOL_NAME}({ seq })` : ""}.`,
+      `${users} folded user message(s) are listed under the summary${withRecall ? ` and can be brought back verbatim with ${RECALL_TOOL_NAME}({ seq })` : ""}.`,
+    )
+  }
+  if (replies > 0) {
+    parts.push(
+      `${replies} of your folded replies are listed under the summary${withRecall ? ` and can be brought back verbatim with ${RECALL_TOOL_NAME}({ seq })` : ""}.`,
     )
   }
   if (plan.payload.pinsKept.length > 0)

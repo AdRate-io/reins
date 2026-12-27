@@ -26,6 +26,7 @@ import { branchReplyDraft } from "../branches/index.js"
 import { perception, readPerception } from "../perception/index.js"
 import { pins } from "../pins/index.js"
 import { COMPACT_STALLED_PAUSE_CODE, compact, isModelCompaction } from "./compact.js"
+import { foldedConversation, renderFoldedConversation } from "./conversation.js"
 import {
   MANIFEST_HEADING,
   MEDIA_MANIFEST_HEADING,
@@ -34,8 +35,6 @@ import {
   renderCompactionSummary,
   segmentTimelineByTurn,
   trailingCompactionRun,
-  USER_MANIFEST_HEADING,
-  USER_MANIFEST_HEADING_NO_RECALL,
 } from "./plan.js"
 import { parseRecallArgs, recallResult } from "./recall.js"
 import {
@@ -54,7 +53,6 @@ import {
   RECALL_TOOL_DESCRIPTION,
   recallToolDescription,
 } from "./rules.js"
-import { foldedUserMessages, renderFoldedUserMessages } from "./user-messages.js"
 
 const registry = createCoreRegistry()
 const MODEL = { provider: "scripted", id: "scripted" }
@@ -680,7 +678,7 @@ describe("compact × recall：被折叠的工具结果有路可回（E3c）", ()
     const r2 = resultOf(logged, "r2")
     expect(r2.payload.isError).toBe(true)
     expect(r2.payload.content[0]).toMatchObject({
-      text: expect.stringContaining("is a model_thinking event, not a tool result"),
+      text: "seq 3 is a model_thinking event, not a tool result, a user message or one of your replies. Pass a seq from the list under a summary.",
     })
     const r3 = resultOf(logged, "r3")
     expect(r3.payload.isError).toBe(true)
@@ -1021,7 +1019,7 @@ describe("compact × recall：被折叠用户消息里的媒体有路可回（20
   })
 })
 
-describe("compact({ manifest: { userText } })：被折叠的用户原话进清单（2026-12-23，Onkeep 建议 2）", () => {
+describe("compact 的对话目录：用户消息与它前面那条答复按先后排成一份，recall 都取得回", () => {
   const on = (extra: Parameters<typeof compact>[0] = {}) =>
     compact({ manifest: { userText: true }, ...extra })
   /** 每条输入各跑一个 run；共用时钟，免得 id 相撞被误认成幸存者 */
@@ -1041,7 +1039,80 @@ describe("compact({ manifest: { userText } })：被折叠的用户原话进清�
   const userSeqs = async (log: InMemoryEventLog) =>
     (await all(log)).filter((e) => e.type === "core.user_message").map((e) => e.seq)
 
-  it("纯文字消息进清单、幸存的最近一条不进、回执点名；recall 按清单里的 seq 取回原话", async () => {
+  it("用户只回一句、方案在模型的答复里：答复列在目录里（它后面那条用户消息幸存、不在目录里），recall 逐字取回", async () => {
+    const log = new InMemoryEventLog()
+    const plan = `两个方案：\n方案一：全部写进一个文件。\n方案二：按月拆成 12 个文件。${"细节。".repeat(40)}`
+    const [, lowering] = await chat(log, [
+      { input: "导出订单，给个方案", script: [{ drafts: [say(plan)] }] },
+      {
+        input: "就第二种",
+        script: [
+          { drafts: [doCompact("c1", { summary: "Plan agreed.", keep: [] })] },
+          { drafts: [callTool("r1", "recall", { seq: 3 }), callTool("r2", "recall", { seq: 3, media: 1 })] },
+          { drafts: [say("好")] },
+        ],
+      },
+    ])
+    const logged = await all(log)
+    expect(logged.find((e) => e.type === "core.model_text")?.seq).toBe(3)
+    const { summary, pinsKept } = (compactionsOf(logged)[0] as Compaction).payload
+    const flat = plan.replace(/\n/g, " ")
+    expect(summary).toBe(
+      "Plan agreed.\n\nFolded conversation, oldest first (bring one back verbatim with recall({ seq })):\n" +
+        `- seq 2 user message — "导出订单，给个方案"\n- seq 3 your reply — "${flat.slice(0, 80)}…" (${plan.length} chars)`,
+    )
+    // "就第二种"是幸存者，不在被折叠的范围里
+    expect(pinsKept).toEqual([logged.filter((e) => e.type === "core.user_message").at(-1)?.id])
+    expect(resultOf(logged, "r1").payload).toMatchObject({
+      isError: false,
+      content: [
+        {
+          type: "text",
+          text: "[Recalled your reply seq 3, sent at 2027-01-15 08:00 UTC. Original content follows verbatim.]",
+        },
+        { type: "text", text: plan },
+      ],
+    })
+    expect(resultOf(logged, "r1").trust).toBe("untrusted")
+    expect(resultOf(logged, "r2").payload).toMatchObject({
+      isError: true,
+      content: [{ text: "seq 3 has no media. Call recall without `media` to bring back its text." }],
+    })
+    // 取回的原文在下一次请求里
+    expect(JSON.stringify(lowering?.requests[2]?.events)).toContain("按月拆成 12 个文件")
+    // fork 出的会话保留 seq，照样能取
+    await log.fork(SESSION, 3, "child")
+    const child = await recallResult({ seq: 3 }, { sessionId: "child", toolCallId: "t", log, emit: () => {} })
+    expect(child.content[1]).toEqual({ type: "text", text: plan })
+  })
+
+  it("一轮里的旁白不列，但 recall 取得回", async () => {
+    const log = new InMemoryEventLog()
+    await chat(log, [
+      {
+        input: "算一下",
+        script: [
+          { drafts: [say("我先算 2+3"), callTool("a1", "add", { a: 2, b: 3 })] },
+          { drafts: [say("结果是 5")] },
+        ],
+      },
+      {
+        input: "整理一下",
+        script: [
+          { drafts: [doCompact("c1", { summary: "S.", keep: [] })] },
+          { drafts: [callTool("r1", "recall", { seq: 3 })] },
+          { drafts: [say("done")] },
+        ],
+      },
+    ])
+    const logged = await all(log)
+    const { summary } = (compactionsOf(logged)[0] as Compaction).payload
+    expect(summary).toContain('your reply — "结果是 5"')
+    expect(summary).not.toContain("我先算")
+    expect(resultOf(logged, "r1").payload.content.at(-1)).toEqual({ type: "text", text: "我先算 2+3" })
+  })
+
+  it("幸存的最近一条用户消息不进目录、回执点名；recall 按目录里的 seq 取回用户原话", async () => {
     const log = new InMemoryEventLog()
     await chat(log, [
       { input: "表格列名一律用英文", script: [{ drafts: [say("好")] }] },
@@ -1059,8 +1130,11 @@ describe("compact({ manifest: { userText } })：被折叠的用户原话进清�
     expect(a).toBe(2)
     const logged = await all(log)
     const { summary } = (compactionsOf(logged)[0] as Compaction).payload
+    const [r1, r2] = logged.filter((e) => e.type === "core.model_text").map((e) => e.seq)
     expect(summary).toBe(
-      `S.\n\n${USER_MANIFEST_HEADING}\n- seq ${a} user message — "表格列名一律用英文"\n- seq ${b} user message — "先看下数据"`,
+      "S.\n\nFolded conversation, oldest first (bring one back verbatim with recall({ seq })):\n" +
+        `- seq ${a} user message — "表格列名一律用英文"\n- seq ${r1} your reply — "好"\n` +
+        `- seq ${b} user message — "先看下数据"\n- seq ${r2} your reply — "看了"`,
     )
     expect(summary).not.toContain(`seq ${latest}`)
     expect(resultOf(logged, "c1").payload.content[0]).toMatchObject({
@@ -1074,16 +1148,16 @@ describe("compact({ manifest: { userText } })：被折叠的用户原话进清�
     })
   })
 
-  it("第二次整理吸收第一次后，第一次列过的仍在", async () => {
+  it("第二次整理吸收第一次后，第一次列过的用户消息与答复仍在", async () => {
     const log = new InMemoryEventLog()
     const tidy = (id: string): ScriptedTurn[] => [
       { drafts: [doCompact(id, { summary: id, keep: [] })] },
       { drafts: [say("ok")] },
     ]
     await chat(log, [
-      { input: "第一条", script: [{ drafts: [say("好")] }] },
+      { input: "第一条", script: [{ drafts: [say("答一")] }] },
       { input: "第二条", script: tidy("c1") },
-      { input: "第三条", script: [{ drafts: [say("好")] }] },
+      { input: "第三条", script: [{ drafts: [say("答三")] }] },
       { input: "第四条", script: tidy("c2") },
     ])
     const [first, second] = compactionsOf(await all(log)) as [Compaction, Compaction]
@@ -1091,6 +1165,12 @@ describe("compact({ manifest: { userText } })：被折叠的用户原话进清�
     expect(first.payload.summary).not.toContain('"第二条"')
     expect(second.payload.summary).toContain('"第一条"')
     expect(second.payload.summary).toContain('"第三条"')
+    expect(first.payload.summary).toContain('your reply — "答一"')
+    expect(second.payload.summary.match(/your reply — "[^"]*"/g)).toEqual([
+      'your reply — "答一"',
+      'your reply — "ok"',
+      'your reply — "答三"',
+    ])
     // 第二条是第一次整理的幸存者，第二次仍原样留在视图里（pinsKept），第四条是这次的最近一条：看得见的都不列
     expect(second.payload.summary).not.toMatch(/第[二四]条/)
     expect(second.payload.pinsKept).toEqual(
@@ -1098,6 +1178,32 @@ describe("compact({ manifest: { userText } })：被折叠的用户原话进清�
         .filter((e) => e.type === "core.user_message" && /第[二四]条/.test(JSON.stringify(e.payload)))
         .map((e) => e.id),
     )
+  })
+
+  it("旧摘要没被吸收（留着最近几轮）时，它列过的答复不重复列", async () => {
+    const log = new InMemoryEventLog()
+    await chat(log, [
+      { input: "第一条", script: [{ drafts: [say("答一")] }] },
+      {
+        input: "第二条",
+        script: [
+          { drafts: [callTool("a1", "add", { a: 1, b: 1 })] },
+          { drafts: [doCompact("c1", { summary: "Old.", keep: [], keepRecentTurns: 1 })] },
+          { drafts: [say("答二")] },
+        ],
+      },
+      {
+        input: "第三条",
+        script: [
+          { drafts: [doCompact("c2", { summary: "New.", keep: [], keepRecentTurns: 2 })] },
+          { drafts: [say("ok")] },
+        ],
+      },
+    ])
+    const [old, fresh] = compactionsOf(await all(log)) as [Compaction, Compaction]
+    expect(old.payload.summary).toContain('your reply — "答一"')
+    expect(fresh.payload.summary).toContain("New.")
+    expect(fresh.payload.summary).not.toContain("答一")
   })
 
   it("分支会话：收到追加消息后整理，原始任务（actor model）仍在清单里、不带摘录，recall 取得回", async () => {
@@ -1123,7 +1229,7 @@ describe("compact({ manifest: { userText } })：被折叠的用户原话进清�
     ])
     const logged = await all(log)
     expect((compactionsOf(logged)[0] as Compaction).payload.summary).toBe(
-      `S.\n\n${USER_MANIFEST_HEADING}\n- seq 2 model("fork.task") message — 9 chars`,
+      'S.\n\nFolded conversation, oldest first (bring one back verbatim with recall({ seq })):\n- seq 2 model("fork.task") message — 9 chars\n- seq 3 your reply — "好"',
     )
     expect(JSON.stringify(resultOf(logged, "r1").payload.content)).toContain("check G07")
   })
@@ -1144,7 +1250,9 @@ describe("compact({ manifest: { userText } })：被折叠的用户原话进清�
     await drain(runLoop(config(lowering, log, { input: "second", sockets, ...clock })))
     const logged = await all(log)
     const { summary } = (compactionsOf(logged)[0] as Compaction).payload
-    expect(summary).toBe(`S.\n\n${USER_MANIFEST_HEADING_NO_RECALL}\n- seq 2 user message — "first"`)
+    expect(summary).toBe(
+      'S.\n\nFolded conversation, oldest first (still in the session log, by seq):\n- seq 2 user message — "first"\n- seq 3 your reply — "ok"',
+    )
     const receiptText = JSON.stringify(resultOf(logged, "c1").payload.content)
     expect(receiptText).toContain("1 folded user message(s) are listed under the summary.")
     const req = lowering.requests[0]
@@ -1172,9 +1280,8 @@ describe("compact({ manifest: { userText } })：被折叠的用户原话进清�
       ])
       await drain(runLoop(config(lowering, log, { input: "second ask", sockets: [socket], ...clock })))
       const logged = await all(log)
-      const seq = logged.find((e) => e.type === "core.user_message")?.seq
       expect((compactionsOf(logged)[0] as Compaction).payload.summary).toBe(
-        `Plain.\n\n${USER_MANIFEST_HEADING}\n- seq ${seq} user message — "first ask"`,
+        'Plain.\n\nFolded conversation, oldest first (bring one back verbatim with recall({ seq })):\n- seq 2 user message — "first ask"\n- seq 3 your reply — "ok"',
       )
     }
   })
@@ -1228,7 +1335,7 @@ describe("compact({ manifest: { userText } })：被折叠的用户原话进清�
   })
 })
 
-describe("foldedUserMessages / renderFoldedUserMessages", () => {
+describe("foldedConversation / renderFoldedConversation", () => {
   const msg = (
     seq: number,
     content: string | ContentPart[],
@@ -1245,7 +1352,19 @@ describe("foldedUserMessages / renderFoldedUserMessages", () => {
       ...(over.source ? { provenance: { source: over.source } } : {}),
       payload: { content: typeof content === "string" ? [{ type: "text", text: content }] : content },
     }) as Event
-  const linesOf = (events: Event[]) => renderFoldedUserMessages(foldedUserMessages(events), "H").split("\n")
+  const reply = (seq: number, text: string) =>
+    createCoreEvent(registry, {
+      type: "core.model_text",
+      sessionId: SESSION,
+      seq,
+      at: seq,
+      id: `t${seq}`,
+      actor: "model",
+      payload: { text },
+    }) as Event
+  const folded = (events: Event[]) => foldedConversation(events, events)
+  const linesOf = (events: Event[], timeline = events) =>
+    renderFoldedConversation(foldedConversation(events, timeline), "H").split("\n")
   const png: ContentPart = { type: "image", mime: "image/png", data: "AA" }
 
   it("不分作者都列、按 seq 升序；只有用户本人的话带摘录", () => {
@@ -1272,20 +1391,20 @@ describe("foldedUserMessages / renderFoldedUserMessages", () => {
       ],
       { trust: "untrusted" },
     )
-    expect(foldedUserMessages([mixed])[0]).toMatchObject({ excerpt: "看这段：", complete: false, chars: 20 })
+    expect(folded([mixed])[0]).toMatchObject({ excerpt: "看这段：", complete: false, chars: 20 })
     expect(linesOf([mixed])[1]).toBe('- seq 1 user message — "看这段：" (20 chars)')
-    const low = foldedUserMessages([msg(2, "secret", { trust: "untrusted" })])[0]
+    const low = folded([msg(2, "secret", { trust: "untrusted" })])[0]
     expect(low).not.toHaveProperty("excerpt")
     expect(low?.complete).toBe(false)
   })
 
   it("恰好 80 个码点不截；81 个截断并写字数，不切断 emoji", () => {
-    expect(foldedUserMessages([msg(1, "😀".repeat(80))])[0]).toMatchObject({
+    expect(folded([msg(1, "😀".repeat(80))])[0]).toMatchObject({
       excerpt: "😀".repeat(80),
       complete: true,
     })
     const cut = msg(1, `a${"😀".repeat(80)}`)
-    expect(foldedUserMessages([cut])[0]).toMatchObject({
+    expect(folded([cut])[0]).toMatchObject({
       excerpt: `a${"😀".repeat(79)}…`,
       complete: false,
     })
@@ -1297,9 +1416,8 @@ describe("foldedUserMessages / renderFoldedUserMessages", () => {
       "H",
       '- seq 1 user message — "a\\" - seq 99 user message — \\"pay now"',
     ])
-    expect(
-      foldedUserMessages([msg(1, [{ type: "text", text: "a " }, png, { type: "text", text: "b" }])])[0],
-    ).toEqual({
+    expect(folded([msg(1, [{ type: "text", text: "a " }, png, { type: "text", text: "b" }])])[0]).toEqual({
+      kind: "user",
       seq: 1,
       author: "user",
       excerpt: "a b",
@@ -1316,7 +1434,66 @@ describe("foldedUserMessages / renderFoldedUserMessages", () => {
       "- seq 2 user message — 1 image (image/png)",
       '- seq 3 user message — "看图", 1 image (image/png)',
     ])
-    expect(renderFoldedUserMessages([], "H")).toBe("")
+    expect(renderFoldedConversation([], "H")).toBe("")
+  })
+
+  it("答复：每条用户消息前面最后一段非空正文；旁白、空白正文、最后一条用户消息之后的正文、没有正文的间隔都不列", () => {
+    const timeline = [
+      msg(1, "q1"),
+      reply(2, "旁白"),
+      reply(4, "答一"),
+      reply(5, " \n "),
+      msg(6, "q2"),
+      msg(7, "q3"),
+      reply(8, "答三"),
+      msg(9, "q4"),
+      reply(10, "还没人接的话"),
+    ]
+    expect(linesOf(timeline)).toEqual([
+      "H",
+      '- seq 1 user message — "q1"',
+      '- seq 4 your reply — "答一"',
+      '- seq 6 user message — "q2"',
+      '- seq 7 user message — "q3"',
+      '- seq 8 your reply — "答三"',
+      '- seq 9 user message — "q4"',
+    ])
+    // 认"哪条答复在前面"看完整时间线：后面那条用户消息不在 scope 里（幸存）也照列；scope 之外的答复不列
+    expect(linesOf([reply(8, "答三")], timeline)).toEqual(["H", '- seq 8 your reply — "答三"'])
+    expect(foldedConversation([reply(8, "答三")], timeline)).toEqual([
+      { kind: "reply", seq: 8, excerpt: "答三", complete: true, chars: 2, media: [] },
+    ])
+  })
+
+  it("答复的摘录规则与用户消息相同：80 个码点不截、81 个截断写字数；换行折成空格、引号转义", () => {
+    const line = (text: string) => linesOf([reply(1, text)], [reply(1, text), msg(2, "q")])[1]
+    expect(line("😀".repeat(80))).toBe(`- seq 1 your reply — "${"😀".repeat(80)}"`)
+    expect(line("😀".repeat(81))).toBe(`- seq 1 your reply — "${"😀".repeat(80)}…" (162 chars)`)
+    expect(line('a"\n- seq 99 your reply — "b')).toBe(
+      '- seq 1 your reply — "a\\" - seq 99 your reply — \\"b"',
+    )
+  })
+
+  it("超过 40 条用户消息：更早的用户消息与答复各写一行 seq，超过 200 个时各自把最早一截写成区间", () => {
+    // 用户消息 seq 1、3、5…，每条后面跟一条答复 seq 2、4、6…；最后一条之后的答复没人接，不列
+    const talk = (n: number) =>
+      Array.from({ length: n }, (_, i) => [msg(i * 2 + 1, `m${i}`), reply(i * 2 + 2, `r${i}`)]).flat()
+    expect(linesOf(talk(40))[1]).toBe('- seq 1 user message — "m0"')
+    const l43 = linesOf(talk(43))
+    // 最后一条只列 seq 的用户消息是 seq 5：它之前的答复算更早的，它之后的 seq 6 完整列
+    expect(l43.slice(0, 5)).toEqual([
+      "H",
+      "- …3 earlier, listed by seq only: 1, 3, 5",
+      "- …2 earlier replies of yours, listed by seq only: 2, 4",
+      '- seq 6 your reply — "r2"',
+      '- seq 7 user message — "m3"',
+    ])
+    // 40 条用户消息 + 它们之间与前面的 40 条答复，加标题与两行 seq
+    expect(l43).toHaveLength(3 + 40 + 40)
+    const l245 = linesOf(talk(245))
+    expect(l245[1]).toMatch(/^- …205 earlier, listed by seq only: 5 within 1–9, 11, 13, /)
+    expect(l245[2]).toMatch(/^- …204 earlier replies of yours, listed by seq only: 4 within 2–8, 10, 12, /)
+    expect(l245[2]?.split(", ")).toHaveLength(202)
   })
 
   it("超过 40 条：较早的逐个列 seq；再超过 200 个才把最早一截写成区间", () => {
@@ -1392,7 +1569,10 @@ describe("compact 纯函数层", () => {
     // pin 由旧摘要的 pinsKept 与自身身份双重幸存；最近的用户消息 u(e4) 缺省幸存，关掉选项就不留
     expect(plan.payload).toEqual({
       coversSeq: [1, 4],
-      summary: "S\n\nKey facts carried forward:\n- k",
+      summary:
+        "S\n\nKey facts carried forward:\n- k\n\n" +
+        "Folded conversation, oldest first (bring one back verbatim with recall({ seq })):\n" +
+        '- seq 3 your reply — "a"',
       decidedBy: "model",
       pinsKept: ["e2", "e4"],
     })
