@@ -1168,6 +1168,42 @@ describe("compact 的对话目录：用户消息与它前面那条答复按先�
     )
   })
 
+  it("答复与工具结果先被机械裁掉、兜底摘要里不摘正文，下次模型整理从完整时间线补回目录", async () => {
+    const log = new InMemoryEventLog()
+    const clock = deterministic()
+    const run = (input: string, script: ScriptedTurn[]) =>
+      drain(
+        runLoop(
+          config(new ScriptedLowering(script, { capabilities: { contextWindow: 1000 } }), log, {
+            input,
+            // 每条事件按 100 token 估：过 8 条就机械裁剪；不请模型整理，让它先裁
+            projection: { estimate: () => 100 },
+            sockets: [compact({ force: false })],
+            ...clock,
+          }),
+        ),
+      )
+    await run("给个方案", [{ drafts: [say("方案二：按月拆")] }])
+    await run("就第二种", [
+      ...[1, 2, 3, 4].map((i) => ({ drafts: [callTool(`t${i}`, "add", { a: i, b: 1 })] })),
+      { drafts: [doCompact("c1", { summary: "S." })] },
+      { drafts: [say("ok")] },
+    ])
+    const logged = await all(log)
+    const [cut, own] = compactionsOf(logged) as [Compaction, Compaction]
+    expect([cut.payload.decidedBy, own.payload.decidedBy]).toEqual(["threshold", "model"])
+    // 前提成立：答复与第一条工具结果都在机械裁剪的范围里，兜底摘要没有摘答复
+    const reply = logged.find((e) => e.type === "core.model_text")?.seq as number
+    const first = resultOf(logged, "t1").seq
+    for (const seq of [reply, first]) {
+      expect(seq).toBeGreaterThanOrEqual(cut.payload.coversSeq[0])
+      expect(seq).toBeLessThanOrEqual(cut.payload.coversSeq[1])
+    }
+    expect(cut.payload.summary).not.toContain("按月拆")
+    expect(own.payload.summary).toContain(`- seq ${reply} your reply — "方案二：按月拆"`)
+    expect(own.payload.summary).toContain(`- seq ${first} add(`)
+  })
+
   it("旧摘要没被吸收（留着最近几轮）时，它列过的答复不重复列", async () => {
     const log = new InMemoryEventLog()
     await chat(log, [
