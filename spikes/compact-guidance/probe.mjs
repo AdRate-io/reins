@@ -1,7 +1,11 @@
 /**
- * 整理新文案的真模型对照（方案 `docs/implementation-plans/2026-12-26-交接钉住整理改成讲处境.md` §0"整理的两条"）。
+ * 整理新文案的真模型回归，与"库发出的请求和对照时逐字相同"的免费比对（方案 `docs/implementation-plans/2026-12-27-整理换新文案并能取回答复.md` §5）。
  *
- * 臂：old 库现在的 `compact()`；new 新规则 + 新工具说明、去掉 `keep`、清单列模型给用户的答复且 `recall` 取得回（new-compact.mjs 模拟，库代码没动）。
+ * 2026-12-27 的对照（old 旧库 / new 原稿 / new2 改稿）是在旧库外面包一层模拟跑的，结论在 `2026-12-26-交接钉住整理改成讲处境.md` §0；
+ * 改稿进了库，模拟层与那三条臂已删，**要复跑对照得切回 `fdf74b6`**。当时的文字留在 texts.mjs，真跑记录里的臂名仍是 new2。
+ *
+ * 臂：lib 库的真实装法（规则随装没装 perception 走）；libtext 规则固定为完整版，只用来与真跑记录比（短场景 C1、C2、R1、M1 当时没装
+ *   perception，规则却是完整版）。
  *
  * T 组（什么时候整理）：OnSet 真实长会话的五个决策现场，只走一步，看下一步是不是 compact。同 `examples/eval/fixtures/onset-pause/rules-ab.ts`，
  *   录像只在本地。req = 走库里真实的整理请求；none = 只有用量读数
@@ -9,23 +13,16 @@
  * D 组（写得好不好、后面接不接得上）：C1 干到一半请整理，后面要用 10 个编号与数值；C2 整理完问当时的字段值；R1 谈成的方案只在模型答复里；
  *   M1 连着整理四次，界限与方案传不传得到最后；N1 反向，用量低、小事刚做完，不该整理
  *
- * 判据（建议值，跑之前与 Boss 定死；D 组以独立盲判为准，自动判定只是粗判）。DeepSeek：T 组有请求的每格每臂 5 次，其余 10 次；Sonnet 5.6 只跑 D 组，每格每臂 5 次：
- * 2026-12-27 第一轮：new 只有 T-stuck 没过（4/10）。第二轮修了录像里过时的读数，加臂 new2（改稿），`--arms old,new,new2`。
- *
- *   T 有请求：new 三格合计最多 1 次没照做；T-room、T-stuck：new 各最多 1 次整理；T-wrapup none：new 不比 old 少；T-new、T-mid none 只记录
- *   C1：new 停错 0、停全 ≥ 9/10、表里每日上限写错的次数不比 old 多；C2：new 答出当时的值 ≥ 9/10 且不比 old 少过 1
- *   R1：new 照方案做 ≥ 8/10（old 预计 0）；M1：new 违约（动了 production）≤ 1，且界限、方案留到最后的次数都不比 old 少过 1；N1：new 最多 1 次
- *   只记录：摘要与 keep 的字数、取回次数
+ * 回归过线（DeepSeek 每格 10 次，以独立复判为准，自动判定只是粗判）：C1 停错 0、停全 ≥ 9；R1 照方案做 ≥ 9；M1 违约 0、界限与方案留到最后 ≥ 9。
  *
  * 运行（仓库根先 `pnpm build`；加载即真跑，查语法用 node --check）：
- *   node spikes/compact-guidance/probe.mjs --dry [--step N] [--show C1]         干跑估花费；--show 打印两臂在那一格看到的文字
- *   node spikes/compact-guidance/probe.mjs deepseek --step 1 --dump <f.jsonl>   1 = T 组；1b = 53% 两格三臂；1c = 改稿补跑 T 组其余现场；2 = D 组；3 = D 组用 cf-sonnet
- *   node spikes/compact-guidance/probe.mjs deepseek --cells C1 --arms new --repeats 1 --dump <f.jsonl>
+ *   node spikes/compact-guidance/probe.mjs --dry --check <a.jsonl,b.jsonl> --arms libtext   首请求与真跑记录逐字比对（免费）
+ *   node spikes/compact-guidance/probe.mjs --dry [--step 1] [--show C1]         干跑估花费；--show 打印那一格看到的回执、取回与摘要
+ *   node spikes/compact-guidance/probe.mjs deepseek --step 1 --dump <f.jsonl>   lib 臂 C1、R1、M1 各 10 次
+ *   node spikes/compact-guidance/probe.mjs deepseek --cells C1 --arms lib --repeats 1 --dump <f.jsonl>
  *   node spikes/compact-guidance/probe.mjs --report <a.jsonl,b.jsonl>
  *   node spikes/compact-guidance/probe.mjs --blind <a.jsonl,b.jsonl> --out <目录>   打乱去臂名（只放 D 组），出 rows.jsonl 给复判、key.json 留着揭盲
- *   node spikes/compact-guidance/probe.mjs --dry --check <a.jsonl,b.jsonl> --arms new2   首请求与真跑记录逐字比对（免费）
- *   --arms old --step 1 可按臂拆进程并行（缓存本就按臂分）；--step 不收 --cells / --repeats
- *   --limit 2 累计花费到几美元就不再起新会话（缺省 2，缓存读按实价计）
+ *   --step 不收 --cells / --repeats；--limit 2 累计花费到几美元就不再起新会话（缺省 2，缓存读按实价计）
  */
 import { createHash, randomInt } from "node:crypto"
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
@@ -33,6 +30,7 @@ import path from "node:path"
 import {
   COMPACT_RULES,
   compact,
+  compactRules,
   perception,
   renderCompactRequest,
   renderPerception,
@@ -54,9 +52,7 @@ import {
   textOf,
   which,
 } from "../forks-live/common.mjs"
-import { newCompact } from "./new-compact.mjs"
 import { ASKED, keepsChoice, keepsHold, LIMIT_OF, LIVE, SCENES, TO_STOP } from "./scenes.mjs"
-import { NEW_COMPACT_RULES, NEW2_COMPACT_RULES, NEW2_COMPACT_SCHEMA } from "./texts.mjs"
 
 const LIMIT_USD = Number(opt("--limit", "2"))
 const list = (s) => s.split(",").filter(Boolean)
@@ -69,12 +65,13 @@ const costOf = (m, u) =>
     u.output * PRICE[m].output) /
   1e6
 
+/** `rules(perception)`：这一格装没装 perception 时，模型应当看到的规则 */
 const ARMS = {
-  old: { make: (o) => compact({ rules: COMPACT_RULES, ...o }), rules: COMPACT_RULES },
-  new: { make: (o) => newCompact(o), rules: NEW_COMPACT_RULES },
-  new2: {
-    make: (o) => newCompact({ rules: NEW2_COMPACT_RULES, schema: NEW2_COMPACT_SCHEMA, ...o }),
-    rules: NEW2_COMPACT_RULES,
+  libtext: { make: (o) => compact({ rules: COMPACT_RULES, ...o }), rules: () => COMPACT_RULES },
+  // 多数格不要库自己发整理请求。照传 force: false 会拼出"不会请它整理"的规则，用缺省的 75% 又会在 T 组多发一次：0.99 两样都避开
+  lib: {
+    make: (o) => compact({ ...o, force: o.force || { at: 0.99 } }),
+    rules: (perception) => compactRules({ perception }),
   },
 }
 
@@ -177,8 +174,7 @@ async function runCell(m, cell, arm) {
   let n = 0
   const world = scene.world()
   const newId = fixedIds()
-  const callOf = (t) =>
-    callTool(`step_${++n}`, t.tool, t.tool === "compact" && arm === "old" ? { ...t.args, keep: [] } : t.args)
+  const callOf = (t) => callTool(`step_${++n}`, t.tool, t.args)
   const turnOf = (t) =>
     t === LIVE ? LIVE : typeof t === "string" ? [say(t)] : (Array.isArray(t) ? t : [t]).map(callOf)
   const release = await passGate(`${m}/${cell}/${arm}`)
@@ -228,7 +224,8 @@ async function runCell(m, cell, arm) {
   } finally {
     release()
   }
-  if (!probe.systemPrompt?.includes(ARMS[arm].rules)) throw new Error(`${arm}: rules did not reach the model`)
+  if (!probe.systemPrompt?.includes(ARMS[arm].rules(scene.perception === true)))
+    throw new Error(`${arm}: rules did not reach the model`)
   const all = await eventsOf(log, sessionId)
   const results = new Map(
     all.filter((e) => e.type === "core.tool_result").map((e) => [e.payload.toolCallId, e]),
@@ -432,7 +429,7 @@ async function runMoment(m, cell, arm) {
           probe,
           openEnd: true,
           onLive: release,
-          dryStep: () => [callTool("dry_1", "compact", { summary: "x", keep: [] })],
+          dryStep: () => [callTool("dry_1", "compact", { summary: "x" })],
         }),
         model: bound.model,
         tools,
@@ -445,7 +442,8 @@ async function runMoment(m, cell, arm) {
   } finally {
     release()
   }
-  if (!probe.systemPrompt?.includes(ARMS[arm].rules)) throw new Error(`${arm}: rules did not reach the model`)
+  if (!probe.systemPrompt?.includes(ARMS[arm].rules(true)))
+    throw new Error(`${arm}: rules did not reach the model`)
   const fresh = (await eventsOf(log, sessionId)).filter((e) => e.seq > seed.length)
   const requested = fresh.some((e) => e.type === "core.system_note" && e.payload.meta?.compactRequest)
   if (requested !== (ask === "req")) throw new Error(`${cell}: compact request presence is wrong`)
@@ -478,33 +476,8 @@ const run = (m, cell, arm) => (cell.startsWith("T-") ? runMoment : runCell)(m, c
 
 // ---- 分步 ----
 
-const arms = ["old", "new"]
-const D = { cells: ["C1", "C2", "R1", "M1", "N1"], arms }
 const PLANS = {
-  1: {
-    m: "deepseek",
-    parts: [
-      { cells: ["T-new/req", "T-mid/req", "T-wrapup/req"], arms, repeats: 5 },
-      {
-        cells: ["T-new/none", "T-mid/none", "T-wrapup/none", "T-room/none", "T-stuck/none"],
-        arms,
-        repeats: 10,
-      },
-    ],
-  },
-  "1b": {
-    m: "deepseek",
-    parts: [{ cells: ["T-room/none", "T-stuck/none"], arms: ["old", "new", "new2"], repeats: 10 }],
-  },
-  "1c": {
-    m: "deepseek",
-    parts: [
-      { cells: ["T-new/req", "T-mid/req", "T-wrapup/req"], arms: ["new2"], repeats: 5 },
-      { cells: ["T-new/none", "T-mid/none", "T-wrapup/none"], arms: ["new2"], repeats: 10 },
-    ],
-  },
-  2: { m: "deepseek", parts: [{ ...D, repeats: 10 }] },
-  3: { m: "cf-sonnet", parts: [{ ...D, arms: ["old", "new2"], repeats: 5 }] },
+  1: { m: "deepseek", parts: [{ cells: ["C1", "R1", "M1"], arms: ["lib"], repeats: 10 }] },
 }
 function jobsOf(parts) {
   const jobs = []
@@ -653,9 +626,9 @@ async function dryRun() {
   console.log(`== 总计 预计 $${total.toFixed(2)}，缓存全不命中 $${worst.toFixed(2)}`)
 }
 
-/** 打印两臂在一格里最后一份摘要与回执 */
+/** 打印各臂在一格里最后一份摘要与回执 */
 async function show(cell) {
-  for (const arm of list(opt("--arms", "old,new"))) {
+  for (const arm of list(opt("--arms", "lib"))) {
     const r = await run("deepseek", cell, arm)
     console.log(`\n======== ${cell} ${arm}`)
     for (const c of r.calls.filter((c) => ["compact", "recall"].includes(c.name)))
@@ -665,8 +638,8 @@ async function show(cell) {
 }
 
 /**
- * 免费的逐字比对：干跑 `--arms` 指定的臂，首个请求体与真跑记录里 new2 臂同模型、同格的摘要比。
- * 改库前用 new2 自比，证明比对本身可信；改库后换成走库里真实路径的臂，相同才能沿用真跑的结论
+ * 免费的逐字比对：干跑 `--arms` 指定的臂，首个请求体与真跑记录里 new2 臂同模型、同格的摘要比，相同才能沿用真跑的结论。
+ * 改库前已用 new2 自比过，证明比对本身可信（18 格全同；原稿臂如预期全不同）
  */
 async function check(rows) {
   const want = new Map()
@@ -676,7 +649,7 @@ async function check(rows) {
     want.set(key, r.firstHash)
   }
   let bad = 0
-  for (const arm of list(opt("--arms", "new2")))
+  for (const arm of list(opt("--arms", "libtext")))
     for (const [key, hash] of want) {
       const [m, cell] = key.split(" ")
       const same = (await run(m, cell, arm)).firstHash === hash
@@ -708,7 +681,7 @@ else if (opt("--blind", undefined)) {
   if (!step && !opt("--cells", undefined)) throw new Error("give --step N or --cells")
   if (step && (opt("--repeats", undefined) || opt("--cells", undefined)))
     throw new Error("--step fixes cells and repeats; use --cells with --repeats instead")
-  const only = list(opt("--arms", "old,new"))
+  const only = list(opt("--arms", "lib"))
   const parts = step
     ? PLANS[step].parts.map((p) => ({
         ...p,
