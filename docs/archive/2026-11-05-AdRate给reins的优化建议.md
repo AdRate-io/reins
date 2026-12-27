@@ -1758,3 +1758,25 @@ reins 全家升到 v0.28.0（core 0.21.0 / brain 0.15.0 / store-pg 0.7.0 / agent
 - **MCP 请求不再跟着重定向去别的域名**（tools-mcp）。以前 MCP 服务器若把请求重定向到别的源，自定义请求头（如 `X-API-Key`）、会话 id 与请求体会一起发过去；`Authorization` 头本来就不会带过去。现在只跟随同源重定向，其余报错，报错里只写目标域名。
 - **你们不用改代码**：TikTok 官方 MCP 地址 2026-12-23 实测不重定向（无凭据请求直接回 401）；`auth: { token, onUnauthorized }` 的刷新与重试不变。另外接了别的 MCP 服务器、且地址靠跳转才能用的，把 `url` 改成最终地址。
 - 传递依赖多一个 `@opentelemetry/api`（MCP SDK 带来的），缺省不启用、不发任何数据。
+
+# v0.36.0 升级须知（2026-12-27，reins 主动告知；已发布）
+
+> 核对于你们当前依赖的 brain ~0.18.2、core 0.25.0。版本：core 0.28.0、brain 0.21.0、lowering-fetch 0.15.0、lowering-pi 0.10.0、adapter-tanstack-ai 0.11.0、tools-mcp 0.7.1；agent 0.12.6、server 0.14.6、ui-agui 0.11.6、store-sqlite 0.5.7、store-pg 0.7.7、eval 0.6.5 只随依赖升级。**全部一起升**，装出两份 core 会让规则出错（brain 0.20.0、tools-mcp 0.7.0 没有发布过，跳号是正常的）。中间隔着 v0.34.0、v0.35.0，会影响你们的一并列在下面。
+
+## 要改的
+
+1. **`AGENT_MEMORY_RULES` 里讲目录的那句**（`src/services/agent/agent-brain.ts`）。现在写的是 "short files in full, longer ones by their first line"。新版**不论长短一律只给首行**，这句不改就是对模型说错话。建议改成：`Your memory files are listed at the start of the conversation, each by its first line. Open a file when it looks relevant.`，后面"加载失败就自己 view"那句照留。下一条里的 "for a longer file it is the only line you will see" 也改成对所有文件都成立。
+2. **`eval-case.test.ts` 的 `fullFileTokens: 100`**：选项已删，去掉。断言里的 `(full)` 也没有了，目录现在是路径一行、首行一行。
+3. **测试里手搓的 `SocketSetup` 与 `TurnContext`**：`SocketSetup` 多了必填的 `socketNames`，直接拿这种对象去解析 `compact()` 的规则会报错，补 `socketNames: []`；`TurnContext.budget.contextTokens` 从 v0.34.0 起必填。你们用 `as unknown as` 转过类型，类型检查不会提醒。
+
+## 会影响你们的
+
+- **改记忆前会比对版本**（v0.34.0）：模型没看过最新内容就整份重写、按行号插入或删除时，会被拒一次并附上现在的内容，重做即可。短文件的全文不再进目录，所以改短文件前也可能多这一步；整理之后，之前看过的不再算看过。
+- **上下文估多了也会往下修正**（v0.34.0）：整理请求会比以前来得晚，更接近真实用量。
+- **钉住**：模型可以按编号换掉、撤掉自己的笔记，用户松口后旧限制不会一直挂着。
+- **整理**：规则与工具说明换新，`compact` 没有 `keep` 参数了。摘要下面除了用户消息，还列出它前面那条模型的答复，`recall` 都取得回。摘要会变短、写下的字段值变少：巡检对照里，写下某个字段值的摘要从 38/50 降到 17/50，多数靠取回原文补上，答对从 45/50 到 42/50，在波动范围内。
+- 系统提示与工具表都变了：在聊会话的提示缓存失效一次；停在审批上的会话按既有的配置漂移规则处理，建议挑审批少的时候升。
+
+## 不影响你们的（备查）
+
+智谱缓存的会话标识（v0.35.0）；`mcpTools({ connectTimeoutMs })` 可以调握手时限，默认仍是 60 秒。你们的 `compact()`、`pins()`、`perception()` 都是默认用法，代码不用改。
