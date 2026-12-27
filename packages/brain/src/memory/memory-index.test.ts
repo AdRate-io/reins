@@ -382,7 +382,7 @@ describe("memory({ index }) × runLoop", () => {
         ],
       },
       { drafts: [callTool("c1", "add", { a: 1, b: 2 })] },
-      { drafts: [callTool("k1", "compact", { summary: "Recorded the db decision.", keep: [] })] },
+      { drafts: [callTool("k1", "compact", { summary: "Recorded the db decision." })] },
       { drafts: [say("Done.")] },
     ])
     await drain(
@@ -440,7 +440,7 @@ describe("memory({ index }) × runLoop", () => {
     const log2 = new InMemoryEventLog()
     const lowering2 = new ScriptedLowering([
       { drafts: [callTool("c1", "add", { a: 1, b: 2 })] },
-      { drafts: [callTool("k1", "compact", { summary: "S", keep: [] })] },
+      { drafts: [callTool("k1", "compact", { summary: "S" })] },
       { drafts: [say("Done.")] },
     ])
     const sockets = [memory({ index: true, warn: () => {} }), compact()]
@@ -470,7 +470,7 @@ describe("memory({ index }) × runLoop", () => {
     const turns = []
     for (let i = 0; i < 4; i++) {
       turns.push({ drafts: [callTool(`c${i}`, "add", { a: i, b: 1 })] })
-      turns.push({ drafts: [callTool(`k${i}`, "compact", { summary: `S${i}`, keep: [] })] })
+      turns.push({ drafts: [callTool(`k${i}`, "compact", { summary: `S${i}` })] })
     }
     turns.push({ drafts: [say("Done.")] })
     const lowering = new ScriptedLowering(turns)

@@ -435,7 +435,7 @@ describe("pins：同批写下的 pin 对后续调用可见（BUG-261212-6）", (
           doPin("p3", { text: "limit v3", replaces: 1 }),
         ],
       },
-      { drafts: [callTool("k1", "compact", { summary: "Working on limits.", keep: [] })] },
+      { drafts: [callTool("k1", "compact", { summary: "Working on limits." })] },
       { drafts: [say("继续")] },
     ])
     const sockets = [pins({ pins: ["Never touch the production database."] }), compact()]
@@ -487,7 +487,7 @@ describe("pins：同批写下的 pin 对后续调用可见（BUG-261212-6）", (
         drafts: [
           doPin("p3", { remove: 1 }),
           doPin("p4", { text: "A2", replaces: 1 }),
-          callTool("k1", "compact", { summary: "S", keep: [] }),
+          callTool("k1", "compact", { summary: "S" }),
         ],
       },
       { drafts: [say("好")] },
@@ -513,7 +513,7 @@ describe("pins × compact：幸存契约端到端", () => {
         drafts: [doPin("p2", { text: "Keep the old tables until 2026-10.", replaces: 1 })],
       },
       { drafts: [callTool("c1", "add", { a: 1, b: 2 })] },
-      { drafts: [callTool("k1", "compact", { summary: "Migrating to pg; computed 1+2=3.", keep: [] })] },
+      { drafts: [callTool("k1", "compact", { summary: "Migrating to pg; computed 1+2=3." })] },
       { drafts: [say("继续")] },
     ])
     const sockets = [pins({ pins: ["Never touch the production database."] }), compact()]
@@ -548,10 +548,10 @@ describe("pins × compact：幸存契约端到端", () => {
     const lowering = new ScriptedLowering([
       { drafts: [doPin("p1", { text: "A" }), doPin("p2", { text: "B" }), doPin("p3", { text: "C" })] },
       { drafts: [doPin("r1", { remove: 1 })] },
-      { drafts: [callTool("k1", "compact", { summary: "S", keep: [] })] },
+      { drafts: [callTool("k1", "compact", { summary: "S" })] },
       { drafts: [doPin("r2", { remove: 2 })] },
       // 再整理一次：旧 pinsKept 里的 B 也不带过去
-      { drafts: [callTool("k2", "compact", { summary: "S2", keep: [] })] },
+      { drafts: [callTool("k2", "compact", { summary: "S2" })] },
       { drafts: [say("好")] },
     ])
     await drain(runLoop(config(lowering, log, { sockets: [pins(), compact()] })))
@@ -573,7 +573,7 @@ describe("pins × compact：幸存契约端到端", () => {
     const lowering = new ScriptedLowering([
       { drafts: [doPin("p1", { text: "A" }), doPin("p2", { text: "B" })] },
       { drafts: [doPin("r1", { remove: 2 })] },
-      { drafts: [callTool("k1", "compact", { summary: "S", keep: [] })] },
+      { drafts: [callTool("k1", "compact", { summary: "S" })] },
       {
         drafts: [
           doPin("p3", { text: "C", replaces: 2 }),
@@ -794,7 +794,7 @@ describe("pins：常驻快照按段刷新", () => {
   }
   const snapshotsOf = (events: readonly Event[]) =>
     notesOf(events).filter((n) => pinMetaOf(n)?.snapshot === true)
-  const compactNow = (id: string) => callTool(id, "compact", { summary: "Did step one.", keep: [] })
+  const compactNow = (id: string) => callTool(id, "compact", { summary: "Did step one." })
 
   it("返回 { text, meta }：meta 并进说明、pin 键以本库为准；只有 meta 变了不算变，不追加", async () => {
     const log = new InMemoryEventLog()
@@ -934,7 +934,7 @@ describe("pins：常驻快照按段刷新", () => {
     const log = new InMemoryEventLog()
     const lowering = new ScriptedLowering([
       { drafts: [callTool("c1", "add", { a: 1, b: 2 })] },
-      { drafts: [callTool("k1", "compact", { summary: "S", keep: [], keepRecentTurns: 1 })] },
+      { drafts: [callTool("k1", "compact", { summary: "S", keepRecentTurns: 1 })] },
       { drafts: [say("完")] },
     ])
     await drain(runLoop(config(lowering, log, { sockets })))

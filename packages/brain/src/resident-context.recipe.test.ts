@@ -72,7 +72,7 @@ describe("README 配方：常驻的当前工单按段刷新", () => {
     const log = new InMemoryEventLog()
     const lowering = new ScriptedLowering([
       { drafts: [callTool("s1", "set_status", { status: "waiting on customer" })] },
-      { drafts: [callTool("k1", "compact", { summary: "Asked the customer for the receipt.", keep: [] })] },
+      { drafts: [callTool("k1", "compact", { summary: "Asked the customer for the receipt." })] },
       { drafts: [say("Done.")] },
     ])
     const result = await drain(

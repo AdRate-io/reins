@@ -308,8 +308,8 @@ describe("记忆目录", () => {
 
 describe("整理之后", () => {
   const TWO = "Prices without tax\nExcept for orders from Suzhou\n"
-  const compactCall = callTool("k", "compact", { summary: "S", keep: [] })
-  const keepLastTurn = callTool("k", "compact", { summary: "S", keep: [], keepRecentTurns: 1 })
+  const compactCall = callTool("k", "compact", { summary: "S" })
+  const keepLastTurn = callTool("k", "compact", { summary: "S", keepRecentTurns: 1 })
   /** 每轮发一批调用；`compact` 由模型自己发 */
   async function run(store: MemoryStore, turns: ReturnType<typeof callTool>[][], options?: MemoryOptions) {
     const log = new InMemoryEventLog()

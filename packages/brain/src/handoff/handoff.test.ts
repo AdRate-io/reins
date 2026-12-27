@@ -428,7 +428,7 @@ describe("handoff × runLoop", () => {
     const lowering = new ScriptedLowering([
       { drafts: [callTool("c1", "add", { a: 1, b: 2 })] },
       {
-        drafts: [callTool("k1", "compact", { summary: "1+2=3 done", keep: ["3"] }), doHandoff("h1", ARGS)],
+        drafts: [callTool("k1", "compact", { summary: "1+2=3 done" }), doHandoff("h1", ARGS)],
       },
     ])
     const { result } = await drain(runLoop(config(lowering, log, { sockets: [handoff(), compact()] })))

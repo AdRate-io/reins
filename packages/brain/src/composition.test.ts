@@ -226,7 +226,7 @@ describe("事件对象一次运行内共用（Onkeep 建议 7，机制在 core �
     const lowering = new ScriptedLowering([
       { drafts: [callTool("g1", "greet", {}), callTool("p1", "pin", { text: "先跑预发" })] },
       { drafts: [callTool("b1", "big", {})] },
-      { drafts: [callTool("k1", "compact", { summary: "打过招呼、看过大表。", keep: [] })] },
+      { drafts: [callTool("k1", "compact", { summary: "打过招呼、看过大表。" })] },
       { drafts: [callTool("g2", "greet", {})] },
       { drafts: [say("好了")] },
     ])

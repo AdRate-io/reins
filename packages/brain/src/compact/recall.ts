@@ -28,21 +28,22 @@ import {
 } from "@reinsjs/core"
 import { authorOf } from "../sessions/text.js"
 import { FETCH_BLOB_TOOL_NAME } from "../spill/rules.js"
-import { DEFAULT_MANIFEST_USER_TEXT, RECALL_TOOL_NAME, recallToolDescription } from "./rules.js"
+import { RECALL_TOOL_DESCRIPTION, RECALL_TOOL_NAME } from "./rules.js"
 
+/** 参数说明与工具说明一样逐字跑过真模型对照，见 rules.ts 文件头 */
 export const RECALL_INPUT_SCHEMA = {
   type: "object",
   properties: {
     seq: {
       type: "integer",
       minimum: 1,
-      description: "The `seq` shown next to the folded tool result or user message in a summary's list.",
+      description: "The `seq` of the entry in the list under a summary.",
     },
     media: {
       type: "integer",
       minimum: 1,
       description:
-        "Optional: bring back only this media item of it (1 = the first). Omit for the whole original with all of its media.",
+        "Optional: bring back only this media item of it, 1 being the first; a placeholder for omitted media names its seq and item number. Omit to bring back the whole original with all of its media, which can be rejected again.",
     },
   },
   required: ["seq"],
@@ -180,11 +181,10 @@ export async function recallResult(
   return { content: [{ type: "text", text: header }, ...content], isError: false }
 }
 
-/** `userText` 与 `manifest.userText` 同一个值：只影响工具说明里"清单列了什么"，取回的行为不变 */
-export function recallTool(userText = DEFAULT_MANIFEST_USER_TEXT): Tool {
+export function recallTool(): Tool {
   return {
     name: RECALL_TOOL_NAME,
-    description: recallToolDescription(userText),
+    description: RECALL_TOOL_DESCRIPTION,
     inputSchema: RECALL_INPUT_SCHEMA as unknown as Record<string, unknown>,
     validate: parseRecallArgs,
     risk: "low",

@@ -2,9 +2,9 @@
  * compact —— 自主整理模块（技术方案 §9.2，B2）。
  *
  * 六件事：
- * 1. **工具** `compact({ summary, keep, keepRecentTurns? })`：模型自己决定何时整理、留什么（宪法一）。
+ * 1. **工具** `compact({ summary, keepRecentTurns? })`：模型自己决定何时整理、留什么（宪法一）。
  *    工具本身是静态贡献（Socket.tools），整个 run 不变，续跑补齐 pending 时也在场。
- * 2. **规则提示**：静态 systemPrompt 片段（rules.ts），告诉模型什么时候该整理、什么时候别整理。
+ * 2. **规则提示**：静态 systemPrompt 片段（rules.ts），讲清处境：什么时候整理划算、收起的东西还在哪。
  * 3. **阈值兜底**：模型没整理、上下文超过裁剪目标时，core 投影链的 budgetTruncate 会机械折叠最旧的轮并记
  *    `compaction(decidedBy=threshold)`；本模块不重复实现，只把它算进连续计数。触发点 = contextLimit − reserveTokens，
  *    宿主经 LoopConfig.projection.reserveTokens 调；有兜底时 perception 会把这个点告诉模型（自建链没有兜底时，
@@ -13,7 +13,7 @@
  *    说明卡死了（折叠后仍放不下、或模型在反复整理）→ onTurnEnd 返回 pause(budget) 交宿主处理。
  * 6. **到线请整理**（OPT-261030-3 / OPT-261031-1）：过软线（缺省 75%、80% 两级，每段每级一次）→ beforeModel 末尾追加一条
  *    指令类说明（directive，降级层以带标签的 user 文本送达）请模型先整理，照做记 decidedBy=forced；两级都不理就留给第 3 条的机械兜底。见 request.ts。
- * 5. **取回**（E3c）：摘要下面列出被折叠的每条工具结果（seq + 工具 + 入参）与每条用户消息（`manifest.userText: false` 时只列带媒体的），
+ * 5. **取回**（E3c）：摘要下面列出被折叠的工具结果（seq + 工具 + 入参）与对话目录（用户消息、模型给用户的答复），
  *    `recall({ seq })` 工具逐字取回一条。
  *    整理丢细节是机制的代价（模型按自己的重要性判断留东西），清单与取回让丢掉的东西有路可回，见 recall.ts。
  *
@@ -35,6 +35,7 @@ import {
   type ToolResultDraft,
   type TurnContext,
 } from "@reinsjs/core"
+import { PERCEPTION_SOCKET_NAME } from "../perception/perception.js"
 import { percent } from "../perception/tiers.js"
 import { batchEventsOf, mergeEvents } from "../shared/batch.js"
 import { ownsTool, ownToolsGuard } from "../shared/own-tools.js"
@@ -57,13 +58,7 @@ import {
   renderCompactRequest,
   timelineSoFar,
 } from "./request.js"
-import {
-  COMPACT_TOOL_NAME,
-  compactRules,
-  compactToolDescription,
-  DEFAULT_MANIFEST_USER_TEXT,
-  RECALL_TOOL_NAME,
-} from "./rules.js"
+import { COMPACT_TOOL_NAME, compactRules, compactToolDescription } from "./rules.js"
 
 export interface CompactOptions {
   /**
@@ -72,13 +67,12 @@ export interface CompactOptions {
    */
   maxConsecutive?: number
   /**
-   * 规则提示：缺省用内置英文文案；传字符串替换；传 false 则本模块不碰系统提示（宿主自己放，`compactRules({ force, recall, autoTruncates, userText })` 给出与开关一致的缺省文案；自定义的规则不随投影链有没有阈值兜底改写，一致性由宿主保证）。
+   * 规则提示：缺省用内置英文文案；传字符串替换；传 false 则本模块不碰系统提示（宿主自己放，`compactRules({ force, recall, autoTruncates, manifest, perception })` 给出与开关一致的缺省文案；自定义的规则不随开关、投影链与装没装 perception 改写，一致性由宿主保证）。
    */
   rules?: string | false
   /**
-   * 被折叠工具结果清单（E3c）：缺省列在摘要之后、最多 80 条；传 false 不列；传对象调条数、排除名单，
-   * 以及要不要列出每条被折叠的用户消息（`userText`，缺省列）。
-   * 关掉清单时缺省文案里关于清单的说法就不成立了，宿主应一并换 rules。
+   * 摘要下面的工具结果清单与对话目录（E3c）：缺省都列，工具结果最多 80 条；传 false 都不列；传对象调工具结果的条数与排除名单。
+   * 缺省规则与工具说明随之改口；自定义 rules 里提到清单的，关掉时要一并改。
    */
   manifest?: false | ManifestOptions
   /**
@@ -104,28 +98,23 @@ export const DEFAULT_MAX_CONSECUTIVE_COMPACTIONS = 3
 /** 连续整理达到上限而暂停时的原因码（AdRate 建议 16）：reason 仍是 budget，靠它与预算触顶分开 */
 export const COMPACT_STALLED_PAUSE_CODE = "reins.compact_stalled"
 
+/** 参数说明与工具说明一样逐字跑过真模型对照，见 rules.ts 文件头 */
 export const COMPACT_INPUT_SCHEMA = {
   type: "object",
   properties: {
     summary: {
       type: "string",
       description:
-        "Your summary of the folded conversation: goals and constraints, decisions and why, current state, next steps.",
-    },
-    keep: {
-      type: "array",
-      items: { type: "string" },
-      description:
-        "Facts that must survive verbatim (identifiers, numbers, user constraints). Empty if none.",
+        "Your summary: what the user wants, the limits they set and why, what was decided and why, where things stand, and what comes next.",
     },
     keepRecentTurns: {
       type: "integer",
       minimum: 0,
       description:
-        "How many of the most recent model turns (with their tool results) to leave unfolded. Default 0 = fold everything before the current turn.",
+        "How many of your most recent turns (with their tool results) to leave unfolded; suits what you are working from right now. Omit to fold everything.",
     },
   },
-  required: ["summary", "keep"],
+  required: ["summary"],
   additionalProperties: false,
 } as const
 
@@ -142,42 +131,25 @@ function replaceResult(result: ToolResultDraft, text: string, isError: boolean):
   return { ...result, payload: { ...result.payload, content: [{ type: "text", text }], isError } }
 }
 
+const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`
+
+/** 回执：列了什么、能不能取回、什么原样留着。措辞跑过真模型对照（没有取回工具的说法除外） */
 function receipt(plan: Extract<CompactPlan, { ok: true }>, withRecall: boolean): string {
-  const [from, to] = plan.payload.coversSeq
-  const parts = [`Folded ${plan.folded.length} events (seq ${from}–${to}) into your summary.`]
-  if (plan.absorbed.length > 0) parts.push(`${plan.absorbed.length} earlier summary(ies) were absorbed.`)
-  if (plan.manifest.length > 0) {
-    parts.push(
-      `${plan.manifest.length} folded tool result(s) are listed under the summary${withRecall ? ` and can be brought back verbatim with ${RECALL_TOOL_NAME}({ seq })` : ""}.`,
-    )
-  }
-  if (plan.media.length > 0) {
-    parts.push(
-      `${plan.media.length} folded user message(s) with images, video or audio are listed under the summary${withRecall ? ` and can be brought back verbatim with ${RECALL_TOOL_NAME}({ seq })` : ""}.`,
-    )
-  }
   const users = plan.messages.filter((m) => m.kind === "user").length
   const replies = plan.messages.length - users
-  if (users > 0) {
-    parts.push(
-      `${users} folded user message(s) are listed under the summary${withRecall ? ` and can be brought back verbatim with ${RECALL_TOOL_NAME}({ seq })` : ""}.`,
-    )
-  }
-  if (replies > 0) {
-    parts.push(
-      `${replies} of your folded replies are listed under the summary${withRecall ? ` and can be brought back verbatim with ${RECALL_TOOL_NAME}({ seq })` : ""}.`,
-    )
+  const listed: string[] = []
+  if (plan.manifest.length > 0) listed.push(plural(plan.manifest.length, "tool result", "tool results"))
+  if (users > 0) listed.push(plural(users, "user message", "user messages"))
+  if (replies > 0) listed.push(`${replies} of your replies`)
+  const parts = ["Folded into your summary."]
+  if (listed.length > 0) {
+    const all = listed.length > 1 ? `${listed.slice(0, -1).join(", ")} and ${listed.at(-1)}` : listed[0]
+    parts.push(`Listed under it${withRecall ? ", and can be brought back" : ""}: ${all}.`)
   }
   if (plan.payload.pinsKept.length > 0)
-    parts.push(
-      `${plan.payload.pinsKept.length} item(s) carried over verbatim (pinned notes and the latest user message).`,
-    )
-  parts.push(
-    plan.keptTurns > 0
-      ? `The last ${plan.keptTurns} model turn(s) stay unfolded.`
-      : "Only the current turn stays unfolded.",
-  )
-  parts.push("The originals remain in the session log.")
+    parts.push("The most recent user message and pinned notes stay word for word.")
+  if (plan.keptTurns > 0)
+    parts.push(`Your last ${plural(plan.keptTurns, "turn stays", "turns stay")} unfolded.`)
   return parts.join(" ")
 }
 
@@ -187,8 +159,7 @@ export function compact(opts: CompactOptions = {}): Socket {
     throw new RangeError(`compact.maxConsecutive must be an integer >= 1, got ${String(maxConsecutive)}`)
   }
   const withRecall = opts.recall ?? true
-  // 只解析一次：工具说明、规则、清单、recall 说明用同一个值。manifest: false 时没有清单，文案维持只列媒体的旧说法（宿主自己换 rules）
-  const userText = opts.manifest === false ? false : (opts.manifest?.userText ?? DEFAULT_MANIFEST_USER_TEXT)
+  const withManifest = opts.manifest !== false
   const force = opts.force === false ? undefined : (opts.force ?? {})
   const forceAt: readonly number[] =
     typeof force?.at === "number" ? [force.at] : (force?.at ?? DEFAULT_FORCE_AT)
@@ -215,14 +186,14 @@ export function compact(opts: CompactOptions = {}): Socket {
 
   const tool: Tool = {
     name: COMPACT_TOOL_NAME,
-    description: compactToolDescription(withRecall, userText),
+    description: compactToolDescription(withRecall, withManifest),
     inputSchema: COMPACT_INPUT_SCHEMA as unknown as Record<string, unknown>,
     validate: parseCompactArgs,
     risk: "low",
     execute: () => PLACEHOLDER,
   }
 
-  const ownTools: Tool[] = withRecall ? [tool, recallTool(userText)] : [tool]
+  const ownTools: Tool[] = withRecall ? [tool, recallTool()] : [tool]
   // compact / recall 任一被别家同名工具顶掉，整个模块不注册、钩子停手（shared/own-tools.ts）：
   // 否则到线请求会叫模型调别人的 compact，别人的 compact 成功结果还会被 afterTool 当成整理去折叠历史
   const registers = ownToolsGuard({
@@ -277,11 +248,11 @@ export function compact(opts: CompactOptions = {}): Socket {
       try {
         plan = planCompaction(ctx.events, parseCompactArgs(call.payload.args), {
           protectCallId: call.id,
-          // 截至此刻的时间线拼上本批刚落的事件：同批前面的 pin 若取代了被折叠范围里的旧 pin，pinsKept 才不会把旧的算进去
-          // （回执里的"N 条原样保留"随之准确）。本批事件 seq 都大于视图与旧摘要的覆盖范围，清单的取件与查找不受影响。
+          // 截至此刻的时间线拼上本批刚落的事件：同批前面的 pin 若取代了被折叠范围里的旧 pin，pinsKept 才不会把旧的算进去。
+          // 本批事件 seq 都大于视图与旧摘要的覆盖范围，清单的取件与查找不受影响。
           // 只用于这里：下面 decidedBy 仍按 timelineSoFar 判，同批前一次整理不能算进"截至此刻"（BUG-261212-6）
           timeline: mergeEvents(timelineSoFar(ctx), batchEventsOf(ctx)),
-          manifest: opts.manifest === false ? false : { ...opts.manifest, userText },
+          ...(opts.manifest !== undefined ? { manifest: opts.manifest } : {}),
           recall: withRecall,
         })
       } catch (err) {
@@ -328,7 +299,7 @@ export function compact(opts: CompactOptions = {}): Socket {
   }
   if (opts.rules !== false) {
     const custom = opts.rules
-    // 缺省规则按本 run 的投影链算（有没有阈值兜底），与每轮的感知、到线请求同一真源；自定义 rules 原样不动
+    // 缺省规则按本 run 的装法算：有没有阈值兜底（与每轮的感知、到线请求同一真源）、装没装 perception；自定义 rules 原样不动
     socket.systemPrompt = (setup) =>
       registers(setup)
         ? (custom ??
@@ -336,7 +307,9 @@ export function compact(opts: CompactOptions = {}): Socket {
             force: force !== undefined,
             recall: withRecall,
             autoTruncates: setup.autoTruncates,
-            userText,
+            manifest: withManifest,
+            // 宿主自己写的、名字不同的感知模块当没装：少说一句，好过说一句假的
+            perception: setup.socketNames.includes(PERCEPTION_SOCKET_NAME),
           }))
         : undefined
   }

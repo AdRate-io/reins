@@ -193,8 +193,8 @@ function keepLatest<T extends { seq: number }>(
  *
  * 工具结果清单只覆盖 tool_result；用户贴的截图、视频、音频一旦随旧轮被折叠，模型既看不到、也不知道它还在——
  * 违反"会消失就要拿得回"。这里把带媒体片段的被折叠 user_message 按 seq 列出，取回仍由脑子的 recall 做。
- * 这里只列带媒体的：兜底摘要另列全部被裁用户消息的 seq、刻意不摘正文；模型自己整理时要不要连纯文字消息一起列，
- * 由 @reinsjs/brain 的 compact 定（`manifest.userText`，另有自己的清单）。
+ * 这里只列带媒体的，给兜底摘要用：它另列全部被裁用户消息的 seq、刻意不摘正文。模型自己整理时用的是 @reinsjs/brain 的
+ * 对话目录（compact `conversation.ts`），每条用户消息与模型的答复都在里面。
  */
 export interface FoldedUserMedia {
   /** user_message 事件的 seq —— 模型取回时报这个号 */

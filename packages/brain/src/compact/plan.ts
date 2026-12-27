@@ -15,32 +15,39 @@
  * 5. （E3c）被折叠的工具结果列成清单附在摘要之后（`seq N tool(arguments) — 大小`），模型之后可用 recall 按 seq 取回。
  *    摘要是模型的取舍，清单是"事实上还在的东西"；两个模型族的实测都把复核过的字段值整理成了一句结论，
  *    清单让它至少知道去哪拿。脑子自己的工具（compact / pin / recall / fetch_blob 的回执）不列，只是噪音。
- *    （2026-11-24）被折叠用户消息里的图片 / 视频 / 音频另列一节，同样按 seq 用 recall 取回——否则贴过的截图一折就再也看不到。
- *    `manifest.userText` 为真时（缺省）这一节换成对话目录（conversation.ts）：被折叠的每条用户消息，加它前面那条模型的答复，摘要漏掉的原话也有路可回。
+ *    （2026-11-24）被折叠的对话另列一份目录（conversation.ts）：每条用户消息连同带的图片 / 视频 / 音频，加它前面那条模型给用户的答复，
+ *    同样按 seq 用 recall 取回——摘要漏掉的原话、贴过的截图、只写在答复里的方案都有路可回。
  */
 import {
   type CompactionPayload,
   type Event,
   type FoldedToolResult,
-  type FoldedUserMedia,
   foldedToolResults,
-  foldedUserMedia,
   isCompaction,
   isPinNote,
   renderFoldedToolResults,
-  renderFoldedUserMedia,
   splitTurns,
   supersededIds,
 } from "@reinsjs/core"
 import { PIN_TOOL_NAME } from "../pins/rules.js"
 import { FETCH_BLOB_TOOL_NAME } from "../spill/rules.js"
 import { type FoldedMessage, foldedConversation, renderFoldedConversation } from "./conversation.js"
-import { COMPACT_TOOL_NAME, DEFAULT_MANIFEST_USER_TEXT, RECALL_TOOL_NAME } from "./rules.js"
+import { COMPACT_TOOL_NAME, RECALL_TOOL_NAME } from "./rules.js"
 
 export interface CompactArgs {
   summary: string
-  keep: string[]
   keepRecentTurns: number
+}
+
+/**
+ * 早先的 compact 有个 `keep` 参数（"必须逐字留下来的事实"，其实只是拼在摘要后面），现在没有了，但模型仍可能填它：历史里有自己带
+ * `keep` 的旧调用、停在旧调用上续跑、宿主自己的规则还写着"列进 keep"。报错要多花一轮重写整份摘要，忽略是静默丢弃，
+ * 所以把摘要里没有的那几条逐行接在后面；不是字符串数组的当没给
+ */
+function withLegacyKeep(summary: string, keep: unknown): string {
+  if (!Array.isArray(keep) || !keep.every((k) => typeof k === "string")) return summary
+  const missing = new Set(keep.map((k) => k.trim()).filter((k) => k !== "" && !summary.includes(k)))
+  return [summary, ...[...missing].map((k) => `- ${k}`)].join("\n")
 }
 
 /** 模型入参 → 规范形态；不合法抛 RangeError（循环会把它作为 isError 的结果告知模型） */
@@ -50,15 +57,11 @@ export function parseCompactArgs(raw: unknown): CompactArgs {
   if (typeof o.summary !== "string" || o.summary.trim().length === 0) {
     throw new RangeError("`summary` must be a non-empty string")
   }
-  const keep = o.keep ?? []
-  if (!Array.isArray(keep) || !keep.every((k) => typeof k === "string")) {
-    throw new RangeError("`keep` must be an array of strings")
-  }
   const keepRecentTurns = o.keepRecentTurns ?? 0
   if (typeof keepRecentTurns !== "number" || !Number.isInteger(keepRecentTurns) || keepRecentTurns < 0) {
     throw new RangeError("`keepRecentTurns` must be a non-negative integer")
   }
-  return { summary: o.summary.trim(), keep: keep.map((k) => k.trim()).filter(Boolean), keepRecentTurns }
+  return { summary: withLegacyKeep(o.summary.trim(), o.keep), keepRecentTurns }
 }
 
 /** 缺省不列进清单的工具：脑子自己的回执与切片，取回没有意义 */
@@ -71,13 +74,8 @@ export const MANIFEST_DEFAULT_EXCLUDE: ReadonlySet<string> = new Set([
 
 export const MANIFEST_HEADING = `Folded tool results (bring one back verbatim with ${RECALL_TOOL_NAME}({ seq })):`
 
-/** 被折叠用户消息里媒体的清单标题；与工具结果清单分开，没有媒体时摘要逐字不变 */
-export const MEDIA_MANIFEST_HEADING = `Images, video or audio in folded user messages (bring the message back verbatim with ${RECALL_TOOL_NAME}({ seq })):`
-
-/** compact({ recall: false }) 时的两个清单标题：模型没有取回工具，标题只说原件还在日志里 */
+/** compact({ recall: false }) 时的标题：模型没有取回工具，只说原件还在日志里 */
 export const MANIFEST_HEADING_NO_RECALL = "Folded tool results (still in the session log, by seq):"
-export const MEDIA_MANIFEST_HEADING_NO_RECALL =
-  "Images, video or audio in folded user messages (still in the session log, by seq):"
 
 /** 对话目录的标题。写明"从早到晚"：早先的要求后来改过时，模型要看得出哪条在后 */
 export const CONVERSATION_HEADING = `Folded conversation, oldest first (bring one back verbatim with ${RECALL_TOOL_NAME}({ seq })):`
@@ -85,43 +83,29 @@ export const CONVERSATION_HEADING_NO_RECALL =
   "Folded conversation, oldest first (still in the session log, by seq):"
 
 export interface ManifestOptions {
-  /** 工具结果（与带媒体的用户消息）最多列几条，其余折成一行。缺省 80；不影响 `userText` 的清单 */
+  /** 工具结果最多列几条，其余折成一行。缺省 80；不影响对话目录 */
   maxItems?: number
   /** 不列的工具名；缺省 MANIFEST_DEFAULT_EXCLUDE */
   exclude?: ReadonlySet<string>
-  /**
-   * 列对话目录：被折叠的**每条**用户消息（seq、用户本人的话的开头、带的媒体）与它前面那条模型的答复。false 时只列带媒体的用户消息。
-   * 缺省 true（2026-12-23，两族真模型对照见 brain 盘点「维护警示」）；开关同时决定工具说明、规则、回执里关于清单的说法
-   */
-  userText?: boolean
 }
 
 /**
- * 摘要正文 + 要点清单 + 被折叠工具结果清单，合成 compaction.summary。
- * 要点单列是为了模型（和 eval）一眼看到"什么被明确保留了"；结果清单让它知道"什么还能拿回来"。
- * `media` 与 `messages` 各成一节、按传入的渲染；planCompaction 只会给其中一个（`userText` 开时对话目录已含媒体）。
+ * 摘要正文 + 被折叠工具结果清单 + 对话目录，合成 compaction.summary。
+ * 正文是模型的取舍，后两份让它知道"什么还能拿回来"
  */
 export function renderCompactionSummary(
-  args: Pick<CompactArgs, "summary" | "keep">,
+  args: Pick<CompactArgs, "summary">,
   folded: readonly FoldedToolResult[] = [],
   manifest: ManifestOptions = {},
-  media: readonly FoldedUserMedia[] = [],
-  recall = true,
   messages: readonly FoldedMessage[] = [],
+  recall = true,
 ): string {
   const parts = [args.summary]
-  if (args.keep.length > 0)
-    parts.push(`Key facts carried forward:\n${args.keep.map((k) => `- ${k}`).join("\n")}`)
   const list = renderFoldedToolResults(folded, {
     heading: recall ? MANIFEST_HEADING : MANIFEST_HEADING_NO_RECALL,
     ...manifest,
   })
   if (list) parts.push(list)
-  const mediaList = renderFoldedUserMedia(media, {
-    heading: recall ? MEDIA_MANIFEST_HEADING : MEDIA_MANIFEST_HEADING_NO_RECALL,
-    ...(manifest.maxItems !== undefined ? { maxItems: manifest.maxItems } : {}),
-  })
-  if (mediaList) parts.push(mediaList)
   const conversation = renderFoldedConversation(
     messages,
     recall ? CONVERSATION_HEADING : CONVERSATION_HEADING_NO_RECALL,
@@ -142,9 +126,7 @@ export type CompactPlan =
       keptTurns: number
       /** 列进摘要的被折叠工具结果（E3c） */
       manifest: FoldedToolResult[]
-      /** 列进摘要的被折叠用户消息媒体（2026-11-24）；`userText` 开时恒空，媒体随 messages 列 */
-      media: FoldedUserMedia[]
-      /** 列进摘要的对话目录：用户消息与模型的答复；`userText` 关时恒空 */
+      /** 列进摘要的对话目录：用户消息与它们前面那条模型的答复 */
       messages: FoldedMessage[]
     }
   | { ok: false; reason: string }
@@ -177,7 +159,7 @@ export interface PlanOptions {
   keepLatestUserMessage?: boolean
   /** 完整时间线：取代关系（core `supersededIds`：说明与回执上的 supersedes）在这里找，取代者可能已不在视图里。缺省只看视图 */
   timeline?: readonly Event[]
-  /** 被折叠工具结果清单：false 不列；对象调条数与排除名单。缺省列、上限 80 条 */
+  /** 工具结果清单与对话目录：false 都不列；对象调工具结果的条数与排除名单。缺省都列 */
   manifest?: false | ManifestOptions
   /** 模型有没有 recall 取回工具：决定清单标题提不提 recall。缺省 true */
   recall?: boolean
@@ -242,7 +224,6 @@ export function planCompaction(
   const manifestOpts =
     opts.manifest === false ? undefined : { exclude: MANIFEST_DEFAULT_EXCLUDE, ...opts.manifest }
   let manifest: FoldedToolResult[] = []
-  let media: FoldedUserMedia[] = []
   let messages: FoldedMessage[] = []
   if (manifestOpts) {
     const listed = new Set(folded.map((e) => e.id))
@@ -263,9 +244,7 @@ export function planCompaction(
       lookup: opts.timeline ?? visible,
       exclude: manifestOpts.exclude ?? MANIFEST_DEFAULT_EXCLUDE,
     })
-    if (manifestOpts.userText ?? DEFAULT_MANIFEST_USER_TEXT)
-      messages = foldedConversation(scope, opts.timeline ?? visible)
-    else media = foldedUserMedia(scope)
+    messages = foldedConversation(scope, opts.timeline ?? visible)
   }
   const from = Math.min(
     minSeq(folded),
@@ -277,14 +256,7 @@ export function planCompaction(
     ok: true,
     payload: {
       coversSeq: [from, to],
-      summary: renderCompactionSummary(
-        args,
-        manifest,
-        manifestOpts ?? {},
-        media,
-        opts.recall ?? true,
-        messages,
-      ),
+      summary: renderCompactionSummary(args, manifest, manifestOpts ?? {}, messages, opts.recall ?? true),
       decidedBy: "model",
       pinsKept: survivors.map((e) => e.id),
     },
@@ -292,7 +264,6 @@ export function planCompaction(
     absorbed,
     keptTurns: args.keepRecentTurns,
     manifest,
-    media,
     messages,
   }
 }

@@ -29,7 +29,6 @@ import { COMPACT_STALLED_PAUSE_CODE, compact, isModelCompaction } from "./compac
 import { foldedConversation, renderFoldedConversation } from "./conversation.js"
 import {
   MANIFEST_HEADING,
-  MEDIA_MANIFEST_HEADING,
   parseCompactArgs,
   planCompaction,
   renderCompactionSummary,
@@ -45,13 +44,11 @@ import {
   renderCompactRequest,
 } from "./request.js"
 import {
-  COMPACT_REQUEST_RULE,
-  COMPACT_REQUEST_RULE_NO_FALLBACK,
   COMPACT_RULES,
+  type CompactRulesOptions,
   compactRules,
   compactToolDescription,
   RECALL_TOOL_DESCRIPTION,
-  recallToolDescription,
 } from "./rules.js"
 
 const registry = createCoreRegistry()
@@ -128,11 +125,11 @@ describe("compact × runLoop：模型自决整理", () => {
     await drain(runLoop(config(lowering, log)))
     expect(lowering.requests).toHaveLength(2)
     for (const req of lowering.requests) {
-      expect(req.systemPrompt).toBe(`你是计算器\n\n${COMPACT_RULES}`)
+      expect(req.systemPrompt).toBe(`你是计算器\n\n${compactRules({ perception: false })}`)
       expect(req.tools?.map((t) => t.name)).toEqual(["add", "compact", "recall"])
     }
     const spec = lowering.requests[0]?.tools?.find((t) => t.name === "compact")
-    expect(spec?.inputSchema).toMatchObject({ required: ["summary", "keep"] })
+    expect(spec?.inputSchema).toMatchObject({ required: ["summary"] })
   })
 
   it("keepRecentTurns 缺省 0：折叠本轮之前可见的一切；日志顺序 tool_call → compaction → 回执；下一轮只见摘要与本轮", async () => {
@@ -142,7 +139,7 @@ describe("compact × runLoop：模型自决整理", () => {
       {
         drafts: [
           think("子任务完成，整理一下"),
-          doCompact("c2", { summary: "User asked 2+3+4. Computed 2+3=5.", keep: ["intermediate result: 5"] }),
+          doCompact("c2", { summary: "User asked 2+3+4. Computed 2+3=5." }),
         ],
       },
       { drafts: [callTool("c3", "add", { a: 5, b: 4 })] },
@@ -171,10 +168,10 @@ describe("compact × runLoop：模型自决整理", () => {
       // 第 2 轮开始时可见的是 seq 2–5（user、thinking、tool_call、tool_result；
       // tools_bound 1 与 budget_usage 6 对模型不可见）
       coversSeq: [2, 5],
-      // 要点清单之后是被折叠工具结果清单（E3c）：结果 "5" 只有 1 个字符
+      // 正文之后是被折叠工具结果清单（E3c）：结果 "5" 只有 1 个字符
       summary:
-        "User asked 2+3+4. Computed 2+3=5.\n\nKey facts carried forward:\n- intermediate result: 5\n\n" +
-        `${MANIFEST_HEADING}\n- seq 5 add({"a":2,"b":3}) — 1 chars`,
+        "User asked 2+3+4. Computed 2+3=5.\n\n" +
+        'Folded tool results (bring one back verbatim with recall({ seq })):\n- seq 5 add({"a":2,"b":3}) — 1 chars',
       decidedBy: "model",
       // 最近一条用户消息缺省幸存（见 plan.ts 第 4 条）；它现在是 logged[1]，logged[0] 是 tools_bound
       pinsKept: [logged[1]?.id],
@@ -186,10 +183,8 @@ describe("compact × runLoop：模型自决整理", () => {
     expect(receipt.payload.content[0]).toEqual({
       type: "text",
       text:
-        "Folded 4 events (seq 2–5) into your summary. " +
-        "1 folded tool result(s) are listed under the summary and can be brought back verbatim with recall({ seq }). " +
-        "1 item(s) carried over verbatim (pinned notes and the latest user message). " +
-        "Only the current turn stays unfolded. The originals remain in the session log.",
+        "Folded into your summary. Listed under it, and can be brought back: 1 tool result. " +
+        "The most recent user message and pinned notes stay word for word.",
     })
 
     // 第 3 轮模型看到的：摘要 → 幸存的用户消息 → 第 2 轮自己的 thinking + tool_call + 回执；被折叠的 add 调用不在
@@ -221,7 +216,7 @@ describe("compact × runLoop：模型自决整理", () => {
     const lowering = new ScriptedLowering([
       { drafts: [think("先算 2+3"), callTool("c1", "add", { a: 2, b: 3 })] },
       { drafts: [callTool("c2", "add", { a: 5, b: 4 })] },
-      { drafts: [doCompact("c3", { summary: "Early steps folded.", keep: [], keepRecentTurns: 1 })] },
+      { drafts: [doCompact("c3", { summary: "Early steps folded.", keepRecentTurns: 1 })] },
       { drafts: [say("9")] },
     ])
     await drain(runLoop(config(lowering, log)))
@@ -233,13 +228,11 @@ describe("compact × runLoop：模型自决整理", () => {
     expect(c.payload.summary).toBe(
       `Early steps folded.\n\n${MANIFEST_HEADING}\n- seq 5 add({"a":2,"b":3}) — 1 chars`,
     )
-    expect(resultOf(logged, "c3").payload.content[0]).toMatchObject({
-      text: expect.stringContaining("The last 1 model turn(s) stay unfolded."),
-    })
-    expect(resultOf(logged, "c3").payload.content[0]).toMatchObject({
-      text: expect.stringContaining(
-        "1 folded tool result(s) are listed under the summary and can be brought back verbatim with recall({ seq })",
-      ),
+    expect(resultOf(logged, "c3").payload.content[0]).toEqual({
+      type: "text",
+      text:
+        "Folded into your summary. Listed under it, and can be brought back: 1 tool result. " +
+        "The most recent user message and pinned notes stay word for word. Your last 1 turn stays unfolded.",
     })
     expect(types(lowering.requests[3]?.events ?? [])).toEqual([
       "compaction",
@@ -256,22 +249,21 @@ describe("compact × runLoop：模型自决整理", () => {
   it("入参不合法 / 没东西可折：以 isError 告知模型，不写 compaction", async () => {
     const log = new InMemoryEventLog()
     const lowering = new ScriptedLowering([
-      { drafts: [doCompact("bad1", { summary: "", keep: [] })] },
-      { drafts: [doCompact("bad2", { summary: "x", keep: "not-an-array" })] },
-      { drafts: [doCompact("bad3", { summary: "x", keep: [], keepRecentTurns: -1 })] },
-      { drafts: [doCompact("none", { summary: "x", keep: [], keepRecentTurns: 5 })] },
+      { drafts: [doCompact("bad1", { summary: "" })] },
+      { drafts: [doCompact("bad3", { summary: "x", keepRecentTurns: -1 })] },
+      { drafts: [doCompact("none", { summary: "x", keepRecentTurns: 5 })] },
       { drafts: [say("好")] },
     ])
     const { result } = await drain(runLoop(config(lowering, log)))
     expect(result.status).toBe("done")
     const logged = await all(log)
     expect(compactionsOf(logged)).toHaveLength(0)
-    for (const id of ["bad1", "bad2", "bad3", "none"]) expect(resultOf(logged, id).payload.isError).toBe(true)
+    for (const id of ["bad1", "bad3", "none"]) expect(resultOf(logged, id).payload.isError).toBe(true)
     expect(resultOf(logged, "bad1").payload.content[0]).toMatchObject({
       text: expect.stringContaining("`summary`"),
     })
     expect(resultOf(logged, "none").payload.content[0]).toMatchObject({
-      text: "Nothing to fold: only 3 model turn(s) are visible before this one, and you asked to keep 5.",
+      text: "Nothing to fold: only 2 model turn(s) are visible before this one, and you asked to keep 5.",
     })
   })
 
@@ -279,9 +271,9 @@ describe("compact × runLoop：模型自决整理", () => {
     const log = new InMemoryEventLog()
     const lowering = new ScriptedLowering([
       { drafts: [callTool("c1", "add", { a: 2, b: 3 })] },
-      { drafts: [doCompact("c2", { summary: "First summary.", keep: [] })] },
+      { drafts: [doCompact("c2", { summary: "First summary." })] },
       { drafts: [callTool("c3", "add", { a: 5, b: 4 })] },
-      { drafts: [doCompact("c4", { summary: "Second summary, includes the first.", keep: [] })] },
+      { drafts: [doCompact("c4", { summary: "Second summary, includes the first." })] },
       { drafts: [say("9")] },
     ])
     await drain(runLoop(config(lowering, log)))
@@ -293,7 +285,9 @@ describe("compact × runLoop：模型自决整理", () => {
     expect(second.payload.coversSeq).toEqual([2, 11])
     expect(second.seq).toBeGreaterThan(11)
     expect(resultOf(logged, "c4").payload.content[0]).toMatchObject({
-      text: expect.stringContaining("1 earlier summary(ies) were absorbed."),
+      text:
+        "Folded into your summary. Listed under it, and can be brought back: 2 tool results. " +
+        "The most recent user message and pinned notes stay word for word.",
     })
     const last = lowering.requests[4]
     expect(compactionsOf(last?.events ?? []).map((c) => c.id)).toEqual([second.id])
@@ -305,9 +299,9 @@ describe("compact × runLoop：模型自决整理", () => {
     const lowering = new ScriptedLowering([
       { drafts: [think("t"), callTool("c1", "add", { a: 1, b: 1 })] },
       { drafts: [callTool("c2", "add", { a: 2, b: 2 })] },
-      { drafts: [doCompact("c3", { summary: "Old.", keep: [], keepRecentTurns: 1 })] },
+      { drafts: [doCompact("c3", { summary: "Old.", keepRecentTurns: 1 })] },
       { drafts: [callTool("c4", "add", { a: 3, b: 3 })] },
-      { drafts: [doCompact("c5", { summary: "New.", keep: [], keepRecentTurns: 2 })] },
+      { drafts: [doCompact("c5", { summary: "New.", keepRecentTurns: 2 })] },
       { drafts: [say("done")] },
     ])
     await drain(runLoop(config(lowering, log)))
@@ -320,7 +314,7 @@ describe("compact × runLoop：模型自决整理", () => {
     expect(fresh.payload.coversSeq).toEqual([2, 8])
     expect(fresh.payload.pinsKept).toEqual([logged[1]?.id])
     expect(resultOf(logged, "c5").payload.content[0]).toMatchObject({
-      text: expect.not.stringContaining("absorbed"),
+      text: expect.stringMatching(/ Your last 2 turns stay unfolded\.$/),
     })
     const view = lowering.requests[5]?.events ?? []
     expect(compactionsOf(view).map((c) => c.payload.summary.split("\n")[0])).toEqual(["Old.", "New."])
@@ -363,7 +357,7 @@ describe("compact × runLoop：模型自决整理", () => {
       }),
     ])
     const lowering = new ScriptedLowering([
-      { drafts: [doCompact("c1", { summary: "Setup done.", keep: [] })] },
+      { drafts: [doCompact("c1", { summary: "Setup done." })] },
       { drafts: [say("继续")] },
     ])
     await drain(runLoop(config(lowering, log, { input: "开始吧" })))
@@ -373,16 +367,13 @@ describe("compact × runLoop：模型自决整理", () => {
     expect(c.payload.coversSeq).toEqual([1, 5])
     // pin 说明（seq 2）与最近一条用户消息"开始吧"（seq 5，即 logged[4]）幸存；更早的用户消息（seq 1）折进摘要
     expect(c.payload.pinsKept).toEqual([logged[1]?.id, logged[4]?.id])
-    expect(resultOf(logged, "c1").payload.content[0]).toMatchObject({
-      text: expect.stringContaining("2 item(s) carried over verbatim"),
-    })
     const view = lowering.requests[1]?.events ?? []
     expect(types(view)).toEqual(["compaction", "system_note", "user_message", "tool_call", "tool_result"])
     expect((view[1] as CoreEventOf<"core.system_note">).payload.kind).toBe("pin")
     expect(view[2]?.seq).toBe(5)
   })
 
-  it("同批先 pin(v2 取代 v1) 再 compact 折掉 v1 那轮：pinsKept 不含已被取代的 v1，回执条数准确", async () => {
+  it("同批先 pin(v2 取代 v1) 再 compact 折掉 v1 那轮：pinsKept 不含已被取代的 v1", async () => {
     const log = new InMemoryEventLog()
     // 两个 run 共用一个 id 生成器：id 跨 run 不重号
     const ids = deterministic()
@@ -393,10 +384,7 @@ describe("compact × runLoop：模型自决整理", () => {
     await drain(runLoop(config(first, log, { sockets: [compact(), pins()], ...ids })))
     const second = new ScriptedLowering([
       {
-        drafts: [
-          callTool("p2", "pin", { text: "v2", replaces: 1 }),
-          doCompact("c", { summary: "前情", keep: [] }),
-        ],
+        drafts: [callTool("p2", "pin", { text: "v2", replaces: 1 }), doCompact("c", { summary: "前情" })],
       },
       { drafts: [say("ok")] },
     ])
@@ -413,9 +401,6 @@ describe("compact × runLoop：模型自决整理", () => {
     })
     // v1 已被同批的 v2 取代，只剩最近一条用户消息幸存
     expect(keptTexts).toEqual(["继续"])
-    expect(resultOf(logged, "c").payload.content[0]).toMatchObject({
-      text: expect.stringContaining("1 item(s) carried over verbatim"),
-    })
     // 模型下一轮看到的视图：只有 v2，没有 v1
     const pinTexts = (second.requests[1]?.events ?? [])
       .filter((e): e is CoreEventOf<"core.system_note"> => e.type === "core.system_note")
@@ -428,7 +413,7 @@ describe("compact × runLoop：模型自决整理", () => {
     const log = new InMemoryEventLog()
     const lowering = new ScriptedLowering([
       { drafts: [callTool("c1", "add", { a: 2, b: 3 })] },
-      { drafts: [doCompact("c2", { summary: "S.", keep: [] })] },
+      { drafts: [doCompact("c2", { summary: "S." })] },
       { drafts: [say("5")] },
     ])
     await drain(runLoop(config(lowering, log, { sockets: [perception(), compact()] })))
@@ -547,7 +532,7 @@ describe("compact：阈值兜底与连续上限", () => {
 
   it("模型连着整理达到上限 → 暂停；中间有一轮正常工作则计数归零", async () => {
     const compactTurn = (id: string) => ({
-      drafts: [doCompact(id, { summary: `S${id}`, keep: [] }), callTool(`${id}-add`, "add", { a: 1, b: 1 })],
+      drafts: [doCompact(id, { summary: `S${id}` }), callTool(`${id}-add`, "add", { a: 1, b: 1 })],
     })
     // 三连整理 → 第三轮末暂停
     {
@@ -602,7 +587,7 @@ describe("compact：阈值兜底与连续上限", () => {
     expect(() => compact({ maxConsecutive: 1.5 })).toThrow(RangeError)
   })
 
-  it("续跑补齐 pending 的 compact 调用：工具在场且按当时的视图折叠", async () => {
+  it("续跑补齐 pending 的 compact 调用（升级前停下、带着旧参数 keep）：工具在场且按当时的视图折叠，keep 的内容不丢", async () => {
     const log = new InMemoryEventLog()
     // 上一进程在 tool_call(compact) 之后死掉
     await log.append([
@@ -625,7 +610,11 @@ describe("compact：阈值兜底与连续上限", () => {
         actor: "model",
         sessionId: SESSION,
         seq: 3,
-        payload: { toolCallId: "pending", name: "compact", args: { summary: "Resumed fold.", keep: [] } },
+        payload: {
+          toolCallId: "pending",
+          name: "compact",
+          args: { summary: "Resumed fold.", keep: ["id 4711"] },
+        },
       }),
     ])
     const lowering = new ScriptedLowering([{ drafts: [say("好")] }])
@@ -639,6 +628,7 @@ describe("compact：阈值兜底与连续上限", () => {
     const c = compactionsOf(logged)[0] as Compaction
     // pending 路径的视图含这次调用本身所在的模型轮（seq 2–3）：那一轮必须整个保留，否则回执 tool_result 成孤儿
     expect(c.payload.coversSeq).toEqual([1, 1])
+    expect(c.payload.summary).toBe("Resumed fold.\n- id 4711")
     expect(c.payload.pinsKept).toEqual([logged[0]?.id])
     expect(resultOf(logged, "pending").payload.isError).toBe(false)
     expect(types(lowering.requests[0]?.events ?? [])).toEqual([
@@ -658,7 +648,7 @@ describe("compact × recall：被折叠的工具结果有路可回（E3c）", ()
     const log = new InMemoryEventLog()
     const lowering = new ScriptedLowering([
       { drafts: [think("先算 2+3"), callTool("c1", "add", { a: 2, b: 3 })] },
-      { drafts: [doCompact("c2", { summary: "Computed 2+3.", keep: [] })] },
+      { drafts: [doCompact("c2", { summary: "Computed 2+3." })] },
       // tools_bound 占 seq 1：add 的回执落在 seq 5、thinking 落在 seq 3
       { drafts: [doRecall("r1", 5), doRecall("r2", 3), doRecall("r3", 999)] },
       { drafts: [say("5")] },
@@ -695,7 +685,7 @@ describe("compact × recall：被折叠的工具结果有路可回（E3c）", ()
     const lowering = new ScriptedLowering([
       { drafts: [], outcome: { stopReason: "error", errorMessage: "x", rejected: "media_limit" } },
       { drafts: [say("done")] },
-      { drafts: [doCompact("c2", { summary: "Looked at a picture.", keep: [] })] },
+      { drafts: [doCompact("c2", { summary: "Looked at a picture." })] },
       { drafts: [doRecall("r1", 2)] },
       { drafts: [say("a cat")] },
     ])
@@ -799,7 +789,7 @@ describe("compact × recall：被折叠的工具结果有路可回（E3c）", ()
       },
     ])
     // 第二波返修：清单行、recall 结果、recall 工具说明三处对 fetch_blob 同一种说法（模型手里不一定有它）
-    expect(RECALL_TOOL_DESCRIPTION).toContain("read those with fetch_blob if that tool is in your tool list")
+    expect(RECALL_TOOL_DESCRIPTION).toContain("read those with fetch_blob if you have that tool")
     // 别的会话看不到
     expect(await recallResult({ seq: 1 }, ctxOf("other"))).toMatchObject({
       isError: true,
@@ -818,7 +808,7 @@ describe("compact × recall：被折叠的工具结果有路可回（E3c）", ()
     const log = new InMemoryEventLog()
     const lowering = new ScriptedLowering([
       { drafts: [callTool("c1", "add", { a: 2, b: 3 })] },
-      { drafts: [doCompact("c2", { summary: "Plain.", keep: [] })] },
+      { drafts: [doCompact("c2", { summary: "Plain." })] },
       { drafts: [say("5")] },
     ])
     await drain(runLoop(config(lowering, log, { sockets: [compact({ recall: false, manifest: false })] })))
@@ -826,7 +816,7 @@ describe("compact × recall：被折叠的工具结果有路可回（E3c）", ()
     const logged = await all(log)
     expect((compactionsOf(logged)[0] as Compaction).payload.summary).toBe("Plain.")
     expect(resultOf(logged, "c2").payload.content[0]).toMatchObject({
-      text: expect.not.stringContaining("folded tool result"),
+      text: "Folded into your summary. The most recent user message and pinned notes stay word for word.",
     })
   })
 
@@ -834,7 +824,7 @@ describe("compact × recall：被折叠的工具结果有路可回（E3c）", ()
     const log = new InMemoryEventLog()
     const lowering = new ScriptedLowering([
       { drafts: [callTool("c1", "add", { a: 2, b: 3 })] },
-      { drafts: [doCompact("c2", { summary: "Plain.", keep: [] })] },
+      { drafts: [doCompact("c2", { summary: "Plain." })] },
       { drafts: [say("5")] },
     ])
     await drain(runLoop(config(lowering, log, { sockets: [compact({ recall: false })] })))
@@ -842,9 +832,15 @@ describe("compact × recall：被折叠的工具结果有路可回（E3c）", ()
     expect(req?.tools?.map((t) => t.name)).toEqual(["add", "compact"])
     const compactSpec = req?.tools?.find((t) => t.name === "compact")
     expect(compactSpec?.description).not.toContain("recall")
-    expect(req?.systemPrompt).toContain("## Managing your context window")
+    expect(req?.systemPrompt).toContain("## Managing your context\n")
     expect(req?.systemPrompt).not.toContain("recall")
-    const summary = (compactionsOf(await all(log))[0] as Compaction).payload.summary
+    const logged = await all(log)
+    expect(resultOf(logged, "c2").payload.content[0]).toMatchObject({
+      text:
+        "Folded into your summary. Listed under it: 1 tool result. " +
+        "The most recent user message and pinned notes stay word for word.",
+    })
+    const summary = (compactionsOf(logged)[0] as Compaction).payload.summary
     expect(summary).toContain("Folded tool results (still in the session log, by seq):\n- seq 4 add(")
     expect(summary).not.toContain("recall")
   })
@@ -853,9 +849,9 @@ describe("compact × recall：被折叠的工具结果有路可回（E3c）", ()
     const log = new InMemoryEventLog()
     const lowering = new ScriptedLowering([
       { drafts: [callTool("c1", "add", { a: 1, b: 1 }), callTool("p1", "pin", { text: "keep 2" })] },
-      { drafts: [doCompact("c2", { summary: "First.", keep: [] })] },
+      { drafts: [doCompact("c2", { summary: "First." })] },
       { drafts: [doRecall("r1", 5)] },
-      { drafts: [doCompact("c3", { summary: "Second.", keep: [] })] },
+      { drafts: [doCompact("c3", { summary: "Second." })] },
       { drafts: [say("2")] },
     ])
     await drain(runLoop(config(lowering, log, { sockets: [pins(), compact()] })))
@@ -871,8 +867,7 @@ describe("compact × recall：被折叠的工具结果有路可回（E3c）", ()
 })
 
 describe("compact × recall：被折叠用户消息里的媒体有路可回（2026-11-24，AdRate 建议 17 第一步）", () => {
-  const mediaOnly = () => compact({ manifest: { userText: false } })
-  it("userText: false：贴过图的旧用户消息被折叠后列进摘要第二节、回执点名；recall 逐字取回含图片，下一轮视图里看得到", async () => {
+  it("贴过图的旧用户消息被折叠后带着媒体列进对话目录；recall 逐字取回含图片，下一轮视图里看得到", async () => {
     const log = new InMemoryEventLog()
     const image = { type: "image" as const, mime: "image/png", data: "iVBORw0KGgo=" }
     // 两个 run 共用一个 id 生成器：各自重来会撞 id，第一条消息会被误认成"最近一条用户消息"而幸存
@@ -889,22 +884,23 @@ describe("compact × recall：被折叠用户消息里的媒体有路可回（20
     const imageSeq = (await all(log)).find((e) => e.type === "core.user_message")?.seq as number
     // 第二个 run：新的用户消息（最近一条，幸存），模型整理后按清单取回旧图
     const lowering = new ScriptedLowering([
-      { drafts: [doCompact("c1", { summary: "User shared a screenshot of an error.", keep: [] })] },
+      { drafts: [doCompact("c1", { summary: "User shared a screenshot of an error." })] },
       { drafts: [callTool("r1", "recall", { seq: imageSeq })] },
       { drafts: [say("Same error as before.")] },
     ])
-    await drain(
-      runLoop(config(lowering, log, { input: "Look at it again", sockets: [mediaOnly()], ...clock })),
-    )
+    await drain(runLoop(config(lowering, log, { input: "Look at it again", ...clock })))
     const logged = await all(log)
     const [summary] = compactionsOf(logged) as [Compaction]
     expect(summary.payload.summary).toBe(
-      `User shared a screenshot of an error.\n\n${MEDIA_MANIFEST_HEADING}\n- seq ${imageSeq} user message — 1 image (image/png)`,
+      "User shared a screenshot of an error.\n\n" +
+        "Folded conversation, oldest first (bring one back verbatim with recall({ seq })):\n" +
+        `- seq ${imageSeq} user message — "Here is the screenshot", 1 image (image/png)\n` +
+        `- seq ${imageSeq + 1} your reply — "I see the error."`,
     )
     expect(resultOf(logged, "c1").payload.content[0]).toMatchObject({
-      text: expect.stringContaining(
-        "1 folded user message(s) with images, video or audio are listed under the summary and can be brought back verbatim with recall({ seq }).",
-      ),
+      text:
+        "Folded into your summary. Listed under it, and can be brought back: 1 user message and 1 of your replies. " +
+        "The most recent user message and pinned notes stay word for word.",
     })
     const r1 = resultOf(logged, "r1")
     expect(r1.payload.isError).toBe(false)
@@ -947,7 +943,7 @@ describe("compact × recall：被折叠用户消息里的媒体有路可回（20
     )
     const imageSeq = (await all(log)).find((e) => e.type === "core.user_message")?.seq as number
     const lowering = new ScriptedLowering([
-      { drafts: [doCompact("c1", { summary: "User shared a screenshot of an error.", keep: [] })] },
+      { drafts: [doCompact("c1", { summary: "User shared a screenshot of an error." })] },
       { drafts: [callTool("r1", "recall", { seq: imageSeq })] },
       { drafts: [say("Same error as before.")] },
     ])
@@ -965,28 +961,22 @@ describe("compact × recall：被折叠用户消息里的媒体有路可回（20
     })
   })
 
-  it("userText: false：没有媒体的折叠摘要逐字不变；纯文本用户消息也能按 seq 取回", async () => {
+  it("纯文本用户消息也能按 seq 取回，表头带送达时刻", async () => {
     const log = new InMemoryEventLog()
     const clock = deterministic()
     await drain(
       runLoop(config(new ScriptedLowering([{ drafts: [say("ok")] }]), log, { input: "first ask", ...clock })),
     )
-    const firstSeq = (await all(log)).find((e) => e.type === "core.user_message")?.seq as number
     const lowering = new ScriptedLowering([
-      { drafts: [doCompact("c1", { summary: "Plain.", keep: [] })] },
-      { drafts: [callTool("r1", "recall", { seq: firstSeq })] },
+      { drafts: [doCompact("c1", { summary: "Plain." })] },
+      { drafts: [callTool("r1", "recall", { seq: 2 })] },
       { drafts: [say("done")] },
     ])
-    await drain(runLoop(config(lowering, log, { input: "second ask", sockets: [mediaOnly()], ...clock })))
-    const logged = await all(log)
-    expect((compactionsOf(logged)[0] as Compaction).payload.summary).toBe("Plain.")
-    expect(resultOf(logged, "c1").payload.content[0]).toMatchObject({
-      text: expect.not.stringContaining("user message(s) with images"),
-    })
-    expect(resultOf(logged, "r1").payload.content).toEqual([
+    await drain(runLoop(config(lowering, log, { input: "second ask", ...clock })))
+    expect(resultOf(await all(log), "r1").payload.content).toEqual([
       {
         type: "text",
-        text: `[Recalled user message seq ${firstSeq}, sent at 2027-01-15 08:00 UTC. Original content follows verbatim.]`,
+        text: "[Recalled user message seq 2, sent at 2027-01-15 08:00 UTC. Original content follows verbatim.]",
       },
       { type: "text", text: "first ask" },
     ])
@@ -1001,7 +991,7 @@ describe("compact × recall：被折叠用户消息里的媒体有路可回（20
     )
     const replySeq = (await all(log)).find((e) => e.type === "core.user_message")?.seq as number
     const lowering = new ScriptedLowering([
-      { drafts: [doCompact("c1", { summary: "Branch replied.", keep: [] })] },
+      { drafts: [doCompact("c1", { summary: "Branch replied." })] },
       { drafts: [callTool("r1", "recall", { seq: replySeq })] },
       { drafts: [say("done")] },
     ])
@@ -1020,8 +1010,6 @@ describe("compact × recall：被折叠用户消息里的媒体有路可回（20
 })
 
 describe("compact 的对话目录：用户消息与它前面那条答复按先后排成一份，recall 都取得回", () => {
-  const on = (extra: Parameters<typeof compact>[0] = {}) =>
-    compact({ manifest: { userText: true }, ...extra })
   /** 每条输入各跑一个 run；共用时钟，免得 id 相撞被误认成幸存者 */
   async function chat(
     log: InMemoryEventLog,
@@ -1032,7 +1020,7 @@ describe("compact 的对话目录：用户消息与它前面那条答复按先�
     for (const t of turns) {
       const lowering = new ScriptedLowering(t.script)
       lowerings.push(lowering)
-      await drain(runLoop(config(lowering, log, { input: t.input as string, sockets: [on()], ...clock })))
+      await drain(runLoop(config(lowering, log, { input: t.input as string, ...clock })))
     }
     return lowerings
   }
@@ -1047,7 +1035,7 @@ describe("compact 的对话目录：用户消息与它前面那条答复按先�
       {
         input: "就第二种",
         script: [
-          { drafts: [doCompact("c1", { summary: "Plan agreed.", keep: [] })] },
+          { drafts: [doCompact("c1", { summary: "Plan agreed." })] },
           { drafts: [callTool("r1", "recall", { seq: 3 }), callTool("r2", "recall", { seq: 3, media: 1 })] },
           { drafts: [say("好")] },
         ],
@@ -1099,7 +1087,7 @@ describe("compact 的对话目录：用户消息与它前面那条答复按先�
       {
         input: "整理一下",
         script: [
-          { drafts: [doCompact("c1", { summary: "S.", keep: [] })] },
+          { drafts: [doCompact("c1", { summary: "S." })] },
           { drafts: [callTool("r1", "recall", { seq: 3 })] },
           { drafts: [say("done")] },
         ],
@@ -1120,7 +1108,7 @@ describe("compact 的对话目录：用户消息与它前面那条答复按先�
       {
         input: "整理一下",
         script: [
-          { drafts: [doCompact("c1", { summary: "S.", keep: [] })] },
+          { drafts: [doCompact("c1", { summary: "S." })] },
           { drafts: [callTool("r1", "recall", { seq: 2 })] },
           { drafts: [say("done")] },
         ],
@@ -1139,7 +1127,7 @@ describe("compact 的对话目录：用户消息与它前面那条答复按先�
     expect(summary).not.toContain(`seq ${latest}`)
     expect(resultOf(logged, "c1").payload.content[0]).toMatchObject({
       text: expect.stringContaining(
-        "2 folded user message(s) are listed under the summary and can be brought back verbatim with recall({ seq }).",
+        "Listed under it, and can be brought back: 2 user messages and 2 of your replies.",
       ),
     })
     expect(resultOf(logged, "r1").payload.content.at(-1)).toEqual({
@@ -1151,7 +1139,7 @@ describe("compact 的对话目录：用户消息与它前面那条答复按先�
   it("第二次整理吸收第一次后，第一次列过的用户消息与答复仍在", async () => {
     const log = new InMemoryEventLog()
     const tidy = (id: string): ScriptedTurn[] => [
-      { drafts: [doCompact(id, { summary: id, keep: [] })] },
+      { drafts: [doCompact(id, { summary: id })] },
       { drafts: [say("ok")] },
     ]
     await chat(log, [
@@ -1188,14 +1176,14 @@ describe("compact 的对话目录：用户消息与它前面那条答复按先�
         input: "第二条",
         script: [
           { drafts: [callTool("a1", "add", { a: 1, b: 1 })] },
-          { drafts: [doCompact("c1", { summary: "Old.", keep: [], keepRecentTurns: 1 })] },
+          { drafts: [doCompact("c1", { summary: "Old.", keepRecentTurns: 1 })] },
           { drafts: [say("答二")] },
         ],
       },
       {
         input: "第三条",
         script: [
-          { drafts: [doCompact("c2", { summary: "New.", keep: [], keepRecentTurns: 2 })] },
+          { drafts: [doCompact("c2", { summary: "New.", keepRecentTurns: 2 })] },
           { drafts: [say("ok")] },
         ],
       },
@@ -1221,7 +1209,7 @@ describe("compact 的对话目录：用户消息与它前面那条答复按先�
       {
         input: from("fork.message", "also G08"),
         script: [
-          { drafts: [doCompact("c1", { summary: "S.", keep: [] })] },
+          { drafts: [doCompact("c1", { summary: "S." })] },
           { drafts: [callTool("r1", "recall", { seq: 2 })] },
           { drafts: [say("done")] },
         ],
@@ -1237,14 +1225,14 @@ describe("compact 的对话目录：用户消息与它前面那条答复按先�
   it("recall: false：标题、规则、工具说明、回执都不提取回", async () => {
     const log = new InMemoryEventLog()
     const clock = deterministic()
-    const sockets = [on({ recall: false })]
+    const sockets = [compact({ recall: false })]
     await drain(
       runLoop(
         config(new ScriptedLowering([{ drafts: [say("ok")] }]), log, { input: "first", sockets, ...clock }),
       ),
     )
     const lowering = new ScriptedLowering([
-      { drafts: [doCompact("c1", { summary: "S.", keep: [] })] },
+      { drafts: [doCompact("c1", { summary: "S." })] },
       { drafts: [say("done")] },
     ])
     await drain(runLoop(config(lowering, log, { input: "second", sockets, ...clock })))
@@ -1254,7 +1242,7 @@ describe("compact 的对话目录：用户消息与它前面那条答复按先�
       'S.\n\nFolded conversation, oldest first (still in the session log, by seq):\n- seq 2 user message — "first"\n- seq 3 your reply — "ok"',
     )
     const receiptText = JSON.stringify(resultOf(logged, "c1").payload.content)
-    expect(receiptText).toContain("1 folded user message(s) are listed under the summary.")
+    expect(receiptText).toContain("Listed under it: 1 user message and 1 of your replies.")
     const req = lowering.requests[0]
     for (const t of [
       summary,
@@ -1275,7 +1263,7 @@ describe("compact 的对话目录：用户消息与它前面那条答复按先�
         ),
       )
       const lowering = new ScriptedLowering([
-        { drafts: [doCompact("c1", { summary: "Plain.", keep: [] })] },
+        { drafts: [doCompact("c1", { summary: "Plain." })] },
         { drafts: [say("done")] },
       ])
       await drain(runLoop(config(lowering, log, { input: "second ask", sockets: [socket], ...clock })))
@@ -1286,52 +1274,29 @@ describe("compact 的对话目录：用户消息与它前面那条答复按先�
     }
   })
 
-  it("模型可见文案跟着 userText 走：开时说列出每条，关时与 manifest: false 逐字等于旧说法；规则与 Socket 实际贡献一致", async () => {
-    const OLD_LIST = "folded user messages with images, video or audio as `seq N user message`"
-    const NEW_LIST = "folded user messages by `seq`, with how the user's own ones start"
-    const OLD_TOOL = "every folded user message that carried images, video or audio"
-    const NEW_TOOL = "every folded user message (seq, how the user's own ones start, any media)"
-    const OLD_RECALL = "folded user messages that carried images, video or audio as `seq N user message`"
-    const NEW_RECALL = "folded user messages as `seq N user message`"
-    // 开 = 关的那一份只换这几处，别处一字不动
-    for (const recall of [true, false])
-      expect(compactToolDescription(recall, true)).toBe(
-        compactToolDescription(recall, false).replace(OLD_TOOL, NEW_TOOL),
-      )
-    expect(compactToolDescription(true, false)).toContain(`${OLD_TOOL}; any of them can be brought back`)
-    expect(recallToolDescription(true)).toBe(recallToolDescription(false).replace(OLD_RECALL, NEW_RECALL))
-    expect(recallToolDescription(false)).toContain(OLD_RECALL)
-
-    const strategies = defaultProjectionChain().filter((s) => !s.enforcesTarget)
-    for (const force of [true, false])
-      for (const recall of [true, false])
-        for (const autoTruncates of [true, false]) {
-          const base = { force, recall, autoTruncates }
-          const off = compactRules({ ...base, userText: false })
-          expect(off).toContain(OLD_LIST)
-          expect(compactRules({ ...base, userText: true })).toBe(
-            off
-              .replace(OLD_LIST, NEW_LIST)
-              .replace(
-                "recall the result that contained it",
-                "recall the result or message that contained it",
-              ),
-          )
-          for (const manifest of [{ userText: true }, { userText: false }, false] as const) {
-            const userText = manifest !== false && manifest.userText
-            const { systemPrompt, tools } = await resolveSocketContributions({
-              log: new InMemoryEventLog(),
-              model: { provider: "p", id: "m" },
-              sockets: [compact({ recall, manifest, ...(force ? {} : { force: false as const }) })],
-              ...(autoTruncates ? {} : { projection: { strategies } }),
-            })
-            expect(systemPrompt).toBe(compactRules({ ...base, userText }))
-            expect(tools.map((t) => t.description)).toEqual([
-              compactToolDescription(recall, userText),
-              ...(recall ? [recallToolDescription(userText)] : []),
-            ])
-          }
-        }
+  it("回执：三样都有时用逗号与 and 连；与 keepRecentTurns 同时给时句子都在", async () => {
+    const log = new InMemoryEventLog()
+    await chat(log, [
+      { input: "q1", script: [{ drafts: [say("a1")] }] },
+      {
+        input: "q2",
+        script: [
+          { drafts: [callTool("t1", "add", { a: 1, b: 1 }), callTool("t2", "add", { a: 1, b: 2 })] },
+          { drafts: [callTool("t3", "add", { a: 1, b: 3 })] },
+          { drafts: [callTool("t4", "add", { a: 1, b: 4 })] },
+          { drafts: [doCompact("c1", { summary: "S.", keepRecentTurns: 2 })] },
+          { drafts: [say("ok")] },
+        ],
+      },
+    ])
+    expect(resultOf(await all(log), "c1").payload.content).toEqual([
+      {
+        type: "text",
+        text:
+          "Folded into your summary. Listed under it, and can be brought back: 2 tool results, 1 user message and 1 of your replies. " +
+          "The most recent user message and pinned notes stay word for word. Your last 2 turns stay unfolded.",
+      },
+    ])
   })
 })
 
@@ -1539,22 +1504,29 @@ describe("compact 纯函数层", () => {
     )
 
   it("parseCompactArgs：规范化与拒绝", () => {
-    expect(parseCompactArgs({ summary: "  S ", keep: [" a ", ""], keepRecentTurns: 2 })).toEqual({
+    expect(parseCompactArgs({ summary: "  S ", keepRecentTurns: 2 })).toEqual({
       summary: "S",
-      keep: ["a"],
       keepRecentTurns: 2,
     })
-    expect(parseCompactArgs({ summary: "S" })).toEqual({ summary: "S", keep: [], keepRecentTurns: 0 })
+    expect(parseCompactArgs({ summary: "S" })).toEqual({ summary: "S", keepRecentTurns: 0 })
     expect(() => parseCompactArgs(null)).toThrow(RangeError)
     expect(() => parseCompactArgs({ summary: 1 })).toThrow(RangeError)
-    expect(() => parseCompactArgs({ summary: "S", keep: [1] })).toThrow(RangeError)
     expect(() => parseCompactArgs({ summary: "S", keepRecentTurns: 1.5 })).toThrow(RangeError)
+  })
+
+  it("parseCompactArgs：仍传来的旧参数 keep，摘要里没有的逐行接在后面，有的与重复的不再写；不是字符串数组当没给", () => {
+    const summaryOf = (keep: unknown) => parseCompactArgs({ summary: " Budget is 300. ", keep }).summary
+    expect(summaryOf([" id 4711 ", "", "Budget is 300", "id 4711", "due Friday"])).toBe(
+      "Budget is 300.\n- id 4711\n- due Friday",
+    )
+    for (const keep of [undefined, null, [], [""], "id 4711", [1], ["id 4711", 1], { a: "id 4711" }])
+      expect(summaryOf(keep)).toBe("Budget is 300.")
   })
 
   it("planCompaction：视图里只有旧摘要时无事可折；旧摘要在保留部分之前且 seq 更小时被吸收", () => {
     seq = 0
     const c = compaction([1, 5], "model", ["e2"])
-    expect(planCompaction([c], { summary: "S", keep: [], keepRecentTurns: 0 })).toEqual({
+    expect(planCompaction([c], { summary: "S", keepRecentTurns: 0 })).toEqual({
       ok: false,
       reason: expect.stringContaining("already a summary"),
     })
@@ -1562,7 +1534,7 @@ describe("compact 纯函数层", () => {
     const t1 = text("a") // e3
     const u = user("more") // e4
     const t2 = text("b") // e5
-    const plan = planCompaction([c, pin, t1, u, t2], { summary: "S", keep: ["k"], keepRecentTurns: 1 })
+    const plan = planCompaction([c, pin, t1, u, t2], { summary: "S", keepRecentTurns: 1 })
     expect(plan.ok).toBe(true)
     if (!plan.ok) return
     // 保留最后一个模型轮 t2(e5)；c(e1) 的 seq 小于 5 → 吸收，from 取它的起点 1；
@@ -1570,15 +1542,14 @@ describe("compact 纯函数层", () => {
     expect(plan.payload).toEqual({
       coversSeq: [1, 4],
       summary:
-        "S\n\nKey facts carried forward:\n- k\n\n" +
-        "Folded conversation, oldest first (bring one back verbatim with recall({ seq })):\n" +
+        "S\n\nFolded conversation, oldest first (bring one back verbatim with recall({ seq })):\n" +
         '- seq 3 your reply — "a"',
       decidedBy: "model",
       pinsKept: ["e2", "e4"],
     })
     const noUser = planCompaction(
       [c, pin, t1, u, t2],
-      { summary: "S", keep: [], keepRecentTurns: 1 },
+      { summary: "S", keepRecentTurns: 1 },
       { keepLatestUserMessage: false },
     )
     expect(noUser.ok && noUser.payload.pinsKept).toEqual(["e2"])
@@ -1593,7 +1564,7 @@ describe("compact 纯函数层", () => {
     const t1 = text("a") // e3
     const u2 = usage() // e4
     const t2 = text("b") // e5
-    const plan = planCompaction([bg, task, t1, u2, t2], { summary: "S", keep: [], keepRecentTurns: 1 })
+    const plan = planCompaction([bg, task, t1, u2, t2], { summary: "S", keepRecentTurns: 1 })
     expect(plan.ok).toBe(true)
     if (!plan.ok) return
     expect(plan.folded).toContain(bg)
@@ -1611,7 +1582,6 @@ describe("compact 纯函数层", () => {
     const t3 = text("c") // e7
     const plan = planCompaction([task, t1, u1, followUp, t2, u2, t3], {
       summary: "S",
-      keep: [],
       keepRecentTurns: 1,
     })
     expect(plan.ok).toBe(true)
@@ -1643,7 +1613,7 @@ describe("compact 纯函数层", () => {
       text("done"), // e8
       usage(), // e9
     ]
-    const plan = planCompaction(events, { summary: "S", keep: [], keepRecentTurns: 0 })
+    const plan = planCompaction(events, { summary: "S", keepRecentTurns: 0 })
     expect(plan.ok).toBe(true)
     if (!plan.ok) return
     // 键排序后的入参；fetch_blob 的切片不列；e1 幸存但它不是工具结果
@@ -1654,18 +1624,15 @@ describe("compact 纯函数层", () => {
     expect(plan.payload.summary).toBe(
       `S\n\n${MANIFEST_HEADING}\n- seq 4 get({"adv":1,"id":2}) — 1.5k chars\n- seq 5 get({"id":1}) — 5 chars`,
     )
-    const capped = planCompaction(
-      events,
-      { summary: "S", keep: [], keepRecentTurns: 0 },
-      { manifest: { maxItems: 1 } },
-    )
+    const capped = planCompaction(events, { summary: "S", keepRecentTurns: 0 }, { manifest: { maxItems: 1 } })
     expect(capped.ok && capped.payload.summary).toBe(
       `S\n\n${MANIFEST_HEADING}\n- …1 earlier (seq 4)\n- seq 5 get({"id":1}) — 5 chars`,
     )
-    const off = planCompaction(events, { summary: "S", keep: ["k"], keepRecentTurns: 0 }, { manifest: false })
-    expect(off.ok && off.payload.summary).toBe("S\n\nKey facts carried forward:\n- k")
+    const off = planCompaction(events, { summary: "S", keepRecentTurns: 0 }, { manifest: false })
+    expect(off.ok && off.payload.summary).toBe("S")
     expect(off.ok && off.manifest).toEqual([])
-    expect(renderCompactionSummary({ summary: "S", keep: [] })).toBe("S")
+    expect(off.ok && off.messages).toEqual([])
+    expect(renderCompactionSummary({ summary: "S" })).toBe("S")
   })
 
   it("segmentTimelineByTurn / trailingCompactionRun：阈值 compaction 与系统说明归入其后那一轮", () => {
@@ -1710,9 +1677,9 @@ describe("compact：到线请模型整理（OPT-261030-3 / OPT-261031-1）", () 
     const lowering = new ScriptedLowering(
       [
         ...work(2),
-        { drafts: [doCompact("k1", { summary: "S1", keep: [] })] }, // 第 3 次请求看到请求说明，照做
+        { drafts: [doCompact("k1", { summary: "S1" })] }, // 第 3 次请求看到请求说明，照做
         ...work(3, "x"), // 第 5 次请求又看到一条（新一段），剧本里不理 → 第 6 次过 85% 机械裁剪
-        { drafts: [doCompact("k2", { summary: "S2", keep: [] })] }, // 裁剪后又一段，第 7 次请求再请，照做
+        { drafts: [doCompact("k2", { summary: "S2" })] }, // 裁剪后又一段，第 7 次请求再请，照做
         { drafts: [say("完")] },
       ],
       caps,
@@ -1766,7 +1733,7 @@ describe("compact：到线请模型整理（OPT-261030-3 / OPT-261031-1）", () 
   it("刚整理完、模型还没动过不请：折后仍在软线之上，等它干一轮活再请", async () => {
     const log = new InMemoryEventLog()
     const lowering = new ScriptedLowering(
-      [{ drafts: [doCompact("k", { summary: "S", keep: [] })] }, ...work(1), { drafts: [say("完")] }],
+      [{ drafts: [doCompact("k", { summary: "S" })] }, ...work(1), { drafts: [say("完")] }],
       caps,
     )
     await drain(runLoop(config(lowering, log, { ...window, sockets: [compact({ force: { at: 0.05 } })] })))
@@ -1784,10 +1751,7 @@ describe("compact：到线请模型整理（OPT-261030-3 / OPT-261031-1）", () 
     const lowering = new ScriptedLowering(
       [
         {
-          drafts: [
-            doCompact("k1", { summary: "S1", keep: [] }),
-            doCompact("k2", { summary: "S2", keep: [] }),
-          ],
+          drafts: [doCompact("k1", { summary: "S1" }), doCompact("k2", { summary: "S2" })],
         },
         { drafts: [say("完")] },
       ],
@@ -1809,7 +1773,7 @@ describe("compact：到线请模型整理（OPT-261030-3 / OPT-261031-1）", () 
     // 没请过时模型自己整理记 model
     const log2 = new InMemoryEventLog()
     const lowering2 = new ScriptedLowering(
-      [{ drafts: [doCompact("k", { summary: "S", keep: [] })] }, { drafts: [say("完")] }],
+      [{ drafts: [doCompact("k", { summary: "S" })] }, { drafts: [say("完")] }],
       caps,
     )
     await drain(runLoop(config(lowering2, log2, { ...window, sockets: [compact({ force: { at: 0.35 } })] })))
@@ -1836,23 +1800,9 @@ describe("compact：到线请模型整理（OPT-261030-3 / OPT-261031-1）", () 
         "your next action must be a `compact` call, before any reply or other tool.",
     ])
     for (const r of reqs) expect(r.payload.meta?.compactRequest).not.toHaveProperty("autoFoldAt")
-    expect(lowering.requests[0]?.systemPrompt).toBe(`你是计算器\n\n${compactRules({ autoTruncates: false })}`)
-    // 四种 force × recall 组合下都不再提机械裁剪
-    for (const force of [true, false]) {
-      for (const recall of [true, false]) {
-        const rules = compactRules({ force, recall, autoTruncates: false })
-        expect(rules).not.toMatch(/mechanical/)
-        if (force) expect(rules).toContain(COMPACT_REQUEST_RULE_NO_FALLBACK)
-      }
-    }
-    // 只删不加：无兜底的规则是缺省规则删掉末行、换掉请求那行
-    expect(compactRules({ autoTruncates: false })).toBe(
-      COMPACT_RULES.split("\n")
-        .slice(0, -1)
-        .map((l) => (l === COMPACT_REQUEST_RULE ? COMPACT_REQUEST_RULE_NO_FALLBACK : l))
-        .join("\n"),
+    expect(lowering.requests[0]?.systemPrompt).toBe(
+      `你是计算器\n\n${compactRules({ autoTruncates: false, perception: false })}`,
     )
-    expect(COMPACT_REQUEST_RULE.startsWith(COMPACT_REQUEST_RULE_NO_FALLBACK.slice(0, -1))).toBe(true)
     // 缺省 render 只看 autoFoldAt 在不在
     expect(renderCompactRequest({ usage: "40%", attempt: 1 })).toBe(reqs[0]?.payload.text)
   })
@@ -1863,8 +1813,8 @@ describe("compact：到线请模型整理（OPT-261030-3 / OPT-261031-1）", () 
       runLoop(config(off, new InMemoryEventLog(), { ...window, sockets: [compact({ force: false })] })),
     )
     expect(off.requests.every((r) => requestsIn(r.events).length === 0)).toBe(true)
-    expect(off.requests[0]?.systemPrompt).not.toContain(COMPACT_REQUEST_RULE)
-    expect(COMPACT_RULES).toContain(COMPACT_REQUEST_RULE)
+    expect(off.requests[0]?.systemPrompt).not.toContain("ask you to compact")
+    expect(COMPACT_RULES).toContain("ask you to compact")
 
     const zh = new ScriptedLowering([...work(2), { drafts: [say("完")] }], caps)
     const render = (i: CompactRequestInfo) => `上下文已用 ${i.usage}，${i.autoFoldAt} 会机械折叠，请先整理`
@@ -1879,7 +1829,7 @@ describe("compact：到线请模型整理（OPT-261030-3 / OPT-261031-1）", () 
     expect(requestsIn(zh.requests[1]?.events ?? [])[0]?.payload.text).toBe(
       "上下文已用 40%，85% 会机械折叠，请先整理",
     )
-    expect(zh.requests[0]?.systemPrompt).toContain(COMPACT_REQUEST_RULE)
+    expect(zh.requests[0]?.systemPrompt).toContain("ask you to compact")
 
     for (const at of [0, 1, -0.5, Number.NaN, [], [0.8, 0.75], [0.5, 0.5], [0.5, 1]]) {
       expect(() => compact({ force: { at } })).toThrow(
@@ -1946,7 +1896,7 @@ describe("perception + compact × runLoop：机械裁剪的说法跟着投影链
     const r = await runWith(defaultProjectionChain().filter((s) => !s.enforcesTarget))
     for (const n of r.perceptionNotes) expect(n.payload.text).not.toContain("mechanically")
     for (const q of r.requests) expect(q.payload.text).not.toContain("mechanically")
-    expect(r.systemPrompt).toContain("## Managing your context window")
+    expect(r.systemPrompt).toContain("## Managing your context\n")
     expect(r.systemPrompt).not.toContain("mechanically")
   })
 
@@ -2028,34 +1978,180 @@ describe("供应商不算历史思考时，感知、整理请求、阈值兜底�
   })
 })
 
-describe("缺省规则四种组合逐字快照（进系统提示与 configHash）", () => {
-  // 2026-12-23 取的快照（清单缺省列出用户原话）：force × recall 四种组合的长度与 SHA-256。改措辞是有意变化，须同时更新这里
-  const SNAPSHOT: Record<string, [number, string]> = {
-    "true/true": [2037, "f5123930e3599e48deea3d6b63c0131d2c6569aaef214721fe4847cdc73d85cc"],
-    "true/false": [1670, "26fa0062f482d9e8ee8f3254b9b05d66dec5b8469163f5603163ee1101f60406"],
-    "false/true": [1838, "859368ff0a7714b2ed2d1d26a12ef947000b704fcfd34422f18567a804dc2642"],
-    "false/false": [1471, "6b80f2cd3b0bdbbaadc50f15f7e99308d1877a46a9a5f851fe3ea530c330b238"],
-  }
-  const sha256 = async (text: string) =>
-    Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text))))
-      .map((b) => b.toString(16).padStart(2, "0"))
-      .join("")
+describe("模型看到的文字逐字（进系统提示、工具表与 configHash）", () => {
+  // 对照跑过的那一版（spikes/compact-guidance）。改一个字都要重跑，别为了让用例变绿改这里
+  const FULL = `## Managing your context
+You have a \`compact\` tool for tidying your own context, and when to use it is up to you. The closer what stays in front of you is to the work at hand, the better your attention holds; fold too early, and you lose details you still need. The harness tells you how much of the context window is used, and you can weigh that against how far along the task is.
 
-  it("compact({ force, recall }) 的系统提示与 compactRules({ force, recall }) 逐字等于快照；COMPACT_RULES 是缺省组合", async () => {
-    expect(COMPACT_RULES).toBe(compactRules())
-    for (const force of [true, false]) {
-      for (const recall of [true, false]) {
-        const socket = compact({ recall, ...(force ? {} : { force: false as const }) })
-        const { systemPrompt } = await resolveSocketContributions({
-          log: new InMemoryEventLog(),
-          model: { provider: "p", id: "m" },
-          sockets: [socket],
-        })
-        const text = systemPrompt ?? ""
-        const key = `${force}/${recall}`
-        expect([text.length, await sha256(text)], key).toEqual(SNAPSHOT[key])
-        expect(compactRules({ force, recall }), key).toBe(text)
-      }
+1. When a sub-task is done, or an investigation has reached its conclusion, and what follows no longer needs the earlier details, compacting pays off most: the conversation so far becomes one summary you write, and your attention can go to what comes next.
+2. Halfway through a task, or while a problem is still unsolved, the earlier context is often exactly what you are using. The usage reading only tells you where things stand; it is not a nudge. While there is room, carrying on is the most efficient. If you can see that the room left will not hold the work at hand, you can compact first and then continue, with your progress and state in the summary. Mechanical cutting only happens once usage reaches the line named in the reading; before that, nothing is cut. When the window really is nearly full, the harness will normally ask you to compact in a separate message first; if you still do not, the oldest turns are cut mechanically and only a list of them remains.
+3. Compacting only touches the conversation in this session. The most recent user message and pinned notes stay word for word, and outside documents and memory are all still there, so the summary does not need to copy them; saying where to look is enough. Earlier summaries are folded along with the rest, so whatever in them is still useful goes into the new one.
+4. Under the summary is a list of what has been folded so far: tool results, user messages, and your replies to the user. \`recall({ seq })\` brings one back word for word. When you are asked about a detail the summary does not have, a look at the original is more reliable than answering from memory.`
+
+  /** 各组合都写成在 FULL 上删改字面量：找不到原文就报错，不靠实现里的拼法 */
+  const edit = (text: string, from: string, to: string): string => {
+    if (text.split(from).length !== 2) throw new Error(`not found exactly once: ${from}`)
+    return text.replace(from, () => to)
+  }
+  const TAIL =
+    " Mechanical cutting only happens once usage reaches the line named in the reading; before that, nothing is cut. When the window really is nearly full, the harness will normally ask you to compact in a separate message first; if you still do not, the oldest turns are cut mechanically and only a list of them remains."
+  function expected({ force, recall, autoTruncates, manifest, perception }: Required<CompactRulesOptions>) {
+    const tail =
+      force && autoTruncates
+        ? perception
+          ? TAIL
+          : " When the window really is nearly full, the harness will normally ask you to compact in a separate message first; if you still do not, the oldest turns are cut mechanically and only a list of them remains."
+        : force
+          ? " When the window really is nearly full, the harness will ask you to compact in a separate message."
+          : autoTruncates
+            ? perception
+              ? " Mechanical cutting only happens once usage reaches the line named in the reading; before that, nothing is cut. Past that line, the oldest turns are cut mechanically and only a list of them remains."
+              : " When the window is nearly full, the oldest turns are cut mechanically and only a list of them remains."
+            : ""
+    let text = edit(FULL, TAIL, tail)
+    if (!perception) {
+      text = edit(
+        text,
+        " The harness tells you how much of the context window is used, and you can weigh that against how far along the task is.",
+        "",
+      )
+      text = edit(text, " The usage reading only tells you where things stand; it is not a nudge.", "")
     }
+    if (!manifest) return text.slice(0, text.indexOf("\n4. "))
+    if (!recall)
+      text = edit(
+        text,
+        " `recall({ seq })` brings one back word for word. When you are asked about a detail the summary does not have, a look at the original is more reliable than answering from memory.",
+        " The originals stay in the session log, but you cannot bring them back yourself, so anything you may still need goes into the summary.",
+      )
+    return text
+  }
+
+  const BOTH = [true, false]
+  const COMBOS = BOTH.flatMap((force) =>
+    BOTH.flatMap((recall) =>
+      BOTH.flatMap((autoTruncates) =>
+        BOTH.flatMap((manifest) =>
+          BOTH.map((perception) => ({ force, recall, autoTruncates, manifest, perception })),
+        ),
+      ),
+    ),
+  )
+  const DESCRIPTION =
+    "Fold the conversation so far into one summary you write, freeing up context. Earlier summaries are folded along with it. The most recent user message and pinned notes stay word for word."
+  const LISTED = {
+    recall:
+      " The folded tool results, user messages and your replies to the user are listed under the summary, and `recall` brings any of them back word for word.",
+    noRecall:
+      " The folded tool results, user messages and your replies to the user are listed under the summary, but you cannot bring them back yourself, so anything you may still need goes into it.",
+  }
+
+  it("规则与 compact 说明：32 种装法各自逐字，compact() 实际贡献的与 compactRules / compactToolDescription 一致；没有的东西不提", async () => {
+    expect(COMPACT_RULES).toBe(FULL)
+    expect(compactRules()).toBe(FULL)
+    expect(COMBOS).toHaveLength(32)
+    for (const c of COMBOS) {
+      const key = JSON.stringify(c)
+      const rules = expected(c)
+      expect(compactRules(c), key).toBe(rules)
+      const strategies = defaultProjectionChain().filter((s) => !s.enforcesTarget)
+      const { systemPrompt, tools } = await resolveSocketContributions({
+        log: new InMemoryEventLog(),
+        model: { provider: "p", id: "m" },
+        sockets: [
+          compact({
+            recall: c.recall,
+            ...(c.force ? {} : { force: false as const }),
+            ...(c.manifest ? {} : { manifest: false as const }),
+          }),
+          ...(c.perception ? [perception()] : []),
+        ],
+        ...(c.autoTruncates ? {} : { projection: { strategies } }),
+      })
+      expect(systemPrompt, key).toBe(rules)
+      const description = DESCRIPTION + (c.manifest ? (c.recall ? LISTED.recall : LISTED.noRecall) : "")
+      expect(compactToolDescription(c.recall, c.manifest), key).toBe(description)
+      expect(
+        tools.map((t) => t.name),
+        key,
+      ).toEqual(c.recall ? ["compact", "recall"] : ["compact"])
+      expect(tools[0]?.description, key).toBe(description)
+      const seen = `${rules}\n${description}`
+      if (!c.perception) expect(seen, key).not.toMatch(/reading|tells you how much/)
+      if (!c.recall) expect(seen, key).not.toContain("recall")
+      if (!c.autoTruncates) expect(seen, key).not.toMatch(/mechanical/i)
+      if (!c.force) expect(seen, key).not.toContain("ask you to compact")
+      if (!c.manifest) expect(seen, key).not.toMatch(/\blist(ed)?\b(?! of them remains)/)
+      expect(seen, key).not.toMatch(/ {2}|undefined/)
+    }
+  })
+
+  it("装没装 perception 只看名字在不在，与排在前面还是后面无关；宿主自己写的、名字不同的感知模块当没装", async () => {
+    const rulesWith = async (sockets: Socket[]) => {
+      const lowering = new ScriptedLowering([{ drafts: [say("好")] }])
+      await drain(runLoop(config(lowering, new InMemoryEventLog(), { sockets })))
+      return lowering.requests[0]?.systemPrompt
+    }
+    const without = expected({
+      force: true,
+      recall: true,
+      autoTruncates: true,
+      manifest: true,
+      perception: false,
+    })
+    expect(await rulesWith([perception(), compact()])).toBe(`你是计算器\n\n${FULL}`)
+    expect(await rulesWith([compact(), perception()])).toBe(`你是计算器\n\n${FULL}`)
+    expect(await rulesWith([compact()])).toBe(`你是计算器\n\n${without}`)
+    expect(await rulesWith([compact(), { name: "my-perception" }])).toBe(`你是计算器\n\n${without}`)
+  })
+
+  it("recall 说明与两份参数", async () => {
+    expect(RECALL_TOOL_DESCRIPTION).toBe(
+      "Bring back one folded original word for word: a tool result, a user message, or one of your replies to the user. It helps when you need exact wording or a specific value the summary does not have. Each recall takes a turn, and what it returns stays in context. Large tool outputs are stored as blobs instead; read those with fetch_blob if you have that tool.",
+    )
+    const { tools } = await resolveSocketContributions({
+      log: new InMemoryEventLog(),
+      model: { provider: "p", id: "m" },
+      sockets: [compact()],
+    })
+    expect(tools.map((t) => t.inputSchema)).toEqual([
+      {
+        type: "object",
+        properties: {
+          summary: {
+            type: "string",
+            description:
+              "Your summary: what the user wants, the limits they set and why, what was decided and why, where things stand, and what comes next.",
+          },
+          keepRecentTurns: {
+            type: "integer",
+            minimum: 0,
+            description:
+              "How many of your most recent turns (with their tool results) to leave unfolded; suits what you are working from right now. Omit to fold everything.",
+          },
+        },
+        required: ["summary"],
+        additionalProperties: false,
+      },
+      {
+        type: "object",
+        properties: {
+          seq: {
+            type: "integer",
+            minimum: 1,
+            description: "The `seq` of the entry in the list under a summary.",
+          },
+          media: {
+            type: "integer",
+            minimum: 1,
+            description:
+              "Optional: bring back only this media item of it, 1 being the first; a placeholder for omitted media names its seq and item number. Omit to bring back the whole original with all of its media, which can be rejected again.",
+          },
+        },
+        required: ["seq"],
+        additionalProperties: false,
+      },
+    ])
+    expect(tools[1]?.description).toBe(RECALL_TOOL_DESCRIPTION)
   })
 })

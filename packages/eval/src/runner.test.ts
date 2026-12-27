@@ -153,9 +153,7 @@ describe("runEval：对照运行器", () => {
       if (!hasResult) return { drafts: [callTool("c1", "lookup", { key: "code" })] }
       if (!compacted) {
         return {
-          drafts: [
-            callTool("c2", "compact", { summary: "Looked up the code: it is 4711.", keep: ["code = 4711"] }),
-          ],
+          drafts: [callTool("c2", "compact", { summary: "Looked up the code: it is 4711." })],
         }
       }
       return { drafts: [say("Done: the code is 4711.")] }
