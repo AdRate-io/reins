@@ -62,6 +62,7 @@ export async function resolveSocketContributions(cfg: ContributionConfig): Promi
     model: cfg.model,
     hostTools,
     autoTruncates: chainEnforcesTarget(cfg.projection?.strategies),
+    socketNames: sockets.flatMap((s) => (s.name === undefined ? [] : [s.name])),
     ...(cfg.blobs ? { blobs: cfg.blobs } : {}),
     ...(cfg.memory ? { memory: cfg.memory } : {}),
     ...(cfg.principal ? { principal: cfg.principal } : {}),

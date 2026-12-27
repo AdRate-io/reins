@@ -2824,3 +2824,29 @@ describe("投影链有没有阈值兜底同时传给每轮与静态贡献（OPT-
     expect(seen.turns).toEqual([false, false, false])
   })
 })
+
+describe("SocketSetup.socketNames：本 run 装了哪些 Socket", () => {
+  it("每个 Socket 的 tools 与 systemPrompt 都看得到全部名字，含排在后面的；按注册顺序，没起名的不在其中", async () => {
+    const seen: (readonly string[])[] = []
+    const recorder = (name: string): Socket => ({
+      name,
+      tools: (setup) => {
+        seen.push(setup.socketNames)
+        return undefined
+      },
+      systemPrompt: (setup) => {
+        seen.push(setup.socketNames)
+        return undefined
+      },
+    })
+    const sockets: Socket[] = [recorder("a"), { systemPrompt: "没起名" }, recorder("b")]
+    const lowering = new ScriptedLowering([{ drafts: [say("好")] }])
+    await drain(runLoop(baseConfig(lowering, new InMemoryEventLog(), { input: "算", sockets })))
+    expect(seen).toEqual([
+      ["a", "b"],
+      ["a", "b"],
+      ["a", "b"],
+      ["a", "b"],
+    ])
+  })
+})

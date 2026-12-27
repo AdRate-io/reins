@@ -80,6 +80,7 @@ const setupOf = (tools: readonly Tool[]) => ({
   hostTools: tools,
   tools,
   autoTruncates: true,
+  socketNames: [] as string[],
 })
 
 describe("lazy-tools 纯函数", () => {

@@ -482,6 +482,37 @@ describe("审批暂停与跨请求恢复", () => {
     expect(resultOf(parseFrames(await resumed.text()))?.status).toBe("done")
   })
 
+  it("规则随装了哪些 Socket 变（SocketSetup.socketNames）：预校验与 run 起步看到同一份名单、算出同一个 configHash", async () => {
+    // 仿 compact 的缺省规则：排在后面的 perception 装没装，决定规则提不提读数
+    const rules: Socket = {
+      name: "rules",
+      systemPrompt: (s) => (s.socketNames.includes("perception") ? "规则：看读数" : "规则：没有读数"),
+    }
+    const sockets: Socket[] = [rules, { name: "perception" }]
+    const { handler, agent, lowering } = setup(SCRIPT, [deployTool], { sockets })
+    const { result } = await pauseFirst(handler)
+    expect(lowering.requests[0]?.systemPrompt).toBe("规则：看读数")
+    const state = result.state as SerializedRunState
+    expect(state.configHash).toBe(
+      await computeConfigHash({
+        model: agent.model,
+        ...(await resolveSocketContributions({ ...agent })),
+      }),
+    )
+    // 老状态退回整体比 configHash：预校验看到的名单若与 run 起步不同，这里就是 409
+    const { modelDigest: _m, pendingToolsDigest: _p, ...legacy } = state
+    const res = await handler(
+      postRequest({
+        sessionId: "s1",
+        lastSeq: result.lastSeq,
+        resume: legacy,
+        decisions: [{ toolCallId: "c1", approved: true, by: "boss" }],
+      }),
+    )
+    expect(res.status).toBe(200)
+    expect(resultOf(parseFrames(await res.text()))?.status).toBe("done")
+  })
+
   it("Socket 按 principal 贡献工具：恢复预校验与 run 起步用同一组输入（带 principal），同一用户批准后续跑到 done 而不是 409", async () => {
     const sockets = [
       {

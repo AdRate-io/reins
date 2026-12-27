@@ -914,11 +914,12 @@ describe("reinsMiddleware：撤掉自己钉的笔记", () => {
 describe("reinsMiddleware：投影链有没有阈值兜底（OPT-261105-1）", () => {
   /** 记录 SocketSetup 与每轮 ctx.budget 里的 autoTruncates */
   function recorder() {
-    const seen = { setup: [] as boolean[], turns: [] as boolean[] }
+    const seen = { setup: [] as boolean[], turns: [] as boolean[], names: [] as string[] }
     const socket: Socket = {
       name: "recorder",
       systemPrompt: (setup) => {
         seen.setup.push(setup.autoTruncates)
+        seen.names.push(...setup.socketNames)
         return undefined
       },
       beforeModel(ctx) {
@@ -935,6 +936,12 @@ describe("reinsMiddleware：投影链有没有阈值兜底（OPT-261105-1）", (
     await fixture(script, [socket]).run({ messages: [user("go")] })
     expect(seen.setup).toEqual([true])
     expect(seen.turns).toEqual([true, true])
+  })
+
+  it("SocketSetup.socketNames 含排在后面的 Socket，与 runLoop 同一份", async () => {
+    const { seen, socket } = recorder()
+    await fixture(script, [socket, { name: "later" }]).run({ messages: [user("go")] })
+    expect(seen.names).toEqual(["recorder", "later"])
   })
 
   it("projection.strategies 去掉 budgetTruncate：两处都是 false，规则与每轮投影用同一条链", async () => {

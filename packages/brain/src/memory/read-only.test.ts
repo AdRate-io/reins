@@ -49,6 +49,7 @@ function setupOf(store: MemoryStore): SocketSetup {
     tools: [],
     memory: store,
     autoTruncates: true,
+    socketNames: [],
   }
 }
 

@@ -310,6 +310,12 @@ export interface SocketSetup {
    * 规则文案据此决定说不说"框架会机械裁剪"（与每轮的 `TurnContext.budget.autoTruncates` 同一真源）
    */
   autoTruncates: boolean
+  /**
+   * 本 run 注册的全部 Socket 的名字，按注册顺序，**含排在后面的**（没起名的不在其中）。
+   * 规则文案要提到别的模块做的事时先看它在不在（compact 只在装了 perception 时才说"harness 会告诉你用了多少"）。
+   * 与 `tools` 不同，它不受注册顺序影响；只说明装了，不说明那个模块这次有没有停摆
+   */
+  socketNames: readonly string[]
 }
 
 /**

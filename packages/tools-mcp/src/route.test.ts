@@ -223,6 +223,7 @@ async function toolsOf(socket: McpToolsSocket): Promise<Map<string, Tool>> {
           hostTools: [],
           tools: [],
           autoTruncates: true,
+          socketNames: [],
         })
       : socket.tools
   return new Map((contributed ?? []).map((t) => [t.name, t]))
