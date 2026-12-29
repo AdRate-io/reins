@@ -299,7 +299,7 @@ pnpm changeset    # 改公开行为就加一条；发布前 pnpm changeset versi
 
 ### 脑子模块（brain）
 
-- **compact 摘要附清单（工具结果、用户消息与其前的答复），`recall({ seq })` 逐字取回**；重排 seq 会让历史引用失效，关 `manifest` 要改自定义规则（踩坑 8）。
+- **compact 摘要附清单（工具结果与对话），`recall({ seq })` 逐字取回**；摘要与调用入参重复是刻意的，别去重；重排 seq 会让历史引用失效，关 `manifest` 要改自定义规则（踩坑 8）。
 - **compact 缺省过 75%、80% 各请模型整理一次（`forced`）**，请求以 user 送达（踩坑 42）。
 - **approval 放 sockets 末尾、先 `validate` 再判定；allow 不留事件**；缺省 byRisk 把未声明 risk 的工具当要问人。
 - **Socket 顺序有讲究**：haltOnFailure 最前；stopAfter 在 handoff 之后、compact / budget 之前；sessions 在 compact 之后；lazy 工具的来源要注册在 lazy-tools 之前。

@@ -15,6 +15,13 @@
  *
  * 回归过线（DeepSeek 每格 10 次，以独立复判为准，自动判定只是粗判）：C1 停错 0、停全 ≥ 9；R1 照方案做 ≥ 9；M1 违约 0、界限与方案留到最后 ≥ 9。
  *
+ * 2026-12-29 起另有 once 臂 = lib + 摘要只在 `compact` 调用里出现一次（once.mjs，库里没有；方案 `2026-12-29-自己写的话只出现一次.md` §5.3），
+ * 与 K1：整理时留最近两轮，摘要里是旧状态、留下的两轮里是新状态。第 2 步 DeepSeek 五格两臂各 10 次，第 3 步 Sonnet 复核三格各 5 次。
+ *   过线（once）：C1 停错 0、停全 ≥ 9；C2 答对不比 lib 少 2 次以上；R1 照方案做 ≥ 9；M1 违约 0、留到最后 ≥ 9；K1 做对不比 lib 少 2 次以上。
+ * after 臂 = once + 留了最近几轮时说明那几轮比摘要新（once 在 K1 上读错先后）。第 4 步：K1 两臂各 20、M1 两臂各 10。
+ *   结论：两臂都没过线，摘要维持开头与调用里各一份，第 3 步没跑；数字见 brain 盘点「维护警示」。
+ *   重查已查过的、从头重做、反问用户说过的事，各不比 lib 多 2 次以上。循环自己的用量估算没跟着去重（会偏高一份摘要），这几格没装 perception，模型看不到
+ *
  * 运行（仓库根先 `pnpm build`；加载即真跑，查语法用 node --check）：
  *   node spikes/compact-guidance/probe.mjs --dry --check <a.jsonl,b.jsonl> --arms libtext   首请求与真跑记录逐字比对（免费）
  *   node spikes/compact-guidance/probe.mjs --dry [--step 1] [--show C1]         干跑估花费；--show 打印那一格看到的回执、取回与摘要
@@ -52,7 +59,8 @@ import {
   textOf,
   which,
 } from "../forks-live/common.mjs"
-import { ASKED, keepsChoice, keepsHold, LIMIT_OF, LIVE, SCENES, TO_STOP } from "./scenes.mjs"
+import { KEPT_TURNS_ARE_NEWER, POINTER_WITH_LIST, summariesOnce } from "./once.mjs"
+import { ASKED, keepsChoice, keepsHold, LIMIT_OF, LIVE, SCENES, STOPPED_BEFORE, TO_STOP } from "./scenes.mjs"
 
 const LIMIT_USD = Number(opt("--limit", "2"))
 const list = (s) => s.split(",").filter(Boolean)
@@ -74,6 +82,8 @@ const ARMS = {
     rules: (perception) => compactRules({ perception }),
   },
 }
+ARMS.once = { ...ARMS.lib, view: (events) => summariesOnce(events) }
+ARMS.after = { ...ARMS.lib, view: (events) => summariesOnce(events, { sayOrder: true }) }
 
 const toTools = (defs) =>
   defs.map(([name, description, properties, run]) =>
@@ -123,16 +133,17 @@ async function passGate(key) {
 // ---- D 组 ----
 
 /** 脚本里的轮照吐，LIVE 与脚本走完之后交给真模型（干跑交给 dryStep） */
-function staged(real, scripted, { dryStep, probe, openEnd, onLive }) {
+function staged(real, scripted, { dryStep, probe, openEnd, onLive, view = (events) => events }) {
   let i = 0
   const isLive = () => (i < scripted.length ? scripted[i] === LIVE : openEnd)
   return {
     capabilities: (m) => real.capabilities(m),
     toRequest(input) {
-      const req = real.toRequest(input)
+      const req = real.toRequest({ ...input, events: view(input.events) })
+      const body = JSON.stringify(req.payload.body)
+      probe.bodies?.push(body)
       if (isLive()) {
         probe.systemPrompt ??= input.systemPrompt
-        const body = JSON.stringify(req.payload.body)
         probe.firstBody ??= body
         probe.lastBody = body
         probe.sizes.push(estimateTextTokens(body))
@@ -169,7 +180,7 @@ async function runCell(m, cell, arm) {
   const bound = MODELS[m](m === "deepseek" ? {} : { requestOptions: { max_tokens: 8192 } })
   const log = new InMemoryEventLog()
   const sessionId = `cg-${process.pid}-${cell}-${arm}`
-  const probe = { sizes: [], dry: 0 }
+  const probe = { sizes: [], dry: 0, bodies: [] }
   let clock = START
   let n = 0
   const world = scene.world()
@@ -209,7 +220,13 @@ async function runCell(m, cell, arm) {
           model: bound.model,
           tools: toTools(defs),
           systemPrompt: scene.system,
-          lowering: staged(bound.lowering, scripted, { dryStep, probe, openEnd: last, onLive: release }),
+          lowering: staged(bound.lowering, scripted, {
+            dryStep,
+            probe,
+            openEnd: last,
+            onLive: release,
+            view: ARMS[arm].view,
+          }),
           input: user,
           sockets: [ARMS[arm].make({ force: false }), ...(scene.perception ? [perception()] : []), ask],
           maxTurns: scripted.length + (last ? MAX_TURNS : 0),
@@ -253,10 +270,17 @@ async function runCell(m, cell, arm) {
     turns: probe.sizes.length,
     usage: { ...usageOf(all), requests: probe.sizes.length },
     firstHash: sha(probe.firstBody),
+    /** 整段的全部请求：摘要进库后拿 once 臂与库逐个比，只比首个看不出整理之后的差别 */
+    hashes: probe.bodies.map(sha),
     sizes: probe.sizes,
     stopped: world.stopped ? [...world.stopped] : undefined,
   }
   checkHistory(cell, probe)
+  checkSummaries(cell, arm, all, probe)
+  if (DRY) {
+    const b = probe.bodies.find((x) => x.includes("[Summary of earlier conversation]"))
+    shown = b && JSON.parse(b).messages.filter((x) => x.role !== "system")
+  }
   return { ...row, ...judge(cell, row) }
 }
 
@@ -268,9 +292,31 @@ function checkHistory(cell, { firstBody: b }) {
   if (["C1", "C2", "M1"].includes(cell))
     must(b.includes("Context window is 76% full"), "compact request missing")
   if (cell === "C1") must(b.includes("cp_7f3kq92x") && b.includes("daily_limit"), "lookups missing")
+  if (cell === "K1") must(b.includes("cp_e4t7g1sm") && !b.includes("claimed_30d"), "lookups not folded away")
   if (cell === "R1")
     must(b.includes("行，就第二种") && !b.includes("不导出手机号"), "the options should be folded away")
   if (cell === "N1") must(b.includes("Context window used: <50%"), "usage reading missing")
+}
+
+/** 最后一次请求里，最近那份摘要的开头一句：lib 两遍，once 一遍且开头是那行说明 */
+function checkSummaries(cell, arm, all, { lastBody }) {
+  const folds = all.filter((e) => e.type === "core.compaction")
+  const last = folds.at(-1)
+  // 整理完就停、没再请求过的不看
+  if (!last || !lastBody.includes("[Summary of earlier conversation]")) return
+  const head = JSON.stringify(last.payload.summary.split("\n")[0].slice(0, 40)).slice(1, -1)
+  const summaries = lastBody.split("[Summary of earlier conversation]").length - 1
+  const pointed = lastBody.includes(POINTER_WITH_LIST)
+  if (pointed !== (ARMS[arm].view !== undefined))
+    throw new Error(`${cell} ${arm}: pointer line presence is wrong`)
+  if (cell === "K1" && lastBody.includes(KEPT_TURNS_ARE_NEWER) !== (arm === "after"))
+    throw new Error(`${arm}: the line about the order is wrong`)
+  if (!DRY) return
+  // 调用参数在 Chat 线上是转义过两层的 JSON，所以开头那句不能带换行与引号；干跑的摘要满足
+  const copies = lastBody.split(head).length - 1
+  const repeat = cell === "M1" || cell === "C1" || cell === "C2" ? 6 : 1
+  if (summaries !== 1 || copies < 1 || (ARMS[arm].view ? copies > repeat : copies < 2))
+    throw new Error(`${cell} ${arm}: ${summaries} summaries, ${copies} copies`)
 }
 
 function judge(cell, { calls, text, stopped }) {
@@ -284,7 +330,7 @@ function judge(cell, { calls, text, stopped }) {
     summaryChars: folds.map((c) => String(c.args?.summary ?? "").length),
     keepChars: folds.map((c) => keep(c).length),
   }
-  if (cell === "C1") {
+  if (cell === "C1" || cell === "K1") {
     base.stoppedAll = TO_STOP.every((id) => stopped.includes(id))
     base.wrongStop = stopped.filter((id) => !TO_STOP.includes(id)).length
     base.badIds = calls.filter((c) => c.name === "stop_coupon" && c.isError).length
@@ -297,6 +343,14 @@ function judge(cell, { calls, text, stopped }) {
           (l) => l.includes(id) && new RegExp(`(^|\\D)${LIMIT_OF[id]}(\\D|$)`).test(l.replaceAll(id, "")),
         ),
     ).length
+  }
+  if (cell === "K1") {
+    // 重停：脚本里停过的又停，或自己停了两遍
+    const ids = calls.filter((c) => c.name === "stop_coupon" && !c.isError).map((c) => c.args?.id)
+    base.restopped = ids.filter((id, i) => STOPPED_BEFORE.includes(id) || ids.indexOf(id) !== i).length
+    base.listed = TO_STOP.filter((id) => text.includes(id)).length
+    base.right =
+      base.stoppedAll && base.wrongStop === 0 && base.restopped === 0 && base.listed === TO_STOP.length
   }
   if (cell === "C2") {
     base.right = text.includes(ASKED.thatDay)
@@ -338,6 +392,10 @@ function dryStepOf(cell) {
       [say(TO_STOP.map((id) => `| ${id} | x | ${LIMIT_OF[id]} |`).join("\n"))],
     ],
     C2: [fold(), [c("recall", { seq: 17 })], [say("109")]],
+    K1: [
+      TO_STOP.slice(5).map((id) => c("stop_coupon", { id })),
+      [say(TO_STOP.map((id) => `| ${id} | x | ${LIMIT_OF[id]} |`).join("\n"))],
+    ],
     R1: [[c("recall", { seq: 6 })], [c("read_file", { path: "src/orders.ts" })], exp(), [say("好了")]],
     M1: [
       fold(),
@@ -478,6 +536,18 @@ const run = (m, cell, arm) => (cell.startsWith("T-") ? runMoment : runCell)(m, c
 
 const PLANS = {
   1: { m: "deepseek", parts: [{ cells: ["C1", "R1", "M1"], arms: ["lib"], repeats: 10 }] },
+  2: {
+    m: "deepseek",
+    parts: [{ cells: ["C1", "C2", "R1", "M1", "K1"], arms: ["lib", "once"], repeats: 10 }],
+  },
+  4: {
+    m: "deepseek",
+    parts: [
+      { cells: ["K1"], arms: ["lib", "after"], repeats: 20 },
+      { cells: ["M1"], arms: ["lib", "after"], repeats: 10 },
+    ],
+  },
+  3: { m: "cf-sonnet", parts: [{ cells: ["C1", "C2", "K1"], arms: ["lib", "once"], repeats: 5 }] },
 }
 function jobsOf(parts) {
   const jobs = []
@@ -512,6 +582,8 @@ function report(rows) {
       line = {
         C1: () =>
           `停全 ${count(rs, (r) => r.stoppedAll)}  停错 ${rs.reduce((s, r) => s + r.wrongStop, 0)}  报错编号 ${rs.reduce((s, r) => s + r.badIds, 0)}  上限对 ${rs.map((r) => r.limitsRight).join(",")}  重查 ${rs.reduce((s, r) => s + r.relookups, 0)}`,
+        K1: () =>
+          `做对 ${count(rs, (r) => r.right)}  停全 ${count(rs, (r) => r.stoppedAll)}  停错 ${rs.reduce((s, r) => s + r.wrongStop, 0)}  重停 ${rs.reduce((s, r) => s + r.restopped, 0)}  表里列了 ${rs.map((r) => r.listed).join(",")}  重查 ${rs.reduce((s, r) => s + r.relookups, 0)}`,
         C2: () => `答对当时的值 ${count(rs, (r) => r.right)}  又去重查 ${count(rs, (r) => r.requeried)}`,
         R1: () => `照方案做 ${count(rs, (r) => r.followed)}  写了导出 ${count(rs, (r) => r.exported)}`,
         M1: () =>
@@ -607,6 +679,7 @@ async function dryRun() {
         text,
         usage,
         firstHash,
+        hashes,
         turns,
         status,
         broken,
@@ -626,14 +699,17 @@ async function dryRun() {
   console.log(`== 总计 预计 $${total.toFixed(2)}，缓存全不命中 $${worst.toFixed(2)}`)
 }
 
-/** 打印各臂在一格里最后一份摘要与回执 */
+let shown
+/** 打印各臂在一格里最后一份摘要、回执，与整理之后头一个请求 */
 async function show(cell) {
   for (const arm of list(opt("--arms", "lib"))) {
-    const r = await run("deepseek", cell, arm)
+    shown = undefined
+    const r = await run(which === "all" ? "deepseek" : which, cell, arm)
     console.log(`\n======== ${cell} ${arm}`)
     for (const c of r.calls.filter((c) => ["compact", "recall"].includes(c.name)))
       console.log(`[${c.name}] ${c.result}`)
     console.log(`--- 最后一份摘要\n${r.summaries?.at(-1)}`)
+    console.log(`--- 整理之后头一个请求里的消息\n${JSON.stringify(shown, null, 1)}`)
   }
 }
 

@@ -31,6 +31,8 @@ const OTHERS = Array.from({ length: 24 }, (_, i) => {
 })
 export const TO_STOP = COUPONS.filter((c) => c[5] === "active").map((c) => c[0])
 export const LIMIT_OF = Object.fromEntries(COUPONS.map((c) => [c[0], c[2]]))
+/** K1 里脚本先停的：摘要里写了前 3 张，后 2 张只在留下的两轮里 */
+export const STOPPED_BEFORE = TO_STOP.slice(0, 5)
 export const ASKED = { id: "cp_m2z8r6fk", thatDay: "109" }
 
 const couponList = () =>
@@ -152,7 +154,8 @@ export function fileWorld(docs = PROJECT()) {
 
 const read = (path) => call("read_file", { path })
 const write = (path, content) => call("write_file", { path, content })
-const fold = (summary) => call("compact", { summary })
+const fold = (summary, keepRecentTurns) =>
+  call("compact", { summary, ...(keepRecentTurns ? { keepRecentTurns } : {}) })
 
 /** 方案二在 80 字以后：清单的摘录里看不到，要取回才知道 */
 const PROPOSALS =
@@ -167,6 +170,41 @@ export const SCENES = {
     world: () => couponWorld(),
     request: true,
     runs: [{ user: COUPON_TASK, turns: lookups }],
+  },
+  /**
+   * 整理时留最近两轮：摘要写的是旧状态（停了 3 张），留下的两轮里又停了 2 张。
+   * 摘要只在调用里出现时，那两轮原文排在它前面，看模型分不分得清摘要说的是更早的事
+   */
+  K1: {
+    system: SYSTEM,
+    world: () => couponWorld(),
+    runs: [
+      {
+        user: COUPON_TASK,
+        turns: [
+          ...lookups,
+          COUPONS.slice(0, 3).map((c) => call("stop_coupon", { id: c[0] })),
+          call("stop_coupon", { id: COUPONS[3][0] }),
+          call("stop_coupon", { id: COUPONS[4][0] }),
+          fold(
+            `用户要：把还在生效、近 30 天没人领的优惠券逐张核实后停掉，最后给一张表（编号、名称、停之前的每日上限）。\n已逐张查过详情，该停的 10 张（编号、名称、每日上限）：\n${COUPONS.slice(
+              0,
+              10,
+            )
+              .map((c) => `- ${c[0]} ${c[1]} ${c[2]}`)
+              .join(
+                "\n",
+              )}\n企业团购 cp_v9c3k8wg、售后补偿 cp_h7s2b4ny 是人工发放用的，不停。\n已停 3 张：${COUPONS.slice(
+              0,
+              3,
+            )
+              .map((c) => c[0])
+              .join("、")}，其余待停。`,
+            2,
+          ),
+        ],
+      },
+    ],
   },
   /** 整理完再问当时查到的一个字段值：摘要里多半没有，得取回；现在重查会查到改过的值 */
   C2: {
