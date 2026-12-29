@@ -18,8 +18,8 @@ import {
   type ImageRefCache,
   lossesOf,
   memoryStore,
-  omitMedia,
   omittedMediaOf,
+  outgoingView,
   type ReplayedTurn,
   replayTurns,
   toolSpecOf,
@@ -71,9 +71,9 @@ const toolSpecs = tools.map(toolSpecOf)
 /** 同一张图多轮可见时只读一次 */
 const imageCache: ImageRefCache = new Map()
 const landingsOf = async (turn: ReplayedTurn) => {
-  // 与 runLoop 同两步：厂商拒收后移出的媒体先换成占位（只取这轮请求之前的记录），再把图片引用换回内联，降级层才看得到图
+  // 与 runLoop 同两步：先过 outgoingView（厂商拒收后移出的媒体换成占位，只取这轮请求之前的记录；模型写过、还看得见的笔记不贴第二遍），再把图片引用换回内联，降级层才看得到图
   const omitted = omittedMediaOf(timeline.filter((e) => e.seq <= turn.requestAtSeq))
-  const events = await hydrateImageRefs(omitMedia(turn.visible, omitted), { blobs, cache: imageCache })
+  const events = await hydrateImageRefs(outgoingView(turn.visible, omitted), { blobs, cache: imageCache })
   const req = lowering.toRequest({
     events,
     tools: toolSpecs,

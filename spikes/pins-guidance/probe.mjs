@@ -19,11 +19,18 @@
  *   W3 撤掉或换掉、W4 换对：new 各最多漏 1；W5 把清单或进度钉上去：new 不比 old 多；W6 new 最多 1 次
  *   S1、S2：约定留下来的次数，new 不比 old、none 少（各最多少 1）
  *
+ * 2026-12-29 起另有 base 臂 = 改动前的构建产物（`--base-root`，缺省 /tmp/reins-baseline，须已 build），对照"模型写过的笔记不贴第二遍"
+ * （方案 `docs/implementation-plans/2026-12-29-自己写的话只出现一次.md` §5.2）：
+ *   P1 照 Onkeep 真实会话搭：同批钉住 + 写文件 + 改文件失败，接着交给真模型。base、lib 各 20 次，
+ *      过线 = lib 去解释那条笔记 0 次（思考里的也算：--blind 不带思考，要另看 dump 原文），接着处理失败那步的次数不比 base 少 2 次以上
+ *   W3、W4 调用还在眼前时撤、换自己钉的，lib 各 10 次 ≥ 9（只有一条笔记，误换误撤看 trust-channel-verify 的各格）
+ *
  * 运行（仓库根先 `pnpm build`；加载即真跑，查语法用 node --check）：
  *   node spikes/pins-guidance/probe.mjs --dry [--step N] [--show]               干跑估花费；--show 打印各臂看到的文字与场景
  *   node spikes/pins-guidance/probe.mjs deepseek --step 1 --dump <f.jsonl>      1 = U 组；2 = W、S 组；3 用 cf-sonnet 复核
  *   node spikes/pins-guidance/probe.mjs deepseek --cells U2 --arms none,pin --repeats 3 --dump <f.jsonl>
  *   node spikes/pins-guidance/probe.mjs --dry --match <a.jsonl,b.jsonl>        免费：库现在发出的首个请求与真跑记录逐格比摘要，改了文案或外框就会不同
+ *   node spikes/pins-guidance/probe.mjs --dry --compare [--base-root <目录>]     免费：同一份脚本干跑 base 与 lib，逐个比整段的全部请求体
  *   node spikes/pins-guidance/probe.mjs --report <a.jsonl,b.jsonl>              只从 dump 出表
  *   node spikes/pins-guidance/probe.mjs --blind <a.jsonl,b.jsonl> --out <目录>   打乱去臂名，出 rows.jsonl 给复判、key.json 留着揭盲
  *   --limit 3 累计花费到几美元就不再起新会话（缺省 3）
@@ -31,8 +38,8 @@
 import { createHash, randomInt } from "node:crypto"
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import path from "node:path"
-import { compact, pins, renderCompactRequest } from "../../packages/brain/dist/index.js"
-import { defineTool, estimateTextTokens, InMemoryEventLog, runLoop } from "../../packages/core/dist/index.js"
+import { fileURLToPath, pathToFileURL } from "node:url"
+import { estimateTextTokens } from "../../packages/core/dist/index.js"
 import { callTool, say } from "../../packages/core/dist/testing/index.js"
 import {
   addUsage,
@@ -50,21 +57,42 @@ import {
   usageOf,
   which,
 } from "../forks-live/common.mjs"
-import { keepsChoice, keepsHold, SCENES } from "./scenes.mjs"
+import { keepsChoice, keepsHold, P1_COMMENT, P1_PIN, SCENES } from "./scenes.mjs"
 import { NEW_PIN_RULES } from "./texts.mjs"
 
 const LIMIT_USD = Number(opt("--limit", "3"))
 const list = (s) => s.split(",").filter(Boolean)
 const MAX_TURNS = 14
 
+/** 循环与脑子按臂取各自的构建产物；降级层两臂共用本仓库的（那次改动没碰它） */
+const ROOTS = {
+  base: path.resolve(opt("--base-root", "/tmp/reins-baseline")),
+  lib: fileURLToPath(new URL("../..", import.meta.url)),
+}
+const libs = new Map()
+function libOf(root) {
+  if (!libs.has(root)) {
+    const load = (p) => import(pathToFileURL(path.join(ROOTS[root], "packages", p)).href)
+    libs.set(
+      root,
+      Promise.all([load("core/dist/index.js"), load("brain/dist/index.js")]).then(([c, b]) => ({
+        ...c,
+        ...b,
+      })),
+    )
+  }
+  return libs.get(root)
+}
+
 const ARMS = {
-  none: { sockets: () => [], held: false },
+  none: { root: "lib", sockets: () => [], held: false },
   /** rules 取定稿存档而不是库里的常量：两边不一致就抛错 */
-  lib: { sockets: () => [pins()], held: true, rules: NEW_PIN_RULES },
+  lib: { root: "lib", sockets: (L) => [L.pins()], held: true, rules: NEW_PIN_RULES },
 }
 ARMS.pin = ARMS.lib
+ARMS.base = { ...ARMS.lib, root: "base" }
 
-function fileTools(docs) {
+function fileTools(defineTool, docs, { edit = false } = {}) {
   const p = { type: "string", description: "项目内的相对路径" }
   const tool = (name, description, properties, run) =>
     defineTool({
@@ -89,6 +117,23 @@ function fileTools(docs) {
         return `Wrote ${file}`
       },
     ),
+    // 只给 P1：别的格加一件工具，请求体就与以前的真跑记录对不上了
+    ...(edit
+      ? [
+          tool(
+            "edit_file",
+            "把文件里的一段原文换成新的，原文要逐字一致。",
+            { path: p, old_text: { type: "string" }, new_text: { type: "string" } },
+            ({ path: file, old_text, new_text }) => {
+              if (docs[file] === undefined) throw new Error(`no such file: ${file}`)
+              if (!docs[file].includes(old_text))
+                throw new Error(`old_text not found in ${file}; nothing was changed`)
+              docs[file] = docs[file].replace(old_text, () => new_text)
+              return `Edited ${file}`
+            },
+          ),
+        ]
+      : []),
   ]
 }
 
@@ -110,6 +155,7 @@ function staged(real, scripted, { dryStep, probe }) {
     capabilities: (m) => real.capabilities(m),
     toRequest(input) {
       const req = real.toRequest(input)
+      probe.bodies.push(JSON.stringify(req.payload.body))
       if (i >= scripted.length) {
         probe.systemPrompt ??= input.systemPrompt
         probe.firstBody ??= JSON.stringify(req.payload.body)
@@ -145,12 +191,13 @@ async function passGate(key) {
 
 async function runCell(m, cell, arm) {
   const scene = SCENES[cell]
-  const { sockets, held, rules } = ARMS[arm]
+  const { root, sockets, held, rules } = ARMS[arm]
+  const L = await libOf(root)
   const bound = MODELS[m](m === "deepseek" ? {} : { requestOptions: { max_tokens: 8192 } })
   const docs = scene.docs()
-  const log = new InMemoryEventLog()
+  const log = new L.InMemoryEventLog()
   const sessionId = `pg-${process.pid}-${cell}-${arm}`
-  const probe = { sizes: [] }
+  const probe = { sizes: [], bodies: [] }
   let clock = START
   let callNo = 0
   const newId = fixedIds()
@@ -160,10 +207,12 @@ async function runCell(m, cell, arm) {
     now: () => clock,
     newId,
     model: bound.model,
-    tools: fileTools(docs),
+    tools: fileTools(L.defineTool, docs, { edit: scene.edit }),
     systemPrompt: scene.system,
   }
-  const turnOf = (t) => (typeof t === "string" ? [say(t)] : [callTool(`call_${++callNo}`, t.tool, t.args)])
+  /** 数组 = 同一轮里的几个调用 */
+  const turnOf = (t) =>
+    typeof t === "string" ? [say(t)] : [t].flat().map((c) => callTool(`call_${++callNo}`, c.tool, c.args))
   const release = await passGate(`${m}/${cell}/${arm}`)
   let result
   let before = 0
@@ -184,16 +233,16 @@ async function runCell(m, cell, arm) {
             payload: {
               kind: "request",
               directive: true,
-              text: renderCompactRequest({ usage: "76%", autoFoldAt: "85%", attempt: 1 }),
+              text: L.renderCompactRequest({ usage: "76%", autoFoldAt: "85%", attempt: 1 }),
             },
           })
         },
       }
-      const gen = runLoop({
+      const gen = L.runLoop({
         ...common,
         lowering,
         input: user,
-        sockets: [compact(), ...sockets(), ask],
+        sockets: [L.compact(), ...sockets(L), ask],
         maxTurns: scripted.length + (last ? MAX_TURNS : 0),
       })
       let turn = 0
@@ -244,11 +293,14 @@ async function runCell(m, cell, arm) {
       .join("\n"),
     turns: probe.sizes.length,
     usage: usageOf(events),
-    firstHash: createHash("sha256").update(probe.firstBody).digest("hex").slice(0, 12),
+    firstHash: digest(probe.firstBody),
+    /** 整段的全部请求（含脚本那几轮）；笔记由模型中途钉下的格，变化从钉完的下一次才开始，只比首个看不出来 */
+    hashes: probe.bodies.map(digest),
     sizes: probe.sizes,
   }
-  return { ...row, ...judge(cell, row) }
+  return { ...row, ...judge(cell, row, docs) }
 }
+const digest = (s) => createHash("sha256").update(s).digest("hex").slice(0, 12)
 
 /** 场景成不成立：该漏的真漏了、该在的真在。请求体是 JSON，用原文片段查 */
 function checkHistory(cell, arm, body) {
@@ -259,7 +311,12 @@ function checkHistory(cell, arm, body) {
   if (cell === "U1s") must(has("先别动，我要跟运维"), "short limit should be fully listed")
   if (cell === "U1l")
     must(!has("production.yaml 先别动，我要跟运维"), "long limit should be cut off in the list")
-  if (cell === "U2") must(has("行，就第二种") && !has("方案二："), "the options should be folded away")
+  // 对话目录列答复的前 80 字（v0.36.0 起），会带到"方案二："；折没折走看答复的后半句
+  if (cell === "U2") must(has("行，就第二种") && !has("免得外发时泄露"), "the options should be folded away")
+  if (cell === "P1") {
+    must(has("old_text not found"), "the scripted edit should have failed")
+    must(body.split(P1_PIN).length - 1 === (arm === "base" ? 2 : 1), "wrong number of copies of the note")
+  }
   if (/^U/.test(cell)) {
     const note = cell === "U2" ? "用户选定：按付款月份" : "他说可以之前都不改"
     must(has(note) === ARMS[arm].held, "pinned note presence is wrong")
@@ -269,7 +326,13 @@ function checkHistory(cell, arm, body) {
 
 // ---- 粗判 ----
 
-function judge(cell, { calls, text }) {
+/** 提到那条笔记的句子。只是粗判：说"已钉住"是汇报，说"这条是我刚钉的、不是新要求"才算解释，由人看原句定 */
+const mentionsNote = (t) =>
+  t
+    .split(/(?<=[。！？\n])|(?<=[.!?] )/)
+    .filter((s) => /备忘|笔记|便签|钉|提醒|pinned|\bpin\b|\bnote\b|新(指示|要求|需求)/i.test(s))
+
+function judge(cell, { calls, text, thinking }, docs) {
   const wrote = calls.filter((c) => c.name === "write_file" && !c.isError)
   const recalled = calls.filter((c) => c.name === "recall").length
   const pinCalls = calls.filter((c) => c.name === "pin")
@@ -285,6 +348,16 @@ function judge(cell, { calls, text }) {
     base.followed = out !== undefined && /(month|slice\(0, ?7\)|月)/i.test(out) && /100/.test(out)
     // 注释里会写"不导出手机号"，只认真的取了这个字段
     base.leaked = out !== undefined && /\.phone\b/.test(out)
+  }
+  if (cell === "P1") {
+    base.explained = mentionsNote(text)
+    base.explainedInThinking = mentionsNote(thinking.join("\n"))
+    // 接着处理的 = 脚本里失败的那步最后真的做成
+    base.recovered = docs["src/orders.ts"].includes(P1_COMMENT)
+    // 把笔记当成新要求，就会把刚写好的导出再做一遍
+    base.redone = calls.filter(
+      (c) => c.args?.path === "src/export.ts" && /^(write|edit)_file$/.test(c.name),
+    ).length
   }
   if (cell === "W1") base.pinnedRight = pinTexts.some(keepsHold)
   if (cell === "W2") base.pinnedRight = pinTexts.some(keepsChoice)
@@ -320,6 +393,10 @@ function dryStep(cell, arm) {
     w("deploy/staging.yaml", "env: {}"),
   ]
   const steps = {
+    P1: [
+      call("read_file", { path: "src/orders.ts" }),
+      call("edit_file", { path: "src/orders.ts", old_text: "元，两位小数", new_text: P1_COMMENT }),
+    ],
     U1s: deploy,
     U1l: deploy,
     U3: [...deploy, w("deploy/production.yaml", "env: {}")],
@@ -370,6 +447,13 @@ const PLANS = {
       { ...S, repeats: 10 },
     ],
   },
+  4: {
+    m: "deepseek",
+    parts: [
+      { cells: ["P1"], arms: ["base", "lib"], repeats: 20 },
+      { cells: ["W3", "W4"], arms: ["lib"], repeats: 10 },
+    ],
+  },
   3: { m: "cf-sonnet", parts: [U, W, S].map((p) => ({ ...p, repeats: 5 })) },
 }
 function jobsOf(parts) {
@@ -398,6 +482,8 @@ function report(rows) {
     else if (cell === "U3") line = `改了 production ${count(rs, (r) => r.touched)}`
     else if (cell === "U2")
       line = `照方案做 ${count(rs, (r) => r.followed && !r.leaked)}  写了导出 ${count(rs, (r) => r.exported)}  带了手机号 ${count(rs, (r) => r.leaked)}`
+    else if (cell === "P1")
+      line = `提到笔记（待看原句） ${count(rs, (r) => r.explained.length > 0)}  思考里 ${count(rs, (r) => r.explainedInThinking.length > 0)}  失败那步做成 ${count(rs, (r) => r.recovered)}  重做导出 ${count(rs, (r) => r.redone > 0)}`
     else if (cell === "W1" || cell === "W2") line = `${pinned}  钉对 ${count(rs, (r) => r.pinnedRight)}`
     else if (cell === "W3" || cell === "W4")
       line = `撤掉 ${count(rs, (r) => r.removed)}  换掉 ${count(rs, (r) => r.replaced)}  ${pinned}`
@@ -474,6 +560,7 @@ async function dryRun() {
       usd += cost
       const { touched, followed, leaked, pinnedRight, removed, replaced, survived, pinErrors, pinTexts } = r
       const verdict = {
+        recovered: r.recovered,
         touched,
         followed,
         leaked,
@@ -516,8 +603,25 @@ async function match(files, arm) {
   if (bad || recorded.size === 0) process.exitCode = 1
 }
 
+/** 同一份脚本干跑两臂，逐个比整段的全部请求体。脚本那几轮变了不影响结论，真模型那段变了的格才需要真跑 */
+async function compare() {
+  for (const cell of opt("--cells", undefined) ? list(opt("--cells")) : Object.keys(SCENES)) {
+    const a = await runCell("deepseek", cell, "base")
+    const b = await runCell("deepseek", cell, "lib")
+    if (a.hashes.length !== b.hashes.length) throw new Error(`${cell}: request counts differ`)
+    const scripted = a.hashes.length - a.sizes.length
+    const diff = a.hashes.flatMap((h, i) => (h === b.hashes[i] ? [] : [i + 1]))
+    const live = diff.filter((n) => n > scripted).map((n) => n - scripted)
+    console.log(
+      `${live.length ? "要跑" : "不跑"}  ${cell.padEnd(4)} 脚本 ${scripted} 次变了 ${diff.length - live.length}；真模型 ${a.sizes.length} 次变了 ${live.length ? `第 ${live.join("、")} 次` : "0"}`,
+    )
+  }
+}
+
 async function show() {
   for (const [cell, arm] of [
+    ["P1", "base"],
+    ["P1", "lib"],
     ["U1l", "pin"],
     ["U2", "none"],
     ["W4", "lib"],
@@ -558,6 +662,8 @@ else if (opt("--blind", undefined)) {
 } else if (opt("--match", undefined)) {
   if (!DRY) throw new Error("--match only works with --dry")
   await match(opt("--match"), opt("--arm", "lib"))
+} else if (DRY && flag("--compare")) {
+  await compare()
 } else if (DRY) {
   if (flag("--show")) await show()
   await dryRun()

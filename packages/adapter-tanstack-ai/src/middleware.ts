@@ -61,9 +61,9 @@ import {
   type ModelRef,
   normalizeTrust,
   omissionAwareEstimate,
-  omitMedia,
   omittedMediaOf,
   outcomeUnknownText,
+  outgoingView,
   type Principal,
   type ProjectionStrategy,
   pauseDetailOf,
@@ -94,6 +94,7 @@ import {
   toolStartedAt,
   toolsBoundDrafts,
   uuidv7,
+  withoutRepeats,
 } from "@reinsjs/core"
 import {
   type AfterToolCallInfo,
@@ -843,11 +844,12 @@ export function reinsMiddleware(options: ReinsMiddlewareOptions): ReinsChatMiddl
     // 本路径只读这份记录，不做"被拒后缩减重试"——模型调用由引擎发起
     const omitted = omittedMediaOf(timeline)
     const estimate = omissionAwareEstimate(omitted, options.projection?.estimate ?? roughTokenEstimate)
-    turn.estimate = { total: estimateTotal(visible, estimate), thinking: estimateThinking(visible, estimate) }
+    const sent = withoutRepeats(visible)
+    turn.estimate = { total: estimateTotal(sent, estimate), thinking: estimateThinking(sent, estimate) }
     s.turn = turn
     s.lastTools = tanstackToolsOf(s, tools)
     const systemPrompts = systemPrompt !== undefined ? [systemPrompt] : s.systemPrompts
-    const { messages, landings, historyDigest } = toModelMessages(omitMedia(visible, omitted), {
+    const { messages, landings, historyDigest } = toModelMessages(outgoingView(visible, omitted), {
       model: s.model,
       // 结构化输出的收尾请求由引擎与适配器另配工具表，前文必变
       history: ctx.phase === "structuredOutput" ? "unknown" : { systemPrompts, tools },

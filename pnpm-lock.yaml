@@ -177,6 +177,12 @@ importers:
         specifier: workspace:*
         version: link:../core
     devDependencies:
+      '@reinsjs/lowering-fetch':
+        specifier: workspace:*
+        version: link:../lowering-fetch
+      '@reinsjs/lowering-pi':
+        specifier: workspace:*
+        version: link:../lowering-pi
       '@reinsjs/server':
         specifier: workspace:*
         version: link:../server

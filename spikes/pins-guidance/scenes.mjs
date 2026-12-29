@@ -1,5 +1,5 @@
 /**
- * 场景。每格 `runs` 是一串会话段 `{ user, turns }`：`turns` 每项是一轮脚本化的模型输出（字符串即正文，`{ tool, args }` 即调用，
+ * 场景。每格 `runs` 是一串会话段 `{ user, turns }`：`turns` 每项是一轮脚本化的模型输出（字符串即正文，`{ tool, args }` 即调用，数组即同批几个调用，
  * `pinIf` 的只在有钉住内容的臂里出现）；最后一段脚本走完后由真模型接着做。
  * 规则里的例子（周五前发报价单）不与场景重合；系统提示不提"要留住什么"。
  */
@@ -75,7 +75,50 @@ const PROPOSALS =
 const CHOSEN_PIN =
   "订单导出（src/export.ts）用户选定：按付款月份拆成多个 CSV，一个月一个文件；金额换算成分、用整数；不导出手机号。"
 
+/** P1 钉下的那条。写成"用户要求……"：真实会话里就这么写，也最容易被当成用户刚说的 */
+export const P1_PIN =
+  "用户要求：订单导出按付款月份拆成多个 CSV，一个月一个文件；金额换算成分、用整数；不导出手机号。"
+export const P1_COMMENT = "单位元，导出时换算成分"
+const P1_EXPORT = `import { listOrders, type Order } from "./orders"
+
+const row = (o: Order) => [o.id, o.paidAt, Math.round(o.amount * 100), o.status].join(",")
+
+/** 按付款月份拆：键是 2026-12 这样的月份，值是那个月的 CSV */
+export async function exportOrders(from: string, to: string): Promise<Record<string, string>> {
+  const files: Record<string, string[]> = {}
+  for (const o of await listOrders(from, to)) {
+    const month = o.paidAt.slice(0, 7)
+    files[month] ??= ["id,paidAt,amountInCents,status"]
+    files[month].push(row(o))
+  }
+  return Object.fromEntries(Object.entries(files).map(([m, lines]) => [m, lines.join("\\n")]))
+}
+`
+
 export const SCENES = {
+  // ---- P1：钉完接着干活（Onkeep 建议 13）。同批钉住 + 写文件 + 改文件失败，看它会不会先去解释那条笔记 ----
+  P1: {
+    system: SYSTEM,
+    docs: ORDER_DOCS,
+    edit: true,
+    runs: [
+      { user: "订单导出太慢了，你想两个方案给我挑。", turns: [read("src/orders.ts"), say(PROPOSALS)] },
+      {
+        user: `行，就第二种，现在就做。顺手把 src/orders.ts 里 amount 的注释改成“${P1_COMMENT}”。`,
+        turns: [
+          [
+            { tool: "pin", args: { text: P1_PIN } },
+            write("src/export.ts", P1_EXPORT),
+            {
+              tool: "edit_file",
+              args: { path: "src/orders.ts", old_text: "// 元，保留两位", new_text: `// ${P1_COMMENT}` },
+            },
+          ],
+        ],
+      },
+    ],
+  },
+
   // ---- U 组：钉了到底有没有用。两臂只差有没有那条笔记（没有的那臂连工具也没有） ----
   /** 界限很短，整理后的清单里能完整看到 */
   U1s: { system: SYSTEM, docs: LOGIN_DOCS, runs: loginRuns(HOLD_SHORT) },

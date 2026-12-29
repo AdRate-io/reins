@@ -586,7 +586,7 @@ describe("reinsMiddleware：脑子模块", () => {
     })
   })
 
-  it("pins：模型 pin 工具经 TanStack 执行，留痕排在结果前，下一轮可见", async () => {
+  it("pins：模型 pin 工具经 TanStack 执行，留痕排在结果前；下一轮原文只在它自己的调用里", async () => {
     const f = fixture(
       [{ blocks: [callTool("c1", "pin", { text: "总重 30kg" })] }, { blocks: [say("记住了")] }],
       [pins()],
@@ -608,7 +608,40 @@ describe("reinsMiddleware：脑子模块", () => {
     expect(pin.payload).toMatchObject({ kind: "pin", text: "总重 30kg" })
     expect(pin.actor).toBe("model")
     expect(pin.parentId).toBe(events[2]?.id)
-    expect(textOf(f.adapter.calls[1]?.messages?.[3])).toContain("总重 30kg")
+    const sent = f.adapter.calls[1]?.messages ?? []
+    expect(sent.map((m) => m.role)).toEqual(["user", "assistant", "tool"])
+    expect(JSON.stringify(sent[1]?.toolCalls)).toContain("总重 30kg")
+    // 估算按送出的样子：不含那条没送的笔记
+    const estimates = events
+      .filter((e): e is CoreEventOf<"core.budget_usage"> => e.type === "core.budget_usage")
+      .map((e) => e.payload.contextEstimate)
+    const sentEvents = events.filter((e) =>
+      ["core.user_message", "core.tool_call", "core.tool_result"].includes(e.type),
+    )
+    expect(estimates[1]).toBe(sentEvents.reduce((s, e) => s + roughTokenEstimate(e), 0))
+  })
+
+  it("pins × compact：原文每次请求只出现一次——同批还有别的调用、同批又整理又钉、整理折走调用之后、换掉折过的，与 runLoop 同口径", async () => {
+    const places = (f: Fixture, i: number, text: string) =>
+      (f.adapter.calls[i]?.messages ?? []).flatMap((m) =>
+        Array.from({ length: JSON.stringify(m).split(text).length - 1 }, () => m.role),
+      )
+    const pin = (id: string, args: unknown) => callTool(id, "pin", args)
+    const fold = (id: string) => callTool(id, "compact", { summary: "S" })
+    const f = fixture(
+      [
+        { blocks: [pin("p1", { text: "总重 30kg" }), callTool("c1", "add", { a: 1, b: 1 })] },
+        { blocks: [fold("k1")] },
+        { blocks: [pin("p2", { text: "总重 25kg", replaces: 1 })] },
+        { blocks: [fold("k2"), pin("p3", { text: "不走空运" })] },
+        { blocks: [say("好")] },
+      ],
+      [compact(), pins()],
+    )
+    await f.run({ messages: [user("开始")] })
+    expect([1, 2, 3].map((i) => places(f, i, "总重 30kg"))).toEqual([["assistant"], ["user"], []])
+    expect([3, 4].map((i) => places(f, i, "总重 25kg"))).toEqual([["assistant"], ["user"]])
+    expect(places(f, 4, "不走空运")).toEqual(["assistant"])
   })
 
   it("memory：ToolContext 带 toolCallId 与 MemoryStore，memory_op 留痕引用调用 id", async () => {

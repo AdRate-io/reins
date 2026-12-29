@@ -15,6 +15,7 @@ import { type VisibilityFilterOptions, visibilityFilter } from "./filter.js"
 import { type FoldOptions, foldCompactions } from "./fold.js"
 import { omissionAwareEstimate, omittedMediaOf } from "./media-omission.js"
 import { reinjectPins } from "./pins.js"
+import { withoutRepeats } from "./repeats.js"
 import { type BudgetTruncateOptions, budgetTruncate } from "./truncate.js"
 import type {
   ProjectionContext,
@@ -163,8 +164,10 @@ export function project(opts: ProjectOptions): ProjectionResult {
     steps.push({ name: strategy.name, before, after: events.length })
   }
 
-  const estimatedTokens = estimateTotal(events, estimate)
-  const contextTokens = calibrateTokens(estimatedTokens, estimateThinking(events, estimate), overheadTokens)
+  // 按真正送出的样子估：模型写过、眼前还看得到的笔记只送一遍；视图本身照旧原样返回（见 repeats.ts）
+  const sent = withoutRepeats(events)
+  const estimatedTokens = estimateTotal(sent, estimate)
+  const contextTokens = calibrateTokens(estimatedTokens, estimateThinking(sent, estimate), overheadTokens)
   const targetTokens = budget.contextLimit - budget.reserveTokens
   return {
     events,

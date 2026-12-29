@@ -45,6 +45,8 @@
     "@reinsjs/core": "workspace:*"
   },
   "devDependencies": {
+    "@reinsjs/lowering-fetch": "workspace:*",
+    "@reinsjs/lowering-pi": "workspace:*",
     "@reinsjs/server": "workspace:*",
     "@types/node": "^22.0.0"
   },

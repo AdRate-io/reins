@@ -401,12 +401,13 @@ describe("compact × runLoop：模型自决整理", () => {
     })
     // v1 已被同批的 v2 取代，只剩最近一条用户消息幸存
     expect(keptTexts).toEqual(["继续"])
-    // 模型下一轮看到的视图：只有 v2，没有 v1
-    const pinTexts = (second.requests[1]?.events ?? [])
-      .filter((e): e is CoreEventOf<"core.system_note"> => e.type === "core.system_note")
-      .filter((n) => n.payload.kind === "pin")
-      .map((n) => n.payload.text)
-    expect(pinTexts).toEqual(["v2"])
+    // 模型下一轮看到的：v2 在它自己的调用里（还没折走，不另外贴），v1 哪里都没有
+    const sent = second.requests[1]?.events ?? []
+    expect(sent.some((e) => e.type === "core.system_note")).toBe(false)
+    const args = sent.flatMap((e) =>
+      e.type === "core.tool_call" ? [(e as CoreEventOf<"core.tool_call">).payload.args] : [],
+    )
+    expect(args).toEqual([{ text: "v2", replaces: 1 }, { summary: "前情" }])
   })
 
   it("与 perception 同装：整理后感知说明被折叠，下一轮按新读数重新注入一条", async () => {

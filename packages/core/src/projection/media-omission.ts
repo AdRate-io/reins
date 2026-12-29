@@ -7,6 +7,7 @@
  *
  * **只在交给降级层之前替换，`ctx.events` 与投影产物保持原样**：compact 与阈值兜底从视图抽折叠清单，
  * 在投影里就换掉的话清单会漏掉这些图，正好丢了取回的路。代价是所有估算"送出视图"的地方要用 `omissionAwareEstimate`。
+ * 交给降级层那一步只调 `outgoingView`（repeats.ts），它先过这里的 `omitMedia`。
  *
  * 全部纯函数。识别"是不是因为媒体被拒"不在这里，见 loop/retry.ts 的 `mediaRejectionOf`。
  */
@@ -110,7 +111,7 @@ function omitOne(e: Event, omitted: OmittedMedia): Event {
 }
 
 /**
- * 把已移出的媒体片段换成占位（真源索引）。交给降级层之前调，且在 `hydrateImageRefs` 之前——已移出的图不必再读 BlobStore。
+ * 把已移出的媒体片段换成占位（真源索引）。交给降级层之前经 `outgoingView` 调。
  * 没有可换的事件返回原对象；不改动入参
  */
 export function omitMedia(events: readonly Event[], omitted: OmittedMedia): Event[] {

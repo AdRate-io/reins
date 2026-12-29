@@ -39,11 +39,11 @@ import { isModelInvisibleByDefault } from "../projection/filter.js"
 import {
   acceptedMediaOf,
   omissionAwareEstimate,
-  omitMedia,
   omittedMediaOf,
   planOmission,
 } from "../projection/media-omission.js"
 import { project, resolveReserveTokens } from "../projection/project.js"
+import { outgoingView, withoutRepeats } from "../projection/repeats.js"
 import { isModelOutput } from "../replay/replay.js"
 import { readTimeline } from "../store/read-timeline.js"
 import { approvedCallNoteDraft } from "./approval-note.js"
@@ -998,11 +998,12 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
     // 进 budget_usage.contextEstimate 的估算取真正送出的视图（补丁改过、注入追加后），不是投影那一刻的：
     // contextOverheadOf 拿"真实 − 它"当固定开销，本轮注入的说明 / 快照若漏算，就被当成开销、下一轮再随时间线估一遍，
     // 感知、到线请求与阈值兜底一起高估（全库审查 2026-11-25 #20）。ctx.budget.used 仍是投影估算（beforeModel 时的读数）
-    // 被拒后移出的媒体送出时是占位，按占位估（与 project() 同一包装）；本轮里又缩减了就重算，见下面的重试循环
+    // 模型写过、眼前还看得到的笔记只送一遍，被拒后移出的媒体送出时是占位，都按送出的样子估（与 project() 同口径）；本轮里又缩减了就重算，见下面的重试循环
     let omitted = omittedMediaOf(timeline)
     const estimateSent = () => {
       const estimate = omissionAwareEstimate(omitted, cfg.projection?.estimate ?? roughTokenEstimate)
-      return { total: estimateTotal(visible, estimate), thinking: estimateThinking(visible, estimate) }
+      const sent = withoutRepeats(visible)
+      return { total: estimateTotal(sent, estimate), thinking: estimateThinking(sent, estimate) }
     }
     let sentEstimate = estimateSent()
 
@@ -1060,8 +1061,8 @@ export async function* runLoop(cfg: LoopConfig): AsyncGenerator<Event, RunResult
        */
       let attemptOutput = 0
       try {
-        // 先换占位再换回引用：已移出的图不读 BlobStore。两步都不回写 ctx.events
-        hydrated ??= await hydrateImageRefs(omitMedia(visible, omitted), {
+        // outgoingView 换占位、去重复，之后才换回引用：已移出的图不读 BlobStore。都不回写 ctx.events
+        hydrated ??= await hydrateImageRefs(outgoingView(visible, omitted), {
           blobs: cfg.blobs,
           cache: imageCache,
         })

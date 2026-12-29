@@ -190,7 +190,7 @@ describe("pins × runLoop：宿主声明的 pin", () => {
 })
 
 describe("pins × runLoop：模型的 pin 工具", () => {
-  it("pin({ text })：日志顺序 tool_call → system_note(pin, actor=model) → 回执；下一轮视图可见", async () => {
+  it("pin({ text })：日志顺序 tool_call → system_note(pin, actor=model) → 回执；下一轮请求里原文只在调用里，不再贴一遍", async () => {
     const log = new InMemoryEventLog()
     const lowering = new ScriptedLowering([
       { drafts: [doPin("p1", { text: "Keep the old tables." })] },
@@ -212,13 +212,10 @@ describe("pins × runLoop：模型的 pin 工具", () => {
       meta: { pin: { source: "model" } },
     })
     expect(textOf(resultOf(logged, "p1"))).toBe("Pinned, id 1.")
-    expect(types(lowering.requests[1]?.events ?? [])).toEqual([
-      "user_message",
-      "system_note",
-      "tool_call",
-      "system_note",
-      "tool_result",
-    ])
+    const sent = lowering.requests[1]?.events ?? []
+    expect(types(sent)).toEqual(["user_message", "system_note", "tool_call", "tool_result"])
+    expect(notesOf(sent).map((n) => n.actor)).toEqual(["system"])
+    expect((sent[2] as CoreEventOf<"core.tool_call">).payload.args).toEqual({ text: "Keep the old tables." })
   })
 
   it("replaces：换掉自己钉的（新笔记取代旧的、拿新编号）；同文再钉不重复；没有这个编号是错误", async () => {
@@ -543,7 +540,7 @@ describe("pins × compact：幸存契约端到端", () => {
     expect(notes).toHaveLength(3)
   })
 
-  it("撤掉的笔记：整理前仍看得到，整理后不在；已折过一次、靠幸存留着的，撤掉后下一次请求就不在", async () => {
+  it("撤掉的笔记：整理前调用里仍看得到，整理后不在；已折过一次、靠幸存留着的，撤掉后下一次请求就不在", async () => {
     const log = new InMemoryEventLog()
     const lowering = new ScriptedLowering([
       { drafts: [doPin("p1", { text: "A" }), doPin("p2", { text: "B" }), doPin("p3", { text: "C" })] },
@@ -557,7 +554,16 @@ describe("pins × compact：幸存契约端到端", () => {
     await drain(runLoop(config(lowering, log, { sockets: [pins(), compact()] })))
     const logged = await all(log)
     const seen = lowering.requests.map((r) => notesOf(r.events).map((n) => n.payload.text))
-    expect(seen).toEqual([[], ["A", "B", "C"], ["A", "B", "C"], ["B", "C"], ["C"], ["C"]])
+    // 前三次请求里 pin 的调用还在眼前，笔记不另外贴；整理折走调用之后才贴出来
+    expect(seen).toEqual([[], [], [], ["B", "C"], ["C"], ["C"]])
+    const written = lowering.requests.map((r) =>
+      r.events.flatMap((e) =>
+        e.type === "core.tool_call"
+          ? (((e as CoreEventOf<"core.tool_call">).payload.args as { text?: string }).text ?? [])
+          : [],
+      ),
+    )
+    expect(written.slice(1, 4)).toEqual([["A", "B", "C"], ["A", "B", "C"], []])
     const [a, b, c] = notesOf(logged)
     const kept = logged
       .filter((e): e is Compaction => e.type === "core.compaction")

@@ -30,6 +30,7 @@ import {
   renderFoldedToolResults,
   renderFoldedUserMedia,
 } from "./manifest.js"
+import { withoutRepeats } from "./repeats.js"
 import type { ProjectionContext, ProjectionStrategy } from "./types.js"
 
 const ASSISTANT_TYPES: ReadonlySet<string> = new Set([
@@ -170,16 +171,18 @@ export function budgetTruncate(opts: BudgetTruncateOptions = {}): ProjectionStra
       // 也不能把修正折进上限：修正为负时最多减到视图里的思考为止，这个底随裁剪变小，每个切点都要重新封
       const { contextLimit, reserveTokens, overheadTokens = 0 } = ctx.budget
       const target = contextLimit - reserveTokens
-      const total = estimateTotal(events, ctx.estimate)
       const thinking = estimateThinking(events, ctx.estimate)
-      if (calibrateTokens(total, thinking, overheadTokens) <= target) return { events: [...events] }
+      // 该不该裁按真正送出的样子估，与 project() 报的 contextTokens 同一把尺（笔记只送一遍，思考不受影响）
+      const sentTotal = estimateTotal(withoutRepeats(events), ctx.estimate)
+      if (calibrateTokens(sentTotal, thinking, overheadTokens) <= target) return { events: [...events] }
       const cutTarget = Math.min(target, Math.floor(contextLimit * cutToRatio))
 
       const turns = splitTurns(events)
       // 候选：保留 turns[k..]，k 从 1 起（至少裁一轮），到 turns.length-1（至少留最后一轮）
       let chosen: number | null = null
       let lastValid: number | null = null
-      let keptTokens = total
+      // 切点循环按没去重的视图逐轮减：留下的部分里若有笔记会算两遍，结果只是多裁一点，不为它每个切点重算
+      let keptTokens = estimateTotal(events, ctx.estimate)
       let keptThinking = thinking
       for (let k = 1; k < turns.length; k++) {
         const dropped = turns[k - 1] ?? []

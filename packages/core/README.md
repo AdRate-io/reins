@@ -182,7 +182,7 @@ Every step removes something, so it always ends: at most two extra requests for 
 
 **A wrong type label is corrected, not dropped.** A PNG labelled `image/jpeg` is fine for DeepSeek and OpenAI but rejected by Claude. The lowerings send the type the first bytes show (`sniffImageMime`: PNG, JPEG, GIF, WebP); the log keeps what was written.
 
-Not covered: a server that drops the connection on an oversized body without answering. To rebuild a past request yourself, apply `omitMedia(turn.visible, omittedMediaOf(eventsUpToThatRequest))` before `hydrateImageRefs`.
+Not covered: a server that drops the connection on an oversized body without answering. To rebuild a past request yourself, apply `outgoingView(turn.visible, omittedMediaOf(eventsUpToThatRequest))` before `hydrateImageRefs`.
 
 ### Images by reference
 

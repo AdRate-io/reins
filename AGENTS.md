@@ -287,7 +287,7 @@ pnpm changeset    # 改公开行为就加一条；发布前 pnpm changeset versi
 - **模型给的 toolCallId 撞了或为空会被改写成 `reins_…`**，宿主回填客户端工具结果必须用日志里的 id。
 - **感知、整理请求、阈值兜底都读 `ctx.budget.contextTokens`，不各自重算**；`budget_usage` 的估算必须取注入后送出的视图；估多了往下修正有下限和可信条件（踩坑 40 / 77）。
 - **瞬断重试先看本次尝试落了几条模型输出（落了半截不重试），再看降级层给的 `retryable`，没给才按状态码定**，文案只兜底。
-- **媒体被厂商拒收时先移出一部分再问（不占重试次数），写 `core.media_omitted`**；坏图点了名的只移那张、没点名的先移新来的；`ctx.events` 仍是原图，占位只在交给降级层之前换上，估算送出视图要包 `omissionAwareEstimate`（踩坑 69 / 71）。
+- **媒体被厂商拒收时先移出一部分再问（不占重试次数），写 `core.media_omitted`**；坏图点了名的只移那张、没点名的先移新来的；`ctx.events` 不变，换占位与不重复贴笔记只在送出前经 `outgoingView` 做，估算同口径（踩坑 69 / 71）。
 - **`pullInput` 只在调模型前拉**，补跑轮、回填收尾轮、触顶、收尾时不拉；宿主须 await 完认领再迭代（否则重复写），run 结束后仍要再查一次队列；拉到后 `timeline` 整体重绑，别用旧引用。
 - **续跑补齐 pending、回填补齐最后结果之后还会调一次 `onTurnEnd`**，handoff 意图从日志重建。
 - **Socket 钩子抛错不冒出生成器**（beforeTool 按 block、afterTool 换文案、其余经 `fail()`）；Socket 暂停的 `code` 只是标注，写错也不改变结局。

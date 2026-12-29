@@ -12,6 +12,12 @@
       "path": "../core"
     },
     {
+      "path": "../lowering-fetch"
+    },
+    {
+      "path": "../lowering-pi"
+    },
+    {
       "path": "../server"
     }
   ]
