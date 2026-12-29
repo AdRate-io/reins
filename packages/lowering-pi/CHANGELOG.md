@@ -1,5 +1,12 @@
 # @reinsjs/lowering-pi
 
+## 0.10.1
+
+### Patch Changes
+
+- Updated dependencies [20cbf24]
+  - @reinsjs/core@0.29.0
+
 ## 0.10.0
 
 ### Minor Changes

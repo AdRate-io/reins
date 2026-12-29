@@ -1,5 +1,12 @@
 # @reinsjs/store-sqlite
 
+## 0.5.8
+
+### Patch Changes
+
+- Updated dependencies [20cbf24]
+  - @reinsjs/core@0.29.0
+
 ## 0.5.7
 
 ### Patch Changes

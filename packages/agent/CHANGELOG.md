@@ -1,5 +1,14 @@
 # @reinsjs/agent
 
+## 0.12.7
+
+### Patch Changes
+
+- Updated dependencies [20cbf24]
+  - @reinsjs/core@0.29.0
+  - @reinsjs/server@0.14.7
+  - @reinsjs/ui-agui@0.11.7
+
 ## 0.12.6
 
 ### Patch Changes

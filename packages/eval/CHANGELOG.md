@@ -1,5 +1,12 @@
 # @reinsjs/eval
 
+## 0.6.6
+
+### Patch Changes
+
+- Updated dependencies [20cbf24]
+  - @reinsjs/core@0.29.0
+
 ## 0.6.5
 
 ### Patch Changes
