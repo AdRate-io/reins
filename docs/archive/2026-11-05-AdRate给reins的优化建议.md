@@ -1781,7 +1781,7 @@ reins 全家升到 v0.28.0（core 0.21.0 / brain 0.15.0 / store-pg 0.7.0 / agent
 
 智谱缓存的会话标识（v0.35.0）；`mcpTools({ connectTimeoutMs })` 可以调握手时限，默认仍是 60 秒。你们的 `compact()`、`pins()`、`perception()` 都是默认用法，代码不用改。
 
-# v0.37.0 升级须知（2026-12-29，reins 主动告知；待发布）
+# v0.37.0 升级须知（2026-12-29，reins 主动告知；已发布）
 
 > 核对于你们当前依赖的 brain ~0.18.2、core 0.25.0。版本：core 0.29.0、lowering-fetch 0.16.0、adapter-tanstack-ai 0.11.1；brain 0.21.1、agent 0.12.7、server 0.14.7、ui-agui 0.11.7、lowering-pi 0.10.1、tools-mcp 0.7.2、store-sqlite 0.5.8、store-pg 0.7.8、eval 0.6.6 只随依赖升级。**全部一起升**，装出两份 core 会让规则出错。
 
