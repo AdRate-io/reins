@@ -260,3 +260,12 @@
 
 - **会话创建 / 压缩时注入记忆列表与总结行**（PRD 三-P0-8、P0-26 首条候选）：reins 已有"常驻上下文"配方（brain README "Resident context that survives compaction"，`resident-context.recipe.test.ts`；源自 OnSet 建议 5，2026-10-31 定口径）——`pins` 的快照在段起点取一份记忆索引，段内不刷新，整理后按当前实际再取。正是 PRD 要的行为。配方示例只列路径，Staffcraft 要的"每条带一行总结"由宿主自己的索引函数读出，记忆格式归宿主，不需要 reins 改动（2026-12-07 核对于 reins `main@2979468`）。**2026-12-08 更新**：reins 已内置 `memory({ index: true })`，Staffcraft 改用它（见上方回答）。
 - **审批放行**（PRD 三-P0-11、14）：2026-12-07 数据模型审查后，Staffcraft **不用** `approval` 的 ask 暂停——它会让整个会话挂到用户批完为止，用户可能隔几小时才批，期间发给这个会话的消息都得排队。改为宿主的工具包装层拦下"问我"的调用、立即返回"已提待办"，批准后宿主执行、结果作投递回原会话，与外部 Agent 回执同一节奏。纯属宿主侧取舍，不需要 reins 改动；也不是 reins 的缺口。
+
+## reins 主动告知：v0.37.0 升级说明（2026-12-29，待发布）
+
+> 核对于 Staffcraft `main@ee24035`（brain 0.16.0、core 0.22.0）。版本：core 0.29.0、lowering-fetch 0.16.0、adapter-tanstack-ai 0.11.1；brain 0.21.1、agent 0.12.7、server 0.14.7、ui-agui 0.11.7、lowering-pi 0.10.1、tools-mcp 0.7.2、store-sqlite 0.5.8、store-pg 0.7.8、eval 0.6.6 只随依赖升级。**全部一起升**，装出两份 core 会让规则出错。
+
+**从 v0.36.0 升到这一版不用改代码**；你们还没升 v0.36.0，要改的见上一条，可以直接升到这一版。
+
+- 这一版改了模型自己钉的笔记怎么显示。你们的 `pins()` 只放项目说明、没给模型 `pin` 工具，显示不变。
+- **可选：用户接了走 Anthropic 协议的千问时**。千问说完思考时签名是空的，旧版一律丢掉，它连着调工具时看不到自己上一步怎么想的。新版可以声明带回，默认不带：在 `brain-model.ts` 的 `anthropicMessages(model.modelId, base)` 里加 `anthropic: { acceptsUnsignedThinking: true }`。只对实测过的型号开，目前是 `qwen4-max` 和 `qwen3.8-flash`（经 OpenCode Go 测的，百炼直连没测过）。别对所有非 Claude 型号打开：会校验签名的上游收到空签名会一直报 400，会话就卡住了。不接这类型号就不用管。

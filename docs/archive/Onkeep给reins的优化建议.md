@@ -979,3 +979,22 @@ user       <system_note kind="pin" id="1">
 两点提醒：升级和声明放在同一次上线，隔一段再声明，中间攒下的思考会一次补进请求，缓存失效一次，快撑满窗口的会话可能被拒一次；`qwen4-max` 接着调工具时常常不再思考，那几步没有思考可带，属正常。
 
 方案与全部数字：`docs/implementation-plans/2026-12-29-空签名的思考照样带回.md`、`spikes/README.md`。
+
+---
+
+## reins 主动告知：v0.37.0 升级说明（2026-12-29，待发布）
+
+> 核对于 Onkeep `main@c1035a0`（brain 0.21.0、lowering-fetch 0.15.0）。版本：core 0.29.0、lowering-fetch 0.16.0、adapter-tanstack-ai 0.11.1；brain 0.21.1、agent 0.12.7、server 0.14.7、ui-agui 0.11.7、lowering-pi 0.10.1、tools-mcp 0.7.2、store-sqlite 0.5.8、store-pg 0.7.8、eval 0.6.6 只随依赖升级。**全部一起升**，装出两份 core 会让规则出错。
+
+建议 13、14 都在这一版。
+
+**要改的一处：给两个千问型号声明带回思考**（建议 14）
+
+`src/agent/models/request.ts` 的 `anthropic` 分支，在 `anthropic: { cacheTtl, bindsThinkingToHistory }` 里加一项 `acceptsUnsignedThinking`，按 `canonicalId(id)` 判，只对 `qwen4-max` 和 `qwen3.8-flash` 为真。别写成"不是 Claude 就开"：会校验签名的上游收到空签名会一直报 400。升级和声明放在同一次上线，隔一段再声明，中间攒下的思考会一次补进请求。
+
+**行为变化**
+
+- **刚钉的笔记只显示一份**（建议 13）：调用还看得见时只留调用里那份，整理收走以后才另外贴出来。不用改代码，时间线和界面不变。钉过笔记、还没整理过的会话，升级后提示缓存失效一次。
+- 你们用 `pins()` 放回的待办不受影响。
+- **声明之后，千问的上下文涨得更快**，整理会来得更早。`qwen4-max` 接着调工具时常常不再思考，那几步没有思考可带，属正常。
+- 要按日志重算某次请求的，用 core 的 `outgoingView` 代替 `omitMedia`。你们现在没有这种用法，备查。

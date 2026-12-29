@@ -271,3 +271,12 @@ reins 已提的方案（2026-11-06 讨论）：run 里加收件箱，在每次�
 - 测试里手搓 `SocketSetup` 的，补 `socketNames: []`。
 - 记忆你们用的是自己的规则，不受默认规则重写影响。但有一处行为变了：模型改一份它没看过最新内容的记忆，会先被拒一次并附上现在的内容，重做即可。装了 `haltOnFailure()`，这次拒绝会算一次失败，同批后面的调用会被拦下。
 - 系统提示与工具表变了，在聊会话的提示缓存失效一次。
+
+## reins 主动告知：v0.37.0 升级说明（2026-12-29，待发布）
+
+> 核对于你们当前依赖的 brain 0.11.0、core 0.18.0。版本：core 0.29.0、lowering-fetch 0.16.0、adapter-tanstack-ai 0.11.1；brain 0.21.1、agent 0.12.7、server 0.14.7、ui-agui 0.11.7、lowering-pi 0.10.1、tools-mcp 0.7.2、store-sqlite 0.5.8、store-pg 0.7.8、eval 0.6.6 只随依赖升级。**全部一起升**，装出两份 core 会让规则出错。
+
+**从 v0.36.0 升到这一版不用改代码**；你们还没升 v0.36.0，要改的见上一条，可以直接升到这一版。
+
+- 这一版改了模型自己钉的笔记怎么显示。你们的 `pins()` 关了 `pin` 工具，只放角色记忆和参考索引，显示不变。
+- **可选：用户接了走 Anthropic 协议的千问时**。千问说完思考时签名是空的，旧版一律丢掉，它连着调工具时看不到自己上一步怎么想的。新版可以声明带回，默认不带：在 `brain-request.ts` 的 `anthropicMessages(model.modelId, opts)` 里加 `anthropic: { acceptsUnsignedThinking: true }`。只对实测过的型号开，目前是 `qwen4-max` 和 `qwen3.8-flash`（经 OpenCode Go 测的，百炼直连没测过）。别对所有非 Claude 型号打开：会校验签名的上游收到空签名会一直报 400，会话就卡住了。不接这类型号就不用管。
