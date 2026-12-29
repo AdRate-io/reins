@@ -15,6 +15,7 @@ import { describe, expect, it } from "vitest"
 import { declaredLandings, LOSS_MATRIX } from "../index.js"
 import { FetchLowering } from "../lowering.js"
 import type { FetchModel } from "../models.js"
+import { UNSIGNED_THINKING_REPLAYED_NOTE } from "./loss-matrix.js"
 
 const registry = createCoreRegistry([{ type: "ext.host_ping", version: 1 }])
 
@@ -43,7 +44,14 @@ const RELAY: FetchModel = {
   video: true,
   audio: true,
 }
-const lowering = new FetchLowering({ apiKey: () => "k", models: [RELAY, COMPAT] })
+/** 正常说完时签名就是空串的型号，宿主声明了收（千问） */
+const UNSIGNED: FetchModel = {
+  ...COMPAT,
+  provider: "relay",
+  id: "qwen-relay",
+  anthropic: { acceptsUnsignedThinking: true },
+}
+const lowering = new FetchLowering({ apiKey: () => "k", models: [RELAY, COMPAT, UNSIGNED] })
 
 interface Variant {
   label: string
@@ -154,6 +162,21 @@ function variants(api: string, model: { provider: string; id: string }): Variant
     {
       label: "model_thinking 无签名",
       events: [user(), mk("core.model_thinking", { text: "t" }, { replay: origin })],
+    },
+    {
+      label: "model_thinking 说完了、签名是空串",
+      events: [
+        user(),
+        mk("core.model_thinking", { text: "t" }, { replay: { ...origin, thinkingSignature: "" } }),
+        text(),
+      ],
+    },
+    {
+      label: "model_thinking 签名是空串、这一轮没有别的",
+      events: [
+        user(),
+        mk("core.model_thinking", { text: "t" }, { replay: { ...origin, thinkingSignature: "" } }),
+      ],
     },
     {
       label: "model_thinking 同家另一型号",
@@ -275,6 +298,8 @@ function variants(api: string, model: { provider: string; id: string }): Variant
   ]
 }
 
+/** 与别的条目同 kind / landing、只靠备注分开的声明：它们也不能是死条目 */
+const NOTED = [NOT_SYSTEM_TRUSTED_NOTE, UNSIGNED_THINKING_REPLAYED_NOTE]
 const refG = { type: "tool_reference", name: "g", description: "dg", inputSchema: { type: "object" } }
 const specs: ToolSpec[] = [
   { name: "f", description: "d", inputSchema: { type: "object" } },
@@ -301,6 +326,11 @@ const TARGETS = [
     api: "anthropic-messages",
     model: { provider: "acme", id: "compat" },
     label: "宿主声明的兼容上游（中途 system、不收图）",
+  },
+  {
+    api: "anthropic-messages",
+    model: { provider: "relay", id: "qwen-relay" },
+    label: "宿主声明收空签名思考的型号",
   },
 ]
 
@@ -347,9 +377,8 @@ describe("Anthropic 有损矩阵 — 实际落点必须是声明过的", () => {
         }).landings) {
           const key = l.type.startsWith("ext.") ? "ext.*" : l.type
           seen.add(`${key}|${l.kind}|${l.landing}`)
-          // 同一 kind/landing 下以 NOT_SYSTEM_TRUSTED_NOTE 声明的条目单独记：它也不能是死条目
-          if (l.note?.includes(NOT_SYSTEM_TRUSTED_NOTE))
-            seen.add(`${key}|${l.kind}|${l.landing}|${NOT_SYSTEM_TRUSTED_NOTE}`)
+          for (const note of NOTED)
+            if (l.note?.includes(note)) seen.add(`${key}|${l.kind}|${l.landing}|${note}`)
         }
       }
     }
@@ -357,7 +386,9 @@ describe("Anthropic 有损矩阵 — 实际落点必须是声明过的", () => {
     for (const [type, specs] of Object.entries(LOSS_MATRIX["anthropic-messages"] ?? {})) {
       for (const s of specs)
         if (
-          !seen.has(`${type}|${s.kind}|${s.landing}${s.note === NOT_SYSTEM_TRUSTED_NOTE ? `|${s.note}` : ""}`)
+          !seen.has(
+            `${type}|${s.kind}|${s.landing}${s.note !== undefined && NOTED.includes(s.note) ? `|${s.note}` : ""}`,
+          )
         )
           dead.push(`${type} ${s.kind}/${s.landing}`)
     }

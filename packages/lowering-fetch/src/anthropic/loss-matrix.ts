@@ -1,7 +1,7 @@
 /**
  * Anthropic Messages 的有损矩阵（P7：有损必声明）。每条实际落点必须命中其中一条，矩阵里不能有死条目（loss-matrix.test.ts）。
  * 与 lowering-pi 的 "anthropic-messages" 表逐格对照：能 exact 的一样（user / assistant-text / tool_use / tool_result /
- * thinking-block / system），不同处只有三格——无签名 thinking 这里 dropped 而非 pi-ai 的"降为正文"、redacted 单列、
+ * thinking-block / system），不同处只有三格——无签名 thinking 这里 dropped（型号声明收的原样带回）而非 pi-ai 的"降为正文"、redacted 单列、
  * tool_result 图片按模型能力处置。
  */
 
@@ -19,6 +19,10 @@ const lossy = (landing: string, note: string, when?: string): LandingSpec =>
   when ? { kind: "lossy", landing, note, when } : { kind: "lossy", landing, note }
 const dropped = (landing: string, note: string, when?: string): LandingSpec =>
   when ? { kind: "dropped", landing, note, when } : { kind: "dropped", landing, note }
+
+/** 与带签名的回放同一个落点，靠这句备注分开认 */
+export const UNSIGNED_THINKING_REPLAYED_NOTE =
+  "the provider finished this block with an empty signature; replayed as received"
 
 export const ANTHROPIC_LOSS_MATRIX: Readonly<Record<string, readonly LandingSpec[]>> = {
   "core.user_message": [
@@ -55,13 +59,18 @@ export const ANTHROPIC_LOSS_MATRIX: Readonly<Record<string, readonly LandingSpec
       "the replay has a thinkingSignature and comes from the same source (provider + api + model)",
     ),
     exact(
+      "thinking-block",
+      UNSIGNED_THINKING_REPLAYED_NOTE,
+      "the model declares anthropic.acceptsUnsignedThinking, the replay's thinkingSignature is an empty string and comes from the same source, and the turn also has text or a tool call",
+    ),
+    exact(
       "redacted-thinking",
       "redacted_thinking is replayed verbatim through its data",
       "replay.redacted is true",
     ),
     dropped(
       "none",
-      "thinking with no signature (a broken stream), from another family, or from another model of the same family (a signature is only valid for the model that produced it) is rejected by the provider, so it is not replayed, and not downgraded to text either",
+      "thinking with no signature (the stream broke, or the provider gave none and the model does not declare anthropic.acceptsUnsignedThinking), from another family, or from another model of the same family (a signature is only valid for the model that produced it) is not replayed, and not downgraded to text either; nor is a turn that holds nothing but unsigned thinking",
     ),
     dropped(
       "none",

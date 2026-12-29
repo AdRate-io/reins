@@ -680,6 +680,92 @@ describe("FetchLowering", () => {
     expect(second.max_tokens).toBe(128_000)
   })
 
+  it("集成（Anthropic，空签名）：千问文档里的流 → 日志 → 下一次请求体，思考逐字相同；只在型号声明了才带", async () => {
+    // 帧的顺序照百炼文档的流式示例：thinking_delta…、signature_delta("")、content_block_stop
+    const pieces = ["用户要算 2+3，", "先调 add。\n", "  别的不用。"]
+    const first = anthropicSse([
+      { type: "message_start", message: { model: "qwen4-max", usage: { input_tokens: 30 } } },
+      {
+        type: "content_block_start",
+        index: 0,
+        content_block: { type: "thinking", thinking: "", signature: "" },
+      },
+      ...pieces.map((thinking) => ({
+        type: "content_block_delta",
+        index: 0,
+        delta: { type: "thinking_delta", thinking },
+      })),
+      { type: "content_block_delta", index: 0, delta: { type: "signature_delta", signature: "" } },
+      { type: "content_block_stop", index: 0 },
+      {
+        type: "content_block_start",
+        index: 1,
+        content_block: { type: "tool_use", id: "toolu_1", name: "add", input: {} },
+      },
+      {
+        type: "content_block_delta",
+        index: 1,
+        delta: { type: "input_json_delta", partial_json: '{"a":2,"b":3}' },
+      },
+      { type: "content_block_stop", index: 1 },
+      { type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: 7 } },
+      { type: "message_stop" },
+    ])
+    const second = anthropicSse([
+      { type: "message_start", message: { model: "qwen4-max", usage: { input_tokens: 40 } } },
+      { type: "content_block_start", index: 0, content_block: { type: "text", text: "等于 5" } },
+      { type: "content_block_stop", index: 0 },
+      { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 4 } },
+      { type: "message_stop" },
+    ])
+    const assistantOfSecond = async (anthropic?: FetchModel["anthropic"]) => {
+      const { fetch, captured } = fakeFetch([first, second])
+      const lowering = new FetchLowering({
+        messageTimes: false,
+        apiKey: () => "k",
+        fetch,
+        models: [
+          {
+            provider: "relay",
+            id: "qwen4-max",
+            api: "anthropic-messages",
+            baseUrl: "https://relay.example.com/v1",
+            contextWindow: 256_000,
+            maxOutputTokens: 8_000,
+            reasoning: true,
+            ...(anthropic ? { anthropic } : {}),
+          },
+        ],
+      })
+      const add = defineTool<{ a: number; b: number }>({
+        name: "add",
+        risk: "low",
+        description: "两数相加",
+        inputSchema: { type: "object", properties: { a: { type: "number" }, b: { type: "number" } } },
+        execute: ({ a, b }) => a + b,
+      })
+      const gen = runLoop({
+        sessionId: "s5",
+        log: new InMemoryEventLog(),
+        lowering,
+        model: { provider: "relay", id: "qwen4-max" },
+        tools: [add],
+        input: "2+3 等于几？",
+      })
+      let step = await gen.next()
+      while (!step.done) step = await gen.next()
+      expect(step.value.status).toBe("done")
+      const body = captured[1]?.body as { messages: { role: string; content: Record<string, unknown>[] }[] }
+      return body.messages.find((m) => m.role === "assistant")?.content
+    }
+    const call = { type: "tool_use", id: "toolu_1", name: "add", input: { a: 2, b: 3 } }
+    expect(await assistantOfSecond({ acceptsUnsignedThinking: true })).toEqual([
+      { type: "thinking", thinking: pieces.join(""), signature: "" },
+      call,
+    ])
+    expect(await assistantOfSecond()).toEqual([call])
+  })
+
   it("集成：core runLoop 上跑一条带工具的多轮——模型调 add → 结果以 tool 角色回传（带 reasoning_content）→ 模型作答", async () => {
     const { fetch, captured } = fakeFetch([
       sse([

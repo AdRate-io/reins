@@ -345,6 +345,24 @@ describe("toModelMessages", () => {
     ])
   })
 
+  it("thinking 的签名是空串：按没有签名算，不下发、记 dropped", () => {
+    const events = [
+      ev("core.model_thinking", { text: "千问的" }, { replay: { ...ORIGIN, thinkingSignature: "" } }),
+      ev(
+        "core.model_thinking",
+        { text: "别家的" },
+        { replay: { provider: "other", api: "x", model: "m", thinkingSignature: "" } },
+      ),
+      ev("core.model_text", { text: "好" }, { replay: ORIGIN }),
+    ]
+    const { messages, landings } = toModelMessages(events, { messageTimes: false, model: MODEL })
+    expect((messages[0] as { thinking?: unknown }).thinking).toBeUndefined()
+    for (const l of landings.filter((l) => l.type === "core.model_thinking")) {
+      expect(l).toMatchObject({ kind: "dropped", landing: "none" })
+      expect(l.note).toContain("unsigned thinking")
+    }
+  })
+
   it("thinking 无签名或来源不同不下发（dropped）；多段正文合并记 lossy；isError 落 error 字段", () => {
     const events = [
       ev("core.model_thinking", { text: "无签名" }),

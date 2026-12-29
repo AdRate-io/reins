@@ -20,8 +20,11 @@
  *   plain       empty 明文 + 空签名（模型自己写的真实思考）/ none
  * 思考文字里没有标准答案的样本单列：可能是它说出口时才定的，没对上不能怪没读到。判据同上，按思考里有答案的算。
  *
+ * --previous（改库后补，§5.2）：同一批模型自己写的思考挪到上一轮——那一轮的答复只说了周会时间、漏了编码，用户再追问一句。
+ * 只跑 plain 且思考里有答案的，带与不带各一次。只记录，不设线。
+ *
  * 用法（不带参数只打印用法，不发请求）：
- *   node spikes/unsigned-thinking/summary.mjs --replay <第一次的 f.jsonl> --dry | --run --dump <g.jsonl>
+ *   node spikes/unsigned-thinking/summary.mjs --replay <第一次的 f.jsonl> [--previous] --dry | --run --dump <g.jsonl>
  *   node spikes/unsigned-thinking/summary.mjs --dry
  *   node spikes/unsigned-thinking/summary.mjs --run --dump <f.jsonl>      摘要模式一个签名都没拿到就停，不发第二步
  *   node spikes/unsigned-thinking/summary.mjs --report <f.jsonl>
@@ -94,10 +97,20 @@ function secondBody(first, carry, edit = {}) {
       content.push({ type: "tool_use", id: b.id, name: b.name, input: JSON.parse(b.text) })
   }
   const call = first.blocks.find((b) => b.type === "tool_use")
+  const later = edit.previous
+    ? [
+        {
+          role: "assistant",
+          content: [{ type: "text", text: "下次周会是周四下午三点，在二楼小会议室。" }],
+        },
+        { role: "user", content: "编码呢？发我一下。" },
+      ]
+    : []
   return bodyOf(first.mode, [
     { role: "user", content: ASK },
     { role: "assistant", content },
     { role: "user", content: [{ type: "tool_result", tool_use_id: call.id, content: FILE_TEXT }] },
+    ...later,
   ])
 }
 
@@ -146,6 +159,8 @@ function replayJobs(rows) {
     const calls = r.blocks.filter((b) => b.type === "tool_use")
     if (!truth || calls.length !== 1) continue
     const inThinking = codesIn(joined(r, "thinking")).includes(truth)
+    const previous = flag("--previous")
+    if (previous && (r.mode !== "plain" || !inThinking)) continue
     for (const arm of REPLAY_ARMS[r.mode])
       jobs.push({
         model: MODEL,
@@ -155,7 +170,7 @@ function replayJobs(rows) {
         i: r.i,
         truth,
         inThinking,
-        body: secondBody(r, arm !== "none", { dropText: true, blankSummary: arm === "sigonly" }),
+        body: secondBody(r, arm !== "none", { dropText: true, blankSummary: arm === "sigonly", previous }),
       })
   }
   return jobs

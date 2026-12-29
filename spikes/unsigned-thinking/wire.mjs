@@ -28,7 +28,7 @@ async function* sseEvents(body) {
 }
 
 /** 按块序号收齐，另记每个思考块的签名帧与有没有收尾 */
-async function consume(body) {
+export async function consume(body) {
   const blocks = new Map()
   const out = { stopReason: null, usage: {}, done: false, streamError: null }
   const addUsage = (u) => {

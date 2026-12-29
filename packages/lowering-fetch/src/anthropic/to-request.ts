@@ -7,8 +7,9 @@
  * - **中途 system 摆放**（S1）：不能是首条、必须紧跟 user（含只带 tool_result 的 user）、后接 assistant 或收尾。所以说明
  *   一律攒到"下一条 assistant 之前"或末尾再放出；此刻前一条不是 user（是 assistant 或什么都没有）就退成 `<system_note>`
  *   框住的 user 文本，记 lossy(user-role)。放出位置比时间线晚了一条 user 的，仍算 exact（说明只换位置，见 AGENTS.md）；
- * - **thinking 回放**：带 signature 原样回放（F0 A7b 接受、伪造签名 400）；无签名（流中断）与来自别家的一律 dropped 声明——
- *   不像 pi-ai 那样降成正文，模型的私下推理不该以它"说过的话"出现在历史里；`redacted_thinking` 用 data 原样回放；
+ * - **thinking 回放**：带 signature 原样回放（F0 A7b 接受、伪造签名 400）；无签名与来自别家的一律 dropped 声明——
+ *   不像 pi-ai 那样降成正文，模型的私下推理不该以它"说过的话"出现在历史里。例外：厂商说完了、签名就是空串的，型号声明
+ *   `acceptsUnsignedThinking` 时原样带回（千问）；`redacted_thinking` 用 data 原样回放；
  *   前文变过（折叠、换系统提示、增删工具……）的旧思考 Claude 5.5 起会 400，按前文指纹去掉（core `checkThinkingHistory`，踩坑 70）；
  * - **缓存断点**：最多 4 个。我们打三处——system 末块、tools 末项、最后一条 user 末块（厂商按前缀向前找命中，20 块回看窗口）；
  *   说明殿后（末条是 system）时按 `midSystemCacheBreakpoint` 处置，缺省顶层 `cache_control`（B1 实测与不注入持平）；
@@ -59,9 +60,10 @@ import {
   RELAY_DIALECT_NOTE,
   unsupportedImagePlaceholder,
 } from "../media.js"
-import type { FetchModel } from "../models.js"
+import type { AnthropicDialect, FetchModel } from "../models.js"
 import { framedSummary, noteTakesSystemRole, userRoleNoteOf } from "../notes.js"
 import { anthropicToolCallId } from "../tool-call-id.js"
+import { UNSIGNED_THINKING_REPLAYED_NOTE } from "./loss-matrix.js"
 
 export interface AnthropicCacheControl {
   type: "ephemeral"
@@ -139,6 +141,12 @@ export const MAX_ANTHROPIC_BREAKPOINTS = 4
 
 const EMPTY_NOTE =
   "the content is empty and Anthropic rejects empty text blocks, so the whole message is not sent"
+const UNFINISHED_THINKING_NOTE =
+  "thinking with no signature is not replayed: the stream broke before the block finished, or the log predates recording empty signatures"
+const UNSIGNED_THINKING_NOTE =
+  "the provider finished this block with an empty signature; it is not replayed because providers that verify signatures answer 400 (if this model is known to accept it, declare anthropic.acceptsUnsignedThinking)"
+const UNSIGNED_THINKING_ONLY_NOTE =
+  "the turn has no text and no tool call, so its thinking with an empty signature is not sent"
 const MOVED_NOTE =
   "moved to just after the next user message (a system message must follow a user message, and be followed by an assistant message or the end)"
 const REF_TEXT_ASIDE_NOTE =
@@ -493,7 +501,7 @@ function encodeOnce(
         break
       }
       case "assistant": {
-        const content = assistantBlocks(item.blocks, item.origin, target, landings, stale, thinking)
+        const content = assistantBlocks(item.blocks, item.origin, target, landings, stale, thinking, dialect)
         // 全部块都没法下发（如只有无签名 thinking）时整条不发（空 content 的 assistant 厂商 400），user 侧内容继续并进同一条
         if (content.length === 0) break
         // 端口要求历史里的 assistant 都带思考块时，没有可回放的就补空块（别家的、没签名的思考都已去掉）。每条都补、不看位置：
@@ -534,6 +542,8 @@ function encodeOnce(
  * 一轮模型输出 → assistant 的内容块。
  * - 正文：Anthropic 接受多个 text 块，逐段原样（空段跳过并声明）；
  * - thinking：signature 在且 provider + api + model 三者一致 → thinking 块；redacted → redacted_thinking(data)；
+ *   签名是空串（厂商说完了、没给签名）且型号声明 `acceptsUnsignedThinking` → 同样当 thinking 块，但这一轮还得有正文或工具
+ *   调用：没说出口的一轮发出去，有的上游直接 400（踩坑 51）；
  *   无签名、别家、同家不同型号（换代、日期后缀、网关改名）一律 dropped——签名绑定产出它的型号，2026-09-15 实测照发别的
  *   型号的签名厂商 400（踩坑 37），别"修"成照发；前文变过的（`stale`）同样 dropped（踩坑 70）；
  * - tool_call：input 必须是对象，不是对象的包成 { value }（lossy wrapped-args）。
@@ -545,8 +555,10 @@ function assistantBlocks(
   landings: LandingRecord[],
   stale: ReadonlySet<string>,
   thinking: Map<AnthropicAssistantBlock, Event>,
+  dialect: AnthropicDialect,
 ): AnthropicAssistantBlock[] {
   const out: AnthropicAssistantBlock[] = []
+  const spoke = blocks.some((b) => b.type === "tool_call" || (b.type === "text" && b.text.length > 0))
   const foreign = foreignOrigin(origin, target)
   for (const b of blocks) {
     switch (b.type) {
@@ -571,14 +583,19 @@ function assistantBlocks(
           break
         }
         if (signature.length === 0) {
-          land(
-            landings,
-            b.event,
-            "dropped",
-            "none",
-            "thinking with no signature (a broken stream) is rejected by the provider, so it is not replayed",
-          )
-          break
+          // redacted 的 data 为空时也存成 ""，它的正文是占位文字，不能当思考发
+          const finished = b.replay.thinkingSignature === "" && b.replay.redacted !== true
+          const why = !finished
+            ? UNFINISHED_THINKING_NOTE
+            : dialect.acceptsUnsignedThinking !== true
+              ? UNSIGNED_THINKING_NOTE
+              : !spoke
+                ? UNSIGNED_THINKING_ONLY_NOTE
+                : undefined
+          if (why) {
+            land(landings, b.event, "dropped", "none", why)
+            break
+          }
         }
         // 签名绑定产出它的模型：换了型号照发厂商回 400（2026-09-15 eval resume fixture 实测，Sonnet 5 收到别的模型的签名）
         if (origin.model !== target.model) {
@@ -609,7 +626,14 @@ function assistantBlocks(
             "redacted-thinking",
             "redacted_thinking is replayed verbatim through its data",
           )
-        else land(landings, b.event, "exact", "thinking-block")
+        else
+          land(
+            landings,
+            b.event,
+            "exact",
+            "thinking-block",
+            signature.length === 0 ? UNSIGNED_THINKING_REPLAYED_NOTE : undefined,
+          )
         break
       }
       case "tool_call": {

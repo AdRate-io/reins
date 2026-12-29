@@ -69,7 +69,8 @@ interface AnthropicStreamEvent {
 
 type Block =
   | { kind: "text"; text: string }
-  | { kind: "thinking"; thinking: string; signature: string }
+  /** closed：收到了它的 content_block_stop，厂商说完了这一块 */
+  | { kind: "thinking"; thinking: string; signature: string; closed: boolean }
   | { kind: "redacted_thinking"; data: string }
   | { kind: "tool_use"; id: string; name: string; input: unknown; json: string }
   | { kind: "other"; type: string }
@@ -126,7 +127,9 @@ class AnthropicAssembly {
         case "thinking":
           // 签名在、正文为空（display omitted）也要留草稿：下一轮必须原样回放
           if (b.thinking.length === 0 && b.signature.length === 0) break
-          if (b.signature.length > 0) replay.thinkingSignature = b.signature
+          // 说完了而签名是空的（千问正常如此）也记成 ""：说到一半断了的不记，写侧靠这个区分。不看型号声明、总是记，
+          // 宿主以后再声明 acceptsUnsignedThinking 时历史就能用上
+          if (b.signature.length > 0 || b.closed) replay.thinkingSignature = b.signature
           out.push({
             type: "core.model_thinking",
             actor: "model",
@@ -212,6 +215,7 @@ function apply(ev: AnthropicStreamEvent, a: AnthropicAssembly, ctx: LoweringStre
             kind: "thinking",
             thinking: str(cb.thinking) ?? "",
             signature: str(cb.signature) ?? "",
+            closed: false,
           })
           break
         case "redacted_thinking":
@@ -272,6 +276,12 @@ function apply(ev: AnthropicStreamEvent, a: AnthropicAssembly, ctx: LoweringStre
       }
       break
     }
+    case "content_block_stop": {
+      const index = num(ev.index)
+      const b = index === undefined ? undefined : a.blocks.get(index)
+      if (b?.kind === "thinking") b.closed = true
+      break
+    }
     case "message_delta": {
       const reason = str(ev.delta?.stop_reason)
       if (reason) a.stopReason = reason
@@ -287,7 +297,7 @@ function apply(ev: AnthropicStreamEvent, a: AnthropicAssembly, ctx: LoweringStre
       a.error = { type: str(ev.error?.type) ?? "error", message: str(ev.error?.message) ?? "" }
       break
     default:
-      // ping、content_block_stop 与未知事件：无事可做
+      // ping 与未知事件：无事可做
       break
   }
 }

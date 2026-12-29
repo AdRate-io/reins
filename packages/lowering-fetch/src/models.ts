@@ -112,6 +112,11 @@ export interface AnthropicDialect {
    * 中转站把型号改了名、id 里认不出 Claude 版本时由宿主声明
    */
   bindsThinkingToHistory?: boolean
+  /**
+   * 上游收不收没有签名的思考块。有的模型正常说完时签名就是空串（千问），声明 true 后这些思考以 `signature: ""` 原样带回；
+   * 断流留下的半截思考仍不带。缺省 false：会校验签名的上游收到空签名回 400，会话从此卡住。按型号实测后再开
+   */
+  acceptsUnsignedThinking?: boolean
   /** 是否打缓存断点（system 末块、tools 末项、最后一条 user 末块）。缺省 true；上游不认断点时可关 */
   cacheBreakpoints?: boolean
   /** 断点存活期，缺省 5 分钟（不发 ttl 字段）；"1h" 走 `{ type: "ephemeral", ttl: "1h" }` */

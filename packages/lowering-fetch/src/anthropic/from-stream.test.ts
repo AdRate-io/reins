@@ -192,6 +192,77 @@ describe("consumeAnthropicStream", () => {
     expect(outcome).toMatchObject({ stopReason: "stop", usage: { input: 100, output: 5 } })
   })
 
+  describe("签名是空的思考：说完了记成空串，说到一半断了不记", () => {
+    const thinkingReplay = async (events: unknown[]) => {
+      const { drafts } = await collect(
+        consumeAnthropicStream({ messages: feed([start(), ...events]), origin }),
+      )
+      return drafts.filter((d) => d.type === "core.model_thinking").map((d) => d.replay)
+    }
+    const open = [
+      bstart(0, { type: "thinking", thinking: "", signature: "" }),
+      bdelta(0, { type: "thinking_delta", thinking: "先读文件" }),
+    ]
+    const emptySignature = bdelta(0, { type: "signature_delta", signature: "" })
+    const done = [mdelta("end_turn", 5), mstop]
+
+    it.each([
+      [
+        "有签名：记原文",
+        [...open, bdelta(0, { type: "signature_delta", signature: "S" }), bstop(0), ...done],
+        "S",
+      ],
+      ["签名为空、块已收尾", [...open, emptySignature, bstop(0), ...done], ""],
+      ["没有 signature_delta、块已收尾", [...open, bstop(0), ...done], ""],
+      [
+        "思考已收尾、正文说到一半断流",
+        [...open, emptySignature, bstop(0), bstart(1, { type: "text", text: "我" })],
+        "",
+      ],
+    ])("%s", async (_label, events, signature) => {
+      expect(await thinkingReplay(events)).toEqual([{ ...origin, thinkingSignature: signature }])
+    })
+
+    it("块没收尾就断流：不写 thinkingSignature；别的块收尾不算它的", async () => {
+      expect(await thinkingReplay(open)).toEqual([origin])
+      expect(await thinkingReplay([...open, emptySignature])).toEqual([origin])
+      expect(
+        await thinkingReplay([...open, bstart(1, { type: "text", text: "我" }), bstop(1), ...done]),
+      ).toEqual([origin])
+    })
+
+    it("宿主中止：收尾了的记空串，没收尾的不记", async () => {
+      const abortAfter = async (events: unknown[]) => {
+        const ac = new AbortController()
+        async function* messages(): AsyncGenerator<SseMessage> {
+          yield* feed([start(), ...events])
+          ac.abort()
+          throw new DOMException("aborted", "AbortError")
+        }
+        const { drafts } = await collect(
+          consumeAnthropicStream({ messages: messages(), origin, signal: ac.signal }),
+        )
+        return drafts[0]?.replay
+      }
+      expect(await abortAfter([...open, emptySignature, bstop(0)])).toEqual({
+        ...origin,
+        thinkingSignature: "",
+      })
+      expect(await abortAfter(open)).toEqual(origin)
+    })
+
+    it("正文与签名都空：收尾了也不出草稿", async () => {
+      expect(
+        await thinkingReplay([
+          bstart(0, { type: "thinking", thinking: "", signature: "" }),
+          emptySignature,
+          bstop(0),
+          ...done,
+        ]),
+      ).toEqual([])
+    })
+  })
+
   it("tool_use 没有 input_json_delta 时用 content_block_start 的 input；坏 JSON 原样存字符串", async () => {
     const { drafts } = await collect(
       consumeAnthropicStream({

@@ -348,6 +348,21 @@ describe("PiAiLowering — Anthropic Messages", () => {
     expect(roles).toEqual(["user", "assistant", "assistant", "assistant", "assistant"])
   })
 
+  it("签名是空串的思考（fetch 版记下的千问历史）与没有签名同一落点，不进前文核对", () => {
+    const landingsWith = (replay: Record<string, unknown>) => {
+      seq = 0
+      const events = [
+        ev("core.user_message", { content: [{ type: "text", text: "hi" }] }),
+        ev("core.model_thinking", { text: "想" }, { replay }),
+        ev("core.model_text", { text: "ok" }, { replay: { ...ANTHROPIC } }),
+      ]
+      return lowering.toRequest({ events, model }).landings
+    }
+    const empty = landingsWith({ ...ANTHROPIC, thinkingSignature: "" })
+    expect(empty).toEqual(landingsWith({ ...ANTHROPIC }))
+    expect(empty[1]).toMatchObject({ kind: "lossy", landing: "text-or-drop" })
+  })
+
   it("换型号的落点与 pi-ai 真实改写一致：带签名的思考到线上是纯文本，redacted 的不在", async () => {
     // 落点声明的依据是 pi-ai transform-messages 的 isSameModel；这里直接调它，上游行为变了这格就红
     const { transformMessages } = await import("@earendil-works/pi-ai/api/transform-messages")

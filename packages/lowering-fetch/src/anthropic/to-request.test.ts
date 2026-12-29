@@ -10,6 +10,7 @@ import {
   type Event,
   frameSuffixOf,
   NOT_SYSTEM_TRUSTED_NOTE,
+  STALE_THINKING_NOTE,
 } from "@reinsjs/core"
 import { describe, expect, it } from "vitest"
 import { capabilitiesOf } from "../capabilities.js"
@@ -312,6 +313,115 @@ describe("encodeAnthropicRequest — thinking 回放", () => {
       Array.isArray(m.content) ? m.content.map((b: { type: string }) => b.type) : [],
     )
     expect(types.some((t) => t === "thinking" || t === "redacted_thinking")).toBe(false)
+  })
+})
+
+describe("encodeAnthropicRequest — 签名为空的思考（千问）", () => {
+  const plain: FetchModel = {
+    ...opus,
+    provider: "relay",
+    id: "qwen4-max",
+    baseUrl: "https://relay.example.com/v1",
+  }
+  const accepts: FetchModel = { ...plain, anthropic: { acceptsUnsignedThinking: true } }
+  const own = { provider: "relay", api: "anthropic-messages", model: "qwen4-max" }
+  const finished = (t: string) => thinking(t, { ...own, thinkingSignature: "" })
+  const ownCall = (id: string) =>
+    ev("core.tool_call", "model", { toolCallId: id, name: "f", args: { q: 1 } }, { replay: own })
+  const steps = () => [
+    user("go"),
+    finished("第一步"),
+    ownCall("a"),
+    result("a"),
+    finished("第二步"),
+    text("接着", own),
+    ownCall("b"),
+    result("b"),
+    finished("第三步"),
+    ownCall("c"),
+    result("c"),
+  ]
+  const thinkingLandings = (r: ReturnType<typeof encode>) =>
+    r.landings.filter((l) => l.type === "core.model_thinking")
+  const contents = (r: ReturnType<typeof encode>) => r.body.messages.map((m) => m.content)
+
+  it("不声明：请求体与历史里没有签名记录时逐字节相同，思考记 dropped，备注指出怎么声明", () => {
+    const opts = { tools: true, systemPrompt: "s" }
+    const events = steps()
+    const r = encode(events, plain, opts)
+    const before = encode(
+      events.map((e) => (e.type === "core.model_thinking" ? { ...e, replay: own } : e)),
+      plain,
+      opts,
+    )
+    expect(JSON.stringify(r.body)).toBe(JSON.stringify(before.body))
+    expect(JSON.stringify(r.body)).not.toContain("thinking")
+    expect(thinkingLandings(r).map((l) => l.kind)).toEqual(["dropped", "dropped", "dropped"])
+    expect(thinkingLandings(r)[0]?.note).toContain("anthropic.acceptsUnsignedThinking")
+    expect(thinkingLandings(before)[0]?.note).not.toContain("acceptsUnsignedThinking")
+  })
+
+  it("声明了：连着三步调工具，每步的思考都原样带回、排在各自的调用之前，记 exact", () => {
+    const r = encode(steps(), accepts, { tools: true })
+    const block = (t: string) => ({ type: "thinking", thinking: t, signature: "" })
+    expect(r.body.messages.filter((m) => m.role === "assistant").map((m) => m.content)).toMatchObject([
+      [block("第一步"), { type: "tool_use", id: "a" }],
+      [block("第二步"), { type: "text", text: "接着" }, { type: "tool_use", id: "b" }],
+      [block("第三步"), { type: "tool_use", id: "c" }],
+    ])
+    for (const l of thinkingLandings(r)) {
+      expect(l).toMatchObject({ kind: "exact", landing: "thinking-block" })
+      expect(l.note).toContain("replayed as received")
+    }
+  })
+
+  it.each([
+    ["断流的（没有签名记录）", own],
+    ["换了型号的", { ...own, model: "qwen3.8-flash", thinkingSignature: "" }],
+    ["别家的", { provider: "other", api: "openai-chat", model: "qwen4-max", thinkingSignature: "" }],
+    ["redacted 且 data 为空的", { ...own, thinkingSignature: "", redacted: true }],
+  ])("声明了也不带：%s", (_label, replay) => {
+    const t = thinking("半截", replay)
+    const r = encode([user("go"), t, text("好", replay), user("再来")], accepts)
+    expect(landingOf(r, t)).toMatchObject({ kind: "dropped", landing: "none" })
+    expect(contents(r)[1]).toEqual([{ type: "text", text: "好" }])
+  })
+
+  it.each([
+    ["只有思考", []],
+    ["思考加空正文", [text("", own)]],
+  ])("%s的一轮整条不发，前后的用户内容并成一条", (_label, rest) => {
+    const t = finished("想完了还没说")
+    const r = encode([user("go"), t, ...rest, user("怎么停了")], accepts)
+    expect(contents(r)).toMatchObject([[{ text: "go" }, { text: "怎么停了" }]])
+    expect(landingOf(r, t)).toMatchObject({ kind: "dropped", landing: "none" })
+    expect(landingOf(r, t)?.note).toContain("no text and no tool call")
+  })
+
+  it("带签名的只有思考一轮照旧发：那是 Claude 实测接受的，不受声明影响", () => {
+    const t = thinking("想", { ...own, thinkingSignature: "sig" })
+    const r = encode([user("go"), t, user("next")], accepts)
+    expect(contents(r)[1]).toEqual([{ type: "thinking", thinking: "想", signature: "sig" }])
+  })
+
+  it("同时声明会核对前文：前文变过的不带", () => {
+    const binds: FetchModel = {
+      ...accepts,
+      anthropic: { acceptsUnsignedThinking: true, bindsThinkingToHistory: true },
+    }
+    const events = (digest: string) => [
+      user("go"),
+      thinking("想", { ...own, thinkingSignature: "", historyDigest: digest }),
+      text("好", own),
+      user("再来"),
+    ]
+    const digest = encode([user("go")], binds).historyDigest ?? ""
+    const kept = events(digest)
+    expect(landingOf(encode(kept, binds), kept[1] as Event)).toMatchObject({ kind: "exact" })
+    const changed = events("other")
+    const r = encode(changed, binds)
+    expect(landingOf(r, changed[1] as Event)).toMatchObject({ kind: "dropped", note: STALE_THINKING_NOTE })
+    expect(contents(r)[1]).toEqual([{ type: "text", text: "好" }])
   })
 })
 

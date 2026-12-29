@@ -247,15 +247,20 @@ function messagesOnce(
 
       case "core.model_thinking": {
         const r = (e.replay ?? {}) as { provider?: unknown; model?: unknown; thinkingSignature?: unknown }
+        // 空串是厂商说完了却没给签名（千问），这条路径上按没有签名算
+        const signature =
+          typeof r.thinkingSignature === "string" && r.thinkingSignature !== ""
+            ? r.thinkingSignature
+            : undefined
         const sameOrigin = r.provider === opts.model.provider && r.model === opts.model.id
         if (stale.has(e.id)) {
           land(e, "dropped", "none", STALE_THINKING_NOTE)
-        } else if (typeof r.thinkingSignature === "string" && sameOrigin) {
-          const block = { content: e.payload.text, signature: r.thinkingSignature }
+        } else if (signature !== undefined && sameOrigin) {
+          const block = { content: e.payload.text, signature }
           assistant().thinking.push(block)
           thinking.set(block, e)
           land(e, "exact", "thinking")
-        } else if (typeof r.thinkingSignature === "string") {
+        } else if (signature !== undefined) {
           land(
             e,
             "dropped",
